@@ -495,6 +495,9 @@ struct CsvLoad {
     rereading: bool,
     /// Its last read was stopped by the visitor, the rows before it kept.
     halted: bool,
+    /// Its last read stopped where the file itself is cut
+    /// (`crate::chunked::Ingest::stopped_at_cut`).
+    cut: bool,
     /// Which open it is: its tables are `tycho_csv.f<open>.*`.
     #[cfg(target_family = "wasm")]
     open: u64,
@@ -662,10 +665,10 @@ impl Loading {
                     }
                     let last = !matches!(next, Some(Ok(_)));
                     let lines = ingest.reader().lines();
-                    let unzipped = ingest.unzipped();
+                    let (unzipped, cut) = (ingest.unzipped(), ingest.stopped_at_cut().is_some());
                     keep = this
                         .update(cx, |this, cx| {
-                            this.chunked_progress(next, lines, unzipped, cx);
+                            this.chunked_progress(next, lines, unzipped, cut, cx);
                         })
                         .is_ok();
                     if last {
@@ -695,6 +698,14 @@ impl CsvLoad {
             IngestState::Done => "done",
             IngestState::Stopped(_) => "stopped",
         }
+    }
+
+    /// Read as far as the file can be: to its end, or to where it's cut. A
+    /// read again makes the same rows, its chunks sized otherwise or not;
+    /// one that stopped anywhere else stops at another row.
+    #[cfg(target_family = "wasm")]
+    fn to_its_end(&self) -> bool {
+        self.state == IngestState::Done || self.cut
     }
 
     /// Megabytes (10^6) per second, from the drop to `until`.
@@ -1973,18 +1984,17 @@ impl Workbench {
             probing.give_up(cx.global::<seiza_duckdb::Engine>());
         }
         self.sniffing = Some(cx.spawn_in(window, async move |this, cx| {
-            let told = sniff(&file).await;
+            let kind = sniff(&file).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if !this.opens.is_last(&open) {
                     return;
                 }
                 this.sniffing = None;
                 let name = SharedString::from(file.name());
-                let refused = match &told {
-                    Ok(told) => crate::files::refusal(&name, *told),
+                let refused = match &kind {
+                    Ok(kind) => crate::files::refusal(&name, *kind),
                     Err(error) => Some(format!("Couldn't read {name}: {error}")),
                 };
-                let kind = told.map(|told| told.kind);
                 let refused = refused.or_else(|| {
                     let format = match kind {
                         Ok(Kind::Csv) => crate::limits::Format::Csv,
@@ -2868,6 +2878,7 @@ impl Workbench {
             unzipped: ingest.unzipped(),
             rereading: false,
             halted: false,
+            cut: false,
             open,
             stop,
         };
@@ -2939,13 +2950,14 @@ impl Workbench {
 
     /// The load task's next step: another chunk, the end, or a failure;
     /// `lines`, a JSON Lines file's reading as its reader holds it now, and
-    /// `unzipped`, what's known of a compressed file.
+    /// `unzipped` and `cut`, what's known of a compressed file.
     #[cfg(target_family = "wasm")]
     fn chunked_progress(
         &mut self,
         next: Option<Result<crate::chunked::Chunk, seiza_duckdb::EngineError>>,
         lines: Option<crate::jsonl::Reading>,
         unzipped: Option<crate::chunked::Unzipped>,
+        cut: bool,
         cx: &mut Context<Self>,
     ) {
         // The engine stopped under its read: the recovery's to say, never
@@ -3040,6 +3052,7 @@ impl Workbench {
             }
             Some(Err(error)) => {
                 load.state = IngestState::Stopped(error.to_string().into());
+                load.cut = cut;
                 ended = true;
             }
         }

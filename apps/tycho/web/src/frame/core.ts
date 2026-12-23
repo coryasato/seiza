@@ -386,7 +386,7 @@ export const isRemote = (): boolean => root().hasAttribute('data-remote');
 function fileInput(): HTMLInputElement {
   const input = document.createElement('input');
   input.type = 'file';
-  input.accept = '.parquet,.parq,.pq,.csv,.tsv,.jsonl,.ndjson,.json,text/csv,text/tab-separated-values,application/x-ndjson,application/jsonl,application/x-jsonlines,application/json';
+  input.accept = '.parquet,.parq,.pq,.csv,.tsv,.jsonl,.ndjson,.json,text/csv,text/tab-separated-values,application/x-ndjson,application/jsonl,application/x-jsonlines,application/json,.gz,application/gzip,application/x-gzip';
   input.hidden = true;
   input.addEventListener('change', () => {
     if (input.files) chosen(input.files, 'pick');

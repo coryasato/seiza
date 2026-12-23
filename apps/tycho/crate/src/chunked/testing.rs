@@ -36,6 +36,9 @@ pub struct Fake {
     pub names: RefCell<BTreeMap<String, Vec<u8>>>,
     clock: Cell<f64>,
     pub stopped: Cell<bool>,
+    /// Whether a compressed file's pauses wait, once each, for the next
+    /// poll: every other answer is ready at once.
+    pub pauses: Cell<bool>,
 }
 
 impl Fake {
@@ -49,6 +52,7 @@ impl Fake {
             names: RefCell::default(),
             clock: Cell::new(0.0),
             stopped: Cell::new(false),
+            pauses: Cell::new(false),
         }
     }
 
@@ -170,6 +174,18 @@ impl Holder for &Fake {
         }
         self.give(name, piece);
         Ok(())
+    }
+
+    async fn pause(&self) {
+        let mut waits = self.pauses.get();
+        std::future::poll_fn(|_| {
+            if std::mem::take(&mut waits) {
+                Poll::Pending
+            } else {
+                Poll::Ready(())
+            }
+        })
+        .await;
     }
 
     fn drop_name(&self, name: &str) -> impl Future<Output = ()> {

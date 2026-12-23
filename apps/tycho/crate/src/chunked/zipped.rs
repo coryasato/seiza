@@ -10,6 +10,9 @@
 //! - **Two bounds,** each met as the bytes come: how far past a chunk's
 //!   start its end is looked for ([`Host::most`]), and how much the file may
 //!   unzip to, where it ends as a damaged one does ([`Cut::TooLarge`]).
+//! - **It's the page's thread that inflates and scans,** so no more than
+//!   [`STRETCH`] of either is done before the browser may draw a frame
+//!   ([`Holder::pause`]), over bytes held already too.
 //! - **An unzipped chunk is the page's to hold** for as long as DuckDB has
 //!   its name, so every name is dropped once it's done with, and any still
 //!   there when the load goes away with it.
@@ -23,10 +26,13 @@ use crate::gzip::{self, Inflater};
 use seiza_duckdb::EngineError;
 use seiza_duckdb::arrow::QueryResult;
 
-/// How much of the compressed file is read at a time. Only these reads
-/// wait: what one of them unzips to, 8 MiB or more where the file is very
-/// compressible, is inflated and scanned with no frame between.
+/// How much of the compressed file is read at a time.
 const READ: u64 = 256 << 10;
+
+/// How much is inflated, or handed out to be scanned, between two waits: a
+/// step more at most ([`gzip::RING`]). A read of the file can't stand for
+/// one, since 256 KiB of it may hold 64 MiB.
+const STRETCH: u64 = 512 << 10;
 
 /// How far apart the marks of how much was read are: a load's progress is
 /// said to about this many unzipped bytes.
@@ -49,6 +55,9 @@ pub trait Holder: Host {
         name: &str,
         piece: Self::Piece,
     ) -> impl Future<Output = Result<(), EngineError>>;
+    /// Waits until the browser has had its chance to draw a frame and take
+    /// what the visitor did.
+    fn pause(&self) -> impl Future<Output = ()>;
     /// Drops `name`, and the bytes under it: sent as it's called, stopped or
     /// not, whether or not its answer is waited for.
     fn drop_name(&self, name: &str) -> impl Future<Output = ()>;
@@ -93,8 +102,20 @@ struct State {
     limit: u64,
     marks: VecDeque<Mark>,
     ending: Option<Ending>,
+    /// How much was inflated or handed out since the last wait.
+    worked: u64,
     /// Every name registered and not yet dropped.
     names: Vec<String>,
+}
+
+/// Why [`State::unzip`] came back.
+enum Unzip {
+    /// It's unzipped as far as asked, or the file ended.
+    Done,
+    /// It wants more of the file.
+    More,
+    /// A [`STRETCH`] is done: a wait is due first.
+    Pause,
 }
 
 /// The unzipped bytes `from..to` took the compressed file's first `spent`.
@@ -115,15 +136,22 @@ impl State {
         self.read - (self.input.len() - self.used) as u64
     }
 
-    /// Unzips what's read of the file until a byte past `to` is, or it ends.
-    /// Whether that's done; if not, it wants more of the file.
-    fn unzip(&mut self, to: u64) -> bool {
-        while self.ending.is_none() && self.length() <= to {
+    /// Unzips what's read of the file until a byte past `to` is, or it ends,
+    /// or a wait is due, which is asked even where nothing is left to unzip:
+    /// what's handed out is scanned.
+    fn unzip(&mut self, to: u64) -> Unzip {
+        loop {
+            if self.worked >= STRETCH {
+                return Unzip::Pause;
+            }
+            if self.ending.is_some() || self.length() > to {
+                return Unzip::Done;
+            }
             let from = self.length();
             let step = self.inflater.step(&self.input[self.used..]);
             if step.used == 0 && step.bytes.is_empty() {
                 if self.inflater.damage().is_none() && self.read < self.size {
-                    return false;
+                    return Unzip::More;
                 }
                 let how = match self.inflater.ended() {
                     gzip::Ended::Whole => Ended::Whole,
@@ -131,9 +159,10 @@ impl State {
                     gzip::Ended::Stopped(damage) => Ended::Cut(Cut::Damaged(damage)),
                 };
                 self.end(how);
-                break;
+                return Unzip::Done;
             }
             self.used += step.used;
+            self.worked += step.bytes.len() as u64;
             self.held.extend_from_slice(step.bytes);
             if self.length() > self.limit {
                 self.held.truncate((self.limit - self.from) as usize);
@@ -141,7 +170,6 @@ impl State {
             }
             self.mark(from);
         }
-        true
     }
 
     fn end(&mut self, how: Ended) {
@@ -200,6 +228,7 @@ impl<H: Holder> Zipped<H> {
             limit,
             marks: VecDeque::new(),
             ending: None,
+            worked: 0,
             names: Vec::new(),
         };
         Self(Rc::new(Shared {
@@ -263,18 +292,26 @@ impl<H: Holder> Host for Zipped<H> {
     async fn reach(&self, to: f64) -> Result<Option<Ending>, EngineError> {
         self.check()?;
         loop {
-            let (start, end) = {
+            let next = {
                 let mut state = self.0.state.borrow_mut();
-                if state.unzip(to as u64) {
-                    return Ok(state.ending.filter(|ending| ending.at <= to));
+                match state.unzip(to as u64) {
+                    Unzip::Done => return Ok(state.ending.filter(|ending| ending.at <= to)),
+                    Unzip::More => Some((state.read, (state.read + READ).min(state.size))),
+                    Unzip::Pause => None,
                 }
-                (state.read, (state.read + READ).min(state.size))
+            };
+            let Some((start, end)) = next else {
+                self.inner().pause().await;
+                self.0.state.borrow_mut().worked = 0;
+                self.check()?;
+                continue;
             };
             let part = self.inner().read(start as f64, end as f64).await?;
             if part.is_empty() {
                 return Err(EngineError::Engine("the browser couldn't read it".into()));
             }
             let mut state = self.0.state.borrow_mut();
+            state.worked = 0;
             // Unless another read brought it meanwhile.
             if state.read == start {
                 state.take(&part);
@@ -284,7 +321,10 @@ impl<H: Holder> Host for Zipped<H> {
 
     async fn read(&self, start: f64, end: f64) -> Result<Vec<u8>, EngineError> {
         self.reach(end).await?;
-        self.0.state.borrow().bytes(start, end).map(<[u8]>::to_vec)
+        let mut state = self.0.state.borrow_mut();
+        let bytes = state.bytes(start, end)?.to_vec();
+        state.worked += bytes.len() as u64;
+        Ok(bytes)
     }
 
     async fn register(&self, name: &str, start: f64, end: f64) -> Result<(), EngineError> {

@@ -22,14 +22,6 @@ use wasm_bindgen_futures::JsFuture;
 
 use crate::gzip::{self, Damage, Ended, Inflater};
 
-/// What a file is ([`told`]): its kind, which is the file's inside where
-/// it's gzip.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Told {
-    pub kind: Kind,
-    pub gzip: bool,
-}
-
 /// What a file's first and last bytes, and its name, say it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -133,12 +125,6 @@ pub fn json_array_refusal(name: &str) -> String {
     )
 }
 
-/// The first screen's refusal of a compressed file, its last words the
-/// file's own kind: "the CSV", "the JSON Lines file".
-pub fn compressed_refusal(name: &str, inside: &str) -> String {
-    format!("{name} is compressed. Unzip it, then open {inside} inside.")
-}
-
 /// The first screen's refusal of a compressed file that ends before its
 /// first row does: before a byte of it ([`told`]), or as its first chunk is
 /// cut (`crate::chunked::Cut::refusal`).
@@ -146,12 +132,10 @@ pub fn cut_short_refusal(name: &str) -> String {
     format!("{name} ends early, before its first row. It may not have been downloaded whole.")
 }
 
-/// Why the file named `name`, told as `told` says, can't be opened; none
-/// where it can.
-pub fn refusal(name: &str, told: Told) -> Option<String> {
+/// Why the file named `name`, a `kind`, can't be opened; none where it can.
+pub fn refusal(name: &str, kind: Kind) -> Option<String> {
     let inside = inside_words(name);
-    Some(match told.kind {
-        Kind::Csv | Kind::JsonLines if told.gzip => compressed_refusal(name, inside),
+    Some(match kind {
         Kind::Parquet | Kind::Csv | Kind::JsonLines => return None,
         Kind::EncryptedParquet => {
             format!("{name} is an encrypted Parquet file. Tycho can't read those.")
@@ -378,25 +362,23 @@ pub async fn told(
     mime: &str,
     size: u64,
     read: impl AsyncFn(u64, u64) -> Result<Vec<u8>, String>,
-) -> Result<Told, String> {
+) -> Result<Kind, String> {
     let head = read(0, size.min(HEAD_BYTES as u64)).await?;
     if head.starts_with(&gzip::MAGIC) {
-        let kind = match first_inside(size, head, read).await? {
+        return Ok(match first_inside(size, head, read).await? {
             (head, None | Some(Ended::Whole)) => kind_inside(name, mime, &head),
             // Damage past the first bytes is the load's to say.
             (head, Some(_)) if !head.is_empty() => kind_inside(name, mime, &head),
             (_, Some(Ended::Stopped(Damage::CutShort))) => Kind::CutShort,
             (_, Some(_)) => Kind::Damaged,
-        };
-        return Ok(Told { kind, gzip: true });
+        });
     }
     let tail = read(size.saturating_sub(4), size).await?;
-    let kind = match kind_of(inner_name(name), mime, size, &head, &tail) {
+    Ok(match kind_of(inner_name(name), mime, size, &head, &tail) {
         kind @ (Kind::Parquet | Kind::EncryptedParquet | Kind::Empty) => kind,
         _ if is_zstd(name, &head) => Kind::Zstd,
         kind => kind,
-    };
-    Ok(Told { kind, gzip: false })
+    })
 }
 
 /// The first [`HEAD_BYTES`] inside a gzip file of `size` bytes, `head` its
@@ -440,7 +422,7 @@ async fn first_inside(
 
 /// [`told`] of a file from the visitor's device.
 #[cfg(target_family = "wasm")]
-pub async fn sniff(file: &web_sys::File) -> Result<Told, String> {
+pub async fn sniff(file: &web_sys::File) -> Result<Kind, String> {
     told(
         &file.name(),
         &file.type_(),
@@ -723,14 +705,6 @@ mod tests {
             "export.json is one JSON array. Tycho reads JSONL: one object on each line. Save it that way, then drop that file here."
         );
         assert_eq!(
-            compressed_refusal("rows.jsonl.gz", "the JSONL file"),
-            "rows.jsonl.gz is compressed. Unzip it, then open the JSONL file inside."
-        );
-        assert_eq!(
-            compressed_refusal("rows.csv.gz", "the CSV"),
-            "rows.csv.gz is compressed. Unzip it, then open the CSV inside."
-        );
-        assert_eq!(
             json_lines_not_utf8_refusal("evals.jsonl", Some("UTF-16")),
             "evals.jsonl isn't UTF-8 text. It reads as UTF-16. Save it as UTF-8, then drop that file here."
         );
@@ -745,7 +719,7 @@ mod tests {
         name: &str,
         mime: &str,
         file: &[u8],
-    ) -> (Result<Told, String>, Vec<(u64, u64)>) {
+    ) -> (Result<Kind, String>, Vec<(u64, u64)>) {
         let reads = std::cell::RefCell::new(Vec::new());
         let told =
             futures::executor::block_on(told(name, mime, file.len() as u64, async |start, end| {
@@ -755,16 +729,8 @@ mod tests {
         (told, reads.into_inner())
     }
 
-    fn told_of(name: &str, file: &[u8]) -> Told {
+    fn told_of(name: &str, file: &[u8]) -> Kind {
         told_reading(name, "", file).0.unwrap()
-    }
-
-    fn zipped(kind: Kind) -> Told {
-        Told { kind, gzip: true }
-    }
-
-    fn plain(kind: Kind) -> Told {
-        Told { kind, gzip: false }
     }
 
     #[test]
@@ -779,26 +745,23 @@ mod tests {
             "evals.jsonl",
             "rows.json.gz",
         ] {
-            assert_eq!(told_of(name, &gz), zipped(Kind::JsonLines), "{name}");
+            assert_eq!(told_of(name, &gz), Kind::JsonLines, "{name}");
         }
         for name in ["rows.csv.gz", "rows.TSV.gz", "rows.csv"] {
-            assert_eq!(told_of(name, &gz), zipped(Kind::Csv), "{name}");
+            assert_eq!(told_of(name, &gz), Kind::Csv, "{name}");
         }
         // A type with no name to go by.
         assert_eq!(
             told_reading("download", "application/x-ndjson", &gz).0,
-            Ok(zipped(Kind::JsonLines))
+            Ok(Kind::JsonLines)
         );
         // Unzipped by a browser that left the name: not gzip.
-        assert_eq!(told_of("evals.jsonl.gz", line), plain(Kind::JsonLines));
-        assert_eq!(told_of("rows.csv.gz", b"a,b\n1,2\n"), plain(Kind::Csv));
-        assert_eq!(
-            told_of("rows.json.gz", b"[{\"a\":1}]"),
-            plain(Kind::JsonArray)
-        );
+        assert_eq!(told_of("evals.jsonl.gz", line), Kind::JsonLines);
+        assert_eq!(told_of("rows.csv.gz", b"a,b\n1,2\n"), Kind::Csv);
+        assert_eq!(told_of("rows.json.gz", b"[{\"a\":1}]"), Kind::JsonArray);
         assert_eq!(
             told_of("rows.parquet.gz", b"PAR1\x15\0\0\0\0\0\0\0PAR1"),
-            plain(Kind::Parquet)
+            Kind::Parquet
         );
         // Told from the first 64 bytes alone where they hold enough: a file
         // that isn't gzip reads its last 4 too.
@@ -812,11 +775,7 @@ mod tests {
 
     #[test]
     fn a_zipped_files_inside_is_told_as_any_file_is() {
-        let told = |name: &str, inside: &[u8]| {
-            let told = told_of(name, &member(inside));
-            assert!(told.gzip);
-            told.kind
-        };
+        let told = |name: &str, inside: &[u8]| told_of(name, &member(inside));
         assert_eq!(told("a.json.gz", b"\xEF\xBB\xBF\n [\n"), Kind::JsonArray);
         assert_eq!(told("a.json.gz", b" {\"a\":1}\n"), Kind::JsonLines);
         for (mark, csv, lines) in [
@@ -864,16 +823,16 @@ mod tests {
     fn a_zstd_file_by_its_first_bytes_or_its_name() {
         let zstd = b"\x28\xB5\x2F\xFD\x24\0";
         for name in ["a.jsonl.zst", "a.csv", "a.zstd", "a"] {
-            assert_eq!(told_of(name, zstd), plain(Kind::Zstd), "{name}");
+            assert_eq!(told_of(name, zstd), Kind::Zstd, "{name}");
         }
-        assert_eq!(told_of("a.csv.ZST", b"a,b\n"), plain(Kind::Zstd));
-        assert_eq!(told_of("zst", b"abcd"), plain(Kind::Other));
+        assert_eq!(told_of("a.csv.ZST", b"a,b\n"), Kind::Zstd);
+        assert_eq!(told_of("zst", b"abcd"), Kind::Other);
         // The Parquet marker decides first, and an empty file is one.
         assert_eq!(
             told_of("a.zst", b"PAR1\x15\0\0\0\0\0\0\0PAR1"),
-            plain(Kind::Parquet)
+            Kind::Parquet
         );
-        assert_eq!(told_of("a.zst", b""), plain(Kind::Empty));
+        assert_eq!(told_of("a.zst", b""), Kind::Empty);
     }
 
     /// A header longer than the 64 bytes read first, and members with
@@ -892,7 +851,7 @@ mod tests {
             with_header(&header(1 << 4, &comment(900_000)), line),
             [member(b"").repeat(1_000), member(line)].concat(),
         ] {
-            assert_eq!(told_of("a.jsonl.gz", &file), zipped(Kind::JsonLines));
+            assert_eq!(told_of("a.jsonl.gz", &file), Kind::JsonLines);
         }
         // Past the bound, whatever comes after, and no byte past it read.
         for file in [
@@ -914,7 +873,7 @@ mod tests {
     #[test]
     fn a_damaged_zipped_file_is_told_by_what_it_gave() {
         let gz = member(b"{\"id\":1}\n");
-        let kind = |file: &[u8]| told_of("a.jsonl.gz", file).kind;
+        let kind = |file: &[u8]| told_of("a.jsonl.gz", file);
         for length in 2..11 {
             assert_eq!(kind(&gz[..length]), Kind::CutShort, "cut at {length}");
         }
@@ -937,107 +896,91 @@ mod tests {
     /// to 11 on the design canvas.
     #[test]
     fn every_kind_opens_or_says_why_not() {
-        let said = |name: &str, told: Told| refusal(name, told).unwrap_or_else(|| "opens".into());
+        let said = |name: &str, kind: Kind| refusal(name, kind).unwrap_or_else(|| "opens".into());
         for kind in [Kind::Parquet, Kind::Csv, Kind::JsonLines] {
-            assert_eq!(said("a", plain(kind)), "opens");
+            assert_eq!(said("a", kind), "opens");
         }
-        for (name, told, words) in [
-            (
-                "rows.csv.gz",
-                zipped(Kind::Csv),
-                "rows.csv.gz is compressed. Unzip it, then open the CSV inside.",
-            ),
-            (
-                "rows.jsonl",
-                zipped(Kind::JsonLines),
-                "rows.jsonl is compressed. Unzip it, then open the JSONL file inside.",
-            ),
+        for (name, kind, words) in [
             (
                 "eval-run-0412.jsonl.zst",
-                plain(Kind::Zstd),
+                Kind::Zstd,
                 "eval-run-0412.jsonl.zst is compressed with zstd. Tycho reads gzip only. Unzip it, then open the JSONL file inside.",
             ),
             (
                 "rows.csv.zstd",
-                plain(Kind::Zstd),
+                Kind::Zstd,
                 "rows.csv.zstd is compressed with zstd. Tycho reads gzip only. Unzip it, then open the CSV inside.",
             ),
             (
                 "events.parquet.zst",
-                plain(Kind::Zstd),
+                Kind::Zstd,
                 "events.parquet.zst is compressed with zstd. Tycho reads gzip only. Unzip it, then open the Parquet file inside.",
             ),
             (
                 "export.zst",
-                plain(Kind::Zstd),
+                Kind::Zstd,
                 "export.zst is compressed with zstd. Tycho reads gzip only. Unzip it, then open the file inside.",
             ),
             (
                 "events.parquet.gz",
-                zipped(Kind::ZippedParquet),
+                Kind::ZippedParquet,
                 "events.parquet.gz is a compressed Parquet file. Unzip it, then open the Parquet file inside.",
             ),
             (
                 "export.gz",
-                zipped(Kind::Unsaid),
+                Kind::Unsaid,
                 "export.gz doesn't say what's inside. Name it export.csv.gz or export.jsonl.gz, then open it.",
             ),
             (
                 "evals.log.gz",
-                zipped(Kind::Unsaid),
+                Kind::Unsaid,
                 "evals.log.gz doesn't say what's inside. Name it evals.csv.gz or evals.jsonl.gz, then open it.",
             ),
             (
                 "evals.jsonl.gz",
-                zipped(Kind::ZippedTwice),
+                Kind::ZippedTwice,
                 "evals.jsonl.gz is compressed twice. Unzip it once, then open the file inside.",
             ),
             (
                 "evals.jsonl.gz",
-                zipped(Kind::CutShort),
+                Kind::CutShort,
                 "evals.jsonl.gz ends early, before its first row. It may not have been downloaded whole.",
             ),
             (
                 "evals.jsonl.gz",
-                zipped(Kind::Damaged),
+                Kind::Damaged,
                 "evals.jsonl.gz is damaged: nothing in it can be unzipped.",
             ),
-            (
-                "evals.jsonl.gz",
-                zipped(Kind::Empty),
-                "evals.jsonl.gz is empty.",
-            ),
+            ("evals.jsonl.gz", Kind::Empty, "evals.jsonl.gz is empty."),
             (
                 "a.parquet",
-                plain(Kind::EncryptedParquet),
+                Kind::EncryptedParquet,
                 "a.parquet is an encrypted Parquet file. Tycho can't read those.",
             ),
             (
                 "notes.txt",
-                plain(Kind::Other),
+                Kind::Other,
                 "notes.txt isn't a Parquet, CSV, or JSONL file (no PAR1 marker at its ends, not named .csv, .tsv, .jsonl, or .ndjson). Tycho opens Parquet, CSV (.csv, .tsv), and JSONL (.jsonl, .ndjson) files.",
             ),
         ] {
-            assert_eq!(said(name, told), words);
+            assert_eq!(said(name, kind), words);
         }
-        // Those with a function of their own, zipped or not.
-        for gzip in [false, true] {
-            for (kind, words) in [
-                (Kind::Utf16Csv, not_utf8_refusal("a", true)),
-                (Kind::Utf32Csv, utf32_refusal("a")),
-                (
-                    Kind::Utf16JsonLines,
-                    json_lines_not_utf8_refusal("a", Some("UTF-16")),
-                ),
-                (
-                    Kind::Utf32JsonLines,
-                    json_lines_not_utf8_refusal("a", Some("UTF-32")),
-                ),
-                (Kind::JsonArray, json_array_refusal("a")),
-                (Kind::Spreadsheet, spreadsheet_refusal("a")),
-            ] {
-                assert_eq!(said("a", Told { kind, gzip }), words);
-            }
+        // Those with a function of their own.
+        for (kind, words) in [
+            (Kind::Utf16Csv, not_utf8_refusal("a", true)),
+            (Kind::Utf32Csv, utf32_refusal("a")),
+            (
+                Kind::Utf16JsonLines,
+                json_lines_not_utf8_refusal("a", Some("UTF-16")),
+            ),
+            (
+                Kind::Utf32JsonLines,
+                json_lines_not_utf8_refusal("a", Some("UTF-32")),
+            ),
+            (Kind::JsonArray, json_array_refusal("a")),
+            (Kind::Spreadsheet, spreadsheet_refusal("a")),
+        ] {
+            assert_eq!(said("a", kind), words);
         }
     }
 }

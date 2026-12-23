@@ -78,6 +78,9 @@
 // 14. `gcat`: GCAT as a CSV (written here from `data/gcat.parquet` with
 //     native DuckDB, `just tycho data-deps`, unless `--gcat-csv` names
 //     one): its facts, `satcat_no` read as text and back.
+// 15. `gzip` (a `.csv.gz` written here, several chunks): opened as the CSV
+//     inside it, corrected, stopped and read whole, and corrected during
+//     its first load, no unzipped chunk left with DuckDB after any.
 //
 // Against the dev server by default (`just tycho dev`); pass the
 // preview's URL for the release build. `stop` needs the fixture
@@ -87,6 +90,7 @@
 import { copyFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { chromium, firefox, webkit, type BrowserType, type ConsoleMessage, type Page } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
 import { panel } from './panels.ts';
@@ -256,7 +260,11 @@ type CheckGlobal = {
   __tychoBuilt?: { views: Built[] };
   __tychoProfile?: { profiles: { column: string; profile: { stage: string; rows: number } | null; reading: boolean; failed: boolean }[] } | null;
   __tychoProfileAsk?: (columns: string[]) => void;
-  __tychoBridge?: { query(sql: string, id: number, options?: { background?: boolean }): Promise<Uint8Array> };
+  __tychoBridge?: {
+    query(sql: string, id: number, options?: { background?: boolean }): Promise<Uint8Array>;
+    registerFile(name: string, source: unknown): Promise<unknown>;
+    dropFile(name: string): Promise<void>;
+  };
   __tychoStopEngine?: () => void;
   __tychoGate?: (step: string) => void;
   __checkWorkers?: Worker[];
@@ -267,6 +275,9 @@ type CheckGlobal = {
   /** Each chunk's `CREATE` waits this long first, while set: a read
    *  slowed so the steps taken during it land during it. */
   __checkSlowChunks?: number;
+  /** The chunks' names registered with DuckDB and not dropped: a
+   *  compressed file's, each of which holds its bytes in the tab. */
+  __checkNames?: Set<string>;
   /** The haze's texts, each as it changed. */
   __checkHazes?: string[];
 };
@@ -280,11 +291,17 @@ function instrument() {
   g.__checkSteps = [];
   g.__checkStopAt = [];
   g.__checkNews = [];
+  g.__checkNames = new Set();
   const Base = globalThis.Worker;
   globalThis.Worker = class extends Base {
     constructor(...args: ConstructorParameters<typeof Worker>) {
       super(...args);
       g.__checkWorkers!.push(this);
+    }
+    // The names go with the worker that held them.
+    terminate() {
+      g.__checkNames!.clear();
+      super.terminate();
     }
   };
   g.__checkHazes = [];
@@ -303,6 +320,15 @@ function instrument() {
         // wait: fixed, a chunk's CREATE slowed on ask
         if (g.__checkSlowChunks && /^CREATE TABLE tycho_csv\./.test(args[0])) await new Promise((resolve) => setTimeout(resolve, g.__checkSlowChunks));
         return query.apply(given, args);
+      };
+      const { registerFile, dropFile } = given;
+      given.registerFile = (name, source) => {
+        if (/^tycho\/file-\d+-\d+b?\./.test(name)) g.__checkNames!.add(name);
+        return registerFile.call(given, name, source);
+      };
+      given.dropFile = (name) => {
+        g.__checkNames!.delete(name);
+        return dropFile.call(given, name);
       };
       bridge = given;
     },
@@ -1119,6 +1145,54 @@ async function duplicates(page: Page, check: Check): Promise<void> {
   await nothingHeld(page, check, 'after the read');
 }
 
+/** No unzipped chunk is left with DuckDB, whose name keeps its bytes. */
+async function noChunkHeld(page: Page, check: Check, when: string): Promise<void> {
+  const names = () => page.evaluate(() => [...(globalThis as CheckGlobal).__checkNames!]);
+  await page.waitForFunction(() => (globalThis as CheckGlobal).__checkNames!.size === 0, null, { timeout: STEP }).catch(() => null);
+  check(`${when}: no chunk's bytes held`, (await names()).length === 0, (await names()).slice(0, 5).join(', ') || 'none');
+}
+
+/** The rows of `gzip`'s file, about 9 MB in several chunks. */
+const ZIPPED_ROWS = 300_000;
+async function gzip(page: Page, check: Check): Promise<void> {
+  const lines = ['order_id,postal_code,city,amount'];
+  for (let i = 1; i <= ZIPPED_ROWS; i++) lines.push(`${i},0${2000 + (i % 7000)},City ${i % 91},${(i % 5000) + 0.5}`);
+  const file = join(scratch, 'orders.csv.gz');
+  writeFileSync(file, gzipSync(`${lines.join('\n')}\n`));
+  await open(page, file);
+  const w = await probe(page);
+  check('a .csv.gz opens as the CSV inside it', w.rows === ZIPPED_ROWS && w.ingest === 'done' && (await typesOf(page))['postal_code'] === 'VARCHAR' && (await column(page, 'postal_code', 1))[0] === '02001', `${w.rows} rows, ${w.ingest}; ${(await column(page, 'postal_code', 1))[0]}`);
+  await noChunkHeld(page, check, 'after its load');
+  await reads(page, () => command(page, 'read postal_code as numbers'));
+  check('a correction reads it again', (await typesOf(page))['postal_code'] === 'BIGINT' && (await probe(page)).rows === ZIPPED_ROWS && (await column(page, 'postal_code', 1))[0] === '2001', `${(await typesOf(page))['postal_code']}, ${(await probe(page)).rows} rows; ${(await column(page, 'postal_code', 1))[0]}`);
+  await noChunkHeld(page, check, 'after a correction');
+  // The visitor's Stop, then the rest.
+  await slow(page, 700);
+  await command(page, 'read as found');
+  await waitProbe(page, "w.recovery === 'rereading'", STEP);
+  await underHaze(page, 'a correction of a compressed file');
+  await page.click('[data-task-haze] [data-action=stop-read]');
+  await slow(page, 0);
+  await waitProbe(page, "w.recovery === 'running'", TIMEOUT);
+  await idle(page);
+  const stopped = await probe(page);
+  check('Stop keeps the rows read so far', stopped.ingest === 'stopped' && stopped.rows! > 0 && stopped.rows! < ZIPPED_ROWS, `${stopped.ingest}, ${stopped.rows} rows`);
+  await noChunkHeld(page, check, 'after a Stop');
+  await reads(page, () => page.click('[data-notice-button]'));
+  check('"Read the whole file" reads the rest', (await probe(page)).rows === ZIPPED_ROWS && (await probe(page)).ingest === 'done', `${(await probe(page)).rows} rows, ${(await probe(page)).ingest}`);
+  // A correction during its first load.
+  await slow(page, 700);
+  await open(page, file, { wait: false });
+  await waitProbe(page, "w.ingest === 'loading' && w.rows > 0", TIMEOUT);
+  await command(page, 'read amount as text');
+  await waitProbe(page, "w.recovery === 'rereading'", STEP);
+  await slow(page, 0);
+  await idle(page);
+  check('a correction during its first load reads it from the start', (await probe(page)).rows === ZIPPED_ROWS && (await typesOf(page))['amount'] === 'VARCHAR', `${(await probe(page)).rows} rows, amount ${(await typesOf(page))['amount']}`);
+  await noChunkHeld(page, check, 'after a correction mid-load');
+  await nothingHeld(page, check, 'after the compressed file');
+}
+
 const SCENARIOS: { name: string; run: (page: Page, check: Check) => Promise<void>; width?: number; needs?: string }[] = [
   { name: 'zeros', run: zeros },
   { name: 'later', run: later },
@@ -1134,6 +1208,7 @@ const SCENARIOS: { name: string; run: (page: Page, check: Check) => Promise<void
   { name: 'phone', run: phone, width: 390 },
   { name: 'duplicates', run: duplicates },
   { name: 'gcat', run: gcat },
+  { name: 'gzip', run: gzip },
 ];
 const unknown = (only ?? []).filter((name) => !SCENARIOS.some((scenario) => scenario.name === name));
 if (unknown.length) {

@@ -590,10 +590,11 @@ impl Workbench {
             // (the budget): never read whole, so there is nothing to read
             // again as it was. A re-read would stop at another row, its
             // chunks sized by timing, and the views' rows couldn't be had
-            // again; it closes, saying it was too large.
+            // again; it closes, saying it was too large. A compressed file
+            // that stopped where it's damaged stops there again.
             Load::Open {
                 csv: Some(load), ..
-            } if load.state != IngestState::Done => recovery::File::Reading,
+            } if !load.to_its_end() => recovery::File::Reading,
             Load::Open { summary, .. } => {
                 match self.recovering.kept.as_ref().and_then(|kept| kept.took_ms) {
                     Some(took_ms) => recovery::File::Open(Opened {
@@ -1130,7 +1131,8 @@ impl Workbench {
     fn csv_reread(&mut self, open: u64, read: Result<Reread, Unread>, cx: &mut Context<Self>) {
         self.recovering.reading = None;
         let read = match read {
-            Ok(read) if read.failed.is_none() => read,
+            // Damage met again, as the first read did.
+            Ok(read) if read.failed.is_none() || read.cut => read,
             Ok(Reread {
                 failed: Some(why), ..
             })
@@ -1451,6 +1453,7 @@ impl Workbench {
             load.state = IngestState::Loading;
             load.rereading = true;
             load.halted = false;
+            load.cut = false;
             load.read = 0;
             load.chunks = 0;
             load.started_at = seiza::marks::now();
@@ -1515,7 +1518,7 @@ impl Workbench {
             .map(|(reading, _)| reading.corrections.clone())
             .unwrap_or_default();
         let rows = read.chunks.rows();
-        let whole = read.failed.is_none() && !read.halted;
+        let whole = (read.failed.is_none() || read.cut) && !read.halted;
         let Load::Open {
             summary,
             csv: Some(load),
@@ -1534,6 +1537,7 @@ impl Workbench {
         };
         load.rereading = false;
         load.halted = read.halted;
+        load.cut = read.cut;
         load.read = read.read as u64;
         load.chunks = read.made;
         load.slowest_ms = read.slowest_ms;
@@ -2152,6 +2156,9 @@ pub(super) struct Reread {
     chunks: crate::chunked::Chunks,
     columns: Vec<seiza_duckdb::sql::ColumnInfo>,
     failed: Option<String>,
+    /// It ended there because the file is cut there, as the load's
+    /// (`crate::workbench::CsvLoad::cut`).
+    cut: bool,
     /// The visitor stopped it: the rows read so far are kept.
     halted: bool,
     /// How it was read: a CSV's, with what its first chunk says of it.
@@ -2286,6 +2293,7 @@ impl Again {
         let mut chunks = Chunks::new(ingest.own_names());
         let mut columns = ingest.columns();
         let mut failed = None;
+        let mut cut = false;
         let mut halted = false;
         let mut widened = Vec::new();
         let csv = !R::LINES;
@@ -2325,6 +2333,7 @@ impl Again {
                 }
                 Some(Err(error)) => {
                     failed = Some(error.to_string());
+                    cut = ingest.stopped_at_cut().is_some();
                     break;
                 }
                 None => break,
@@ -2347,6 +2356,7 @@ impl Again {
             chunks,
             columns,
             failed,
+            cut,
             halted,
             reading: ingest.reader().shown(),
             unzipped: ingest.unzipped(),

@@ -74,8 +74,11 @@ js-sys.workspace = true
 web-sys = { workspace = true, features = [
     "Blob",
     "console",
+    "Document",
     "File",
     "FileSystemFileHandle",
+    "MessageChannel",
+    "MessagePort",
     "Response",
     "Window",
 ] }

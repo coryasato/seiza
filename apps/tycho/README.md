@@ -120,7 +120,7 @@ Everything runs in one browser tab, and the engine (DuckDB-Wasm, a 32-bit wasm b
 
 ## Reading a JSONL file: limits
 
-- **One object a line, UTF-8.** A file that is one JSON array, or one object pretty-printed over several lines, is refused with the way on (write one object a line); so is a compressed file (`.jsonl.gz`: unzip it first), a UTF-16 or UTF-32 file, and a line that isn't JSON or isn't an object, at the first rows or, further down, by stopping the read there with the rows before it kept. A line past about 32 MiB stops the read in words. A JSONL file from a URL isn't read: it has no index to read in parts.
+- **One object a line, UTF-8.** A file that is one JSON array, or one object pretty-printed over several lines, is refused with the way on (write one object a line); so is a file compressed with anything but gzip, a UTF-16 or UTF-32 file, and a line that isn't JSON or isn't an object, at the first rows or, further down, by stopping the read there with the rows before it kept. A line past about 32 MiB stops the read in words. A JSONL file from a URL isn't read: it has no index to read in parts.
 - **Keys that differ only by case** (`Name` and `name`), an empty key, and a key DuckDB can't name are refused, naming them: DuckDB's column names ignore case.
 - **A nested key is not a column.** `meta.lang` can't be filtered, sorted, or grouped on its own; flatten the file first (each nested key a top-level one) to work on it. Find and a filter's text match within a nested value's text.
 - **A late key's rows before it read empty,** and a column that widens to text shows its earlier rows as Tycho read them (a time as `2026-01-05 08:30:00`, at UTC), not the file's spelling.

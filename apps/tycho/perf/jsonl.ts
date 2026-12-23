@@ -30,9 +30,9 @@
 //    on the first screen, with nothing registered or kept: one array (two
 //    ways), a pretty-printed object, a line that isn't JSON, lines that
 //    aren't objects, keys that differ only by case (named), an empty key,
-//    a compressed file (by its bytes; with zstd, a Parquet file, or gzip
-//    again inside; named for nothing; cut short), UTF-16, and a file over
-//    the size limit.
+//    a file compressed with zstd, gzip with a Parquet file or gzip again
+//    inside, named for nothing, or cut short, UTF-16, and a file over the
+//    size limit.
 // 3. `held`: a file dropped before DuckDB is locked: held, then opened.
 // 4. `late` (a log of 60,000 lines written here, its chunks slowed): while
 //    it loads, every verb that waits typed and each refused by its step's
@@ -77,6 +77,14 @@
 // 10. `phone`: at 390 px, a JSON Lines file opened, its facts in the views
 //     list's head with no "Read it differently…", and its late columns'
 //     notice.
+// 11. `gzip` (the log, compressed): opened by the dialog, a drop, and the
+//     bar, as one member, as two, and under a name that doesn't say so,
+//     its late columns and counts the log's; another file opened mid-load,
+//     a line that isn't JSON partway, DuckDB's memory answered as full
+//     partway, and DuckDB stopped mid-load (the file closes), each leaving no unzipped chunk with DuckDB; DuckDB
+//     stopped after the load, and after one that stopped where the file
+//     is cut: read again, with its rows and its words; its views kept, and
+//     a link followed.
 //
 // Against the dev server by default (`just tycho dev`); pass the
 // preview's URL for the release build. `nested` needs the nested test
@@ -312,8 +320,6 @@ function refusalFiles(): [string, RegExp][] {
     [join(CASES, 'lines-not-objects.jsonl'), /^lines-not-objects\.jsonl isn't JSONL\. Some of its lines aren't objects\./],
     [join(CASES, 'names-case.jsonl'), /^names-case\.jsonl has keys that differ only by their case: (?=.*"Name")(?=.*"name")(?=.*"NAME").*Tycho can't show them all\.$/],
     [join(CASES, 'names-empty.jsonl'), /^names-empty\.jsonl has a key that is empty\. Tycho can't show it as a column\.$/],
-    [write('keys.jsonl.gz', gzipSync(keys)), /^keys\.jsonl\.gz is compressed\. Unzip it, then open the JSONL file inside\.$/],
-    [write('keys-named-unzipped.jsonl', gzipSync(keys)), /^keys-named-unzipped\.jsonl is compressed\. Unzip it, then open the JSONL file inside\.$/],
     [write('keys.jsonl.zst', zstdCompressSync(keys)), /^keys\.jsonl\.zst is compressed with zstd\. Tycho reads gzip only\. Unzip it, then open the JSONL file inside\.$/],
     [write('events.parquet.gz', gzipSync(Buffer.from('PAR1\x15\x04\x15\x10', 'latin1'))), /^events\.parquet\.gz is a compressed Parquet file\. Unzip it, then open the Parquet file inside\.$/],
     [write('export.gz', gzipSync(keys)), /^export\.gz doesn't say what's inside\. Name it export\.csv\.gz or export\.jsonl\.gz, then open it\.$/],
@@ -393,13 +399,22 @@ type CheckGlobal = {
   __tychoBuilt?: { views: Built[] };
   __tychoProfile?: { profiles: { column: string; profile: { stage: string; rows: number } | null; reading: boolean; failed: boolean }[] } | null;
   __tychoProfileAsk?: (columns: string[]) => void;
-  __tychoBridge?: { query(sql: string, id: number, options?: { background?: boolean }): Promise<Uint8Array> };
+  __tychoBridge?: {
+    query(sql: string, id: number, options?: { background?: boolean }): Promise<Uint8Array>;
+    registerFile(name: string, source: unknown): Promise<unknown>;
+    dropFile(name: string): Promise<void>;
+  };
   __tychoStopEngine?: () => void;
   __tychoGate?: (step: string) => void;
   __tychoCommand?: (text: string) => void;
   __tychoPin?: (n: number) => void;
   /** Each chunk's `CREATE` waits this long first, while set. */
   __checkSlowChunks?: number;
+  /** DuckDB's memory is answered as past the load's budget, while set. */
+  __checkFull?: boolean;
+  /** The chunks' names registered with DuckDB and not dropped: a
+   *  compressed file's, each of which holds its bytes in the tab. */
+  __checkNames?: Set<string>;
   /** Every live region's text, each as it changed. */
   __checkSaid?: string[];
   /** The clipboard's writes, in order. */
@@ -412,6 +427,13 @@ type CheckGlobal = {
 function instrument() {
   const g = globalThis as CheckGlobal;
   g.__checkSaid = [];
+  g.__checkNames = new Set();
+  // The names go with the worker that held them.
+  const { terminate } = Worker.prototype;
+  Worker.prototype.terminate = function () {
+    g.__checkNames!.clear();
+    terminate.call(this);
+  };
   g.__checkCopied = [];
   // No save dialog: an export downloads, as where a browser has none.
   Object.defineProperty(globalThis, 'showSaveFilePicker', { configurable: true, get: () => undefined });
@@ -424,7 +446,17 @@ function instrument() {
       given.query = async (...args) => {
         // wait: fixed, a chunk's CREATE slowed on ask, so steps land during the load
         if (g.__checkSlowChunks && /^CREATE TABLE tycho_csv\./.test(args[0])) await new Promise((resolve) => setTimeout(resolve, g.__checkSlowChunks));
+        if (g.__checkFull && /^SELECT .*duckdb_memory\(\)/s.test(args[0]) && /\bbytes\b/.test(args[0])) args[0] = 'SELECT 2147483648::BIGINT AS bytes';
         return query.apply(given, args);
+      };
+      const { registerFile, dropFile } = given;
+      given.registerFile = (name, source) => {
+        if (/^tycho\/file-\d+-\d+b?\./.test(name)) g.__checkNames!.add(name);
+        return registerFile.call(given, name, source);
+      };
+      given.dropFile = (name) => {
+        g.__checkNames!.delete(name);
+        return dropFile.call(given, name);
       };
       bridge = given;
     },
@@ -1452,6 +1484,140 @@ async function kept(page: Page, check: Check): Promise<void> {
   await nothingHeld(page, check, 'after the kept views');
 }
 
+/** No unzipped chunk is left with DuckDB, whose name keeps its bytes. */
+async function noChunkHeld(page: Page, check: Check, when: string): Promise<void> {
+  const names = await until(page, (page) => page.evaluate(() => [...(globalThis as CheckGlobal).__checkNames!]), (names) => names.length === 0);
+  check(`${when}: no chunk's bytes held`, names.length === 0, names.slice(0, 5).join(', ') || 'none');
+}
+
+async function gzip(page: Page, check: Check): Promise<void> {
+  const { path, counts } = logFile();
+  const log = readFileSync(path);
+  const write = (name: string, bytes: Buffer) => {
+    writeFileSync(join(scratch, name), bytes);
+    return join(scratch, name);
+  };
+  const whole = gzipSync(log);
+  const zipped = write('eval-log.jsonl.gz', whole);
+  // The second member starts partway through a line.
+  const half = log.length >> 1;
+  const members = write('eval-log-joined.jsonl.gz', Buffer.concat([gzipSync(log.subarray(0, half)), gzipSync(log.subarray(half))]));
+  const misnamed = write('eval-log-misnamed.jsonl', whole);
+  for (const [file, way] of [[zipped, 'pick'], [members, 'drop'], [misnamed, 'bar']] as [string, Way][]) {
+    const name = file.split('/').at(-1)!;
+    await open(page, file, { way });
+    const names = await namesOf(page);
+    check(`${name} (${way}): every row, its late columns last`, (await probe(page)).rows === LOG_ROWS && names.slice(-2).join(', ') === 'error, tool_calls' && names.length === 11, `${(await probe(page)).rows} rows; ${names.join(', ')}`);
+    await command(page, 'filter error = timeout');
+    await idle(page);
+    check(`${name}: filtered on one`, (await table(page))?.rows === counts.timeout, `${(await table(page))?.rows}, expected ${counts.timeout}`);
+    await noChunkHeld(page, check, name);
+  }
+  const accept = await page.locator('input[type=file]').first().getAttribute('accept');
+  check("the dialog's filter takes a .gz", !!accept?.split(',').includes('.gz'), accept ?? 'no input');
+
+  // Another file opened while it loads.
+  await slow(page, 700);
+  await open(page, zipped, { wait: false, way: 'drop' });
+  await waitProbe(page, "w.name === 'eval-log.jsonl.gz' && w.ingest === 'loading' && w.rows > 0", TIMEOUT);
+  await slow(page, 0);
+  await open(page, members, { way: 'drop' });
+  await noChunkHeld(page, check, 'another file opened mid-load');
+  await nothingHeld(page, check, 'after a file opened mid-load');
+
+  // A line that isn't JSON, past the first chunk.
+  const at = log.indexOf(10, half) + 1;
+  const bad = write('bad-line.jsonl.gz', gzipSync(Buffer.concat([log.subarray(0, at), Buffer.from('not json\n'), log.subarray(at)])));
+  await open(page, bad, { way: 'drop' });
+  check('a line that is not JSON stops it, the rows before it kept', (await probe(page)).ingest === 'stopped' && (await probe(page)).rows! > 0, `${(await probe(page)).ingest}, ${(await probe(page)).rows} rows`);
+  await noChunkHeld(page, check, 'a chunk that failed');
+
+  // DuckDB's memory full partway.
+  await slow(page, 300);
+  await open(page, zipped, { wait: false, way: 'drop' });
+  await waitProbe(page, "w.name === 'eval-log.jsonl.gz' && w.ingest === 'loading' && w.rows > 0", TIMEOUT);
+  await page.evaluate(() => ((globalThis as CheckGlobal).__checkFull = true));
+  await waitProbe(page, "w.ingest === 'stopped'", TIMEOUT);
+  await page.evaluate(() => ((globalThis as CheckGlobal).__checkFull = false));
+  await slow(page, 0);
+  await idle(page);
+  const full = await probe(page);
+  const fullSaid = (await facts(page)).text;
+  check('out of memory partway: stopped, the rows before it kept', full.rows! > 0 && full.rows! < LOG_ROWS && /memory/.test(fullSaid), `${full.rows} rows; ${fullSaid}`);
+  await noChunkHeld(page, check, 'a load out of memory');
+
+  // DuckDB stopped mid-load: the file closes.
+  await slow(page, 700);
+  await open(page, zipped, { wait: false, way: 'drop' });
+  await waitProbe(page, "w.name === 'eval-log.jsonl.gz' && w.ingest === 'loading' && w.rows > 0", TIMEOUT);
+  await page.evaluate(() => (globalThis as CheckGlobal).__tychoStopEngine!());
+  await waitProbe(page, "w.recovery === 'closed'", TIMEOUT);
+  await slow(page, 0);
+  const closed = await probe(page);
+  check('DuckDB stopped mid-load: the file closes, said', closed.state !== 'open' && /DuckDB stopped while eval-log\.jsonl\.gz was being read, at \d+%/.test(closed.status ?? ''), JSON.stringify({ state: closed.state, status: closed.status }));
+  await noChunkHeld(page, check, 'DuckDB stopped mid-load');
+  await page.click('#first [data-action=retry]');
+  await waitProbe(page, "w.recovery === 'running' && w.engine === 'ready'", LONG);
+
+  // DuckDB stopped after the load, whole and cut: read again as it was.
+  const cut = write('cut-log.jsonl.gz', whole.subarray(0, Math.floor(whole.length * 0.6)));
+  for (const [file, ingest] of [[zipped, 'done'], [cut, 'stopped']] as const) {
+    const name = file.split('/').at(-1)!;
+    await open(page, file, { way: 'drop' });
+    await command(page, 'filter label = refund');
+    await idle(page);
+    const before = { ...(await probe(page)), shown: (await table(page))?.rows, menu: (await facts(page)).text };
+    if (ingest === 'stopped') check(`${name}: the rows before the cut kept, and said`, before.ingest === 'stopped' && before.rows! > 0 && before.rows! < LOG_ROWS && before.menu.includes(`Stopped reading after row ${rowSaid(before.rows!)}: the compressed file ends early.`), `${before.ingest}, ${before.rows} rows; ${before.menu}`);
+    await page.evaluate(() => (globalThis as CheckGlobal).__tychoStopEngine!());
+    await waitProbe(page, "w.recovery !== 'running'", STEP).catch(() => null);
+    // A slow machine's first read is asked about before it's read again.
+    const again = page.locator('[data-task-haze] [data-action=read-again]');
+    await waitProbe(page, "w.recovery === 'stopped' || w.recovery === 'closed' || (w.recovery === 'running' && w.engine === 'ready')", LONG);
+    if (await again.isVisible().catch(() => false)) await again.click();
+    await waitProbe(page, "w.recovery === 'closed' || (w.recovery === 'running' && w.engine === 'ready' && w.state === 'open')", LONG);
+    const after = await probe(page);
+    if (after.state === 'open') await idle(page);
+    const back = after.state === 'open' && { ...(await probe(page)), shown: (await table(page))?.rows, menu: (await facts(page)).text };
+    check(`${name}: read again after DuckDB stopped, its rows and its words as they were`, !!back && back.ingest === ingest && back.rows === before.rows && back.shown === before.shown && back.menu === before.menu, back ? `${back.ingest}, ${back.rows} rows (${before.rows} before), ${back.shown} filtered; ${back.menu}` : `${after.state}: ${after.status}`);
+    await noChunkHeld(page, check, `${name} read again`);
+    if (back) await nothingHeld(page, check, `after ${name} read again`);
+  }
+
+  // Its views kept and brought back, and a link to one followed.
+  await open(page, zipped, { way: 'drop' });
+  await command(page, 'filter error = timeout');
+  await idle(page);
+  await panel(page, 'columns', true);
+  const keep = page.locator('[data-keep] [data-keep-switch]').first();
+  await keep.click();
+  await until(page, () => keep.getAttribute('aria-checked'), (on) => on === 'true');
+  const copies = (await copied(page)).length;
+  await share(page, 'link');
+  const link = (await until(page, copied, (c) => c.length > copies)).at(-1) ?? '';
+  await page.keyboard.press('Escape');
+  await page.reload();
+  await waitMark(page, 'tycho:engine-locked', 0, TIMEOUT);
+  const row = page.locator('[data-kept-file]').first();
+  await row.waitFor({ timeout: TIMEOUT });
+  check('the first screen lists the kept file by its whole name', /^eval-log\.jsonl\.gz/.test(((await row.textContent()) ?? '').trim()), (await row.textContent()) ?? '');
+  const timeouts = async (page: Page) => (await idle(page), (await table(page))?.rows === counts.timeout && (await view(page))?.filters?.[0]?.column === 'error');
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser', { timeout: STEP }), row.locator('[data-kept-open]').click()]);
+  await chooser.setFiles(zipped);
+  await waitProbe(page, "w.state === 'open' && w.ingest === 'done'", LONG);
+  check('its view back with its filter', await until(page, timeouts, (ok) => ok), `${(await table(page))?.rows} rows`);
+  const other = await page.context().newPage();
+  const to = new URL(link);
+  to.search = url.search;
+  await other.goto(to.href);
+  await other.locator('[data-link-block]').waitFor({ timeout: TIMEOUT });
+  const [linkChooser] = await Promise.all([other.waitForEvent('filechooser', { timeout: STEP }), other.click('[data-link-block] [data-action=pick]')]);
+  await linkChooser.setFiles(zipped);
+  await waitProbe(other, "w.state === 'open' && w.ingest === 'done'", LONG);
+  check("a link's view opened over it", await until(other, timeouts, (ok) => ok), `${(await table(other))?.rows} rows`);
+  await other.close();
+  await noChunkHeld(page, check, 'after the views');
+}
+
 async function phone(page: Page, check: Check): Promise<void> {
   const file = caseFile(['keys.jsonl', 'keys-later.jsonl']);
   await open(page, file.path);
@@ -1476,6 +1642,7 @@ const SCENARIOS: { name: string; run: (page: Page, check: Check) => Promise<void
   { name: 'export', run: exportScenario },
   { name: 'kept', run: kept },
   { name: 'phone', run: phone, width: 390 },
+  { name: 'gzip', run: gzip },
 ];
 const unknown = (only ?? []).filter((name) => !SCENARIOS.some((scenario) => scenario.name === name));
 if (unknown.length) {

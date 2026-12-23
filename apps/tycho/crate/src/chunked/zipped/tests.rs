@@ -5,10 +5,13 @@
 //! ([`json_duckdb`], [`csv_duckdb`]): a stand-in that types, counts, and
 //! refuses as far as a load's path turns on it, held to nothing itself.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::Path;
+use std::pin::pin;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::task::{Context, Poll, Waker};
 
 use arrow::array::{ArrayRef, BooleanArray};
 use serde_json::Value as Json;
@@ -813,6 +816,77 @@ fn the_bytes_are_let_go_chunk_by_chunk() {
     );
 }
 
+/// `future` polled to its end, `each` called at every wait: the fake's
+/// pauses alone wait.
+fn waited<F: Future>(future: F, mut each: impl FnMut()) -> F::Output {
+    let mut context = Context::from_waker(Waker::noop());
+    let mut future = pin!(future);
+    loop {
+        match future.as_mut().poll(&mut context) {
+            Poll::Ready(output) => return output,
+            Poll::Pending => each(),
+        }
+    }
+}
+
+/// Every chunk after `started`, `each` called at every wait.
+fn all_waited<H: Host, R: Reader>(host: H, (reader, first): (R, First), each: impl Fn()) {
+    let mut ingest = Ingest::new(host, reader, 1, first);
+    while let Some(Ok(_)) = waited(ingest.next(), &each) {}
+}
+
+/// However far the file is compressed, and over bytes held already, only so
+/// much is inflated and scanned between two waits.
+#[test]
+fn a_frame_may_be_drawn_every_stretch() {
+    let quote = [b"id\tname\n1\t5\"\n".repeat(40_000), vec![b'x'; 8 << 20]].concat();
+    let line = [lines(90_000), vec![b'x'; 8 << 20]].concat();
+    let blank = [lines(10), vec![b'\n'; 24 << 20]].concat();
+    for (text, read) in [
+        (quote, As::Csv(Corrections::default())),
+        (line, As::Lines),
+        (blank, As::Lines),
+    ] {
+        let fake = Fake::reading(member(&text), read.duckdb());
+        fake.pauses.set(true);
+        let host = Zipped::within(&*fake, MOST, u64::MAX);
+        let waits = Cell::new(0);
+        let each = || {
+            waits.set(waits.get() + 1);
+            let state = host.0.state.borrow();
+            let most = STRETCH + (crate::chunked::WINDOW as u64).max(gzip::RING as u64);
+            assert!(state.worked <= most, "{} at once", state.worked);
+        };
+        match &read {
+            As::Lines => {
+                let started = waited(jsonl::start(&host, 1, read.name()), each);
+                all_waited(host.clone(), started.unwrap(), each);
+            }
+            As::Csv(corrections) => {
+                let started = csv::start(&host, 1, read.name(), corrections.clone());
+                all_waited(host.clone(), waited(started, each).unwrap(), each);
+            }
+        }
+        let read = host.0.state.borrow().length();
+        let least = read / (STRETCH + gzip::RING as u64);
+        assert!(waits.get() >= least, "{} waits in {read}", waits.get());
+    }
+}
+
+/// Stopped at a wait, nothing more is inflated.
+#[test]
+fn a_stop_is_heard_between_two_stretches() {
+    let fake = Fake::new(
+        member(&vec![b'x'; 32 << 20]),
+        Box::new(|_| panic!("nothing is asked")),
+    );
+    fake.pauses.set(true);
+    let host = Zipped::new(&fake);
+    let reached = waited(host.reach((24 << 20) as f64), || fake.stopped.set(true));
+    assert!(matches!(reached, Err(EngineError::Cancelled)));
+    assert!(host.0.state.borrow().length() <= STRETCH + gzip::RING as u64);
+}
+
 /// Stopped, or given up with its task, a load leaves no name.
 #[test]
 fn a_load_that_is_stopped_or_given_up_leaves_no_name() {
@@ -840,6 +914,27 @@ fn a_load_that_is_stopped_or_given_up_leaves_no_name() {
     assert!(fake.names.borrow().is_empty());
 }
 
+/// A load the memory budget stops hasn't stopped at the cut, though its
+/// scan has met it.
+#[test]
+fn a_load_out_of_memory_did_not_stop_at_the_cut() {
+    let (mut text, _) = records(&As::Lines, 40);
+    text.push(b'\n');
+    let file = [member(&text), b"left over".to_vec()].concat();
+    let full: Oracle = |sql, bytes| match sql {
+        MEMORY_SQL => Ok(memory(2 << 30)),
+        _ => json_duckdb(sql, bytes),
+    };
+    let fake = Fake::reading(file, full);
+    let host = Zipped::new(&*fake);
+    let (reader, first) = now(jsonl::start(&host, 1, "evals.jsonl.gz")).unwrap();
+    let mut ingest = Ingest::new(host, reader, 1, first);
+    assert!(now(ingest.next()).unwrap().is_err());
+    assert!(ingest.cut().is_some());
+    assert_eq!(ingest.stopped_at_cut(), None);
+    assert!(fake.names.borrow().is_empty());
+}
+
 /// Read again after DuckDB's stop, with its columns fixed, from its start.
 #[test]
 fn a_compressed_file_is_read_again_from_its_start() {
@@ -851,6 +946,8 @@ fn a_compressed_file_is_read_again_from_its_start() {
     let (reader, first) = now(jsonl::start(&host, 1, "evals.jsonl.gz")).unwrap();
     let mut ingest = Ingest::new(host, reader, 1, first);
     while now(ingest.next()).unwrap().is_ok() {}
+    let cut = Cut::Damaged(gzip::Damage::NotGzip);
+    assert_eq!(ingest.stopped_at_cut(), Some(cut));
     let reading = ingest.reader().reading().clone();
 
     let host = Zipped::new(&*fake);

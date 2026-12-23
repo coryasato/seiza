@@ -2317,3 +2317,12 @@ Results: no results note (Tycho records no measurements); the evidence is B1's a
 - **A test's record size sets its price.** The first files were many short lines, and two tests took 50 s each in a debug build. Records of 200 bytes fill the same chunks with a tenth of the parsing: the load's tests alone had taken 55 s, and the crate's whole suite now takes 12.
 
 Results: no results note (Tycho records no measurements); the evidence is B3's and B4's lines in `PLAN.md`.
+
+## M41, part C, first session: it opens (2026-12-22)
+
+- **Waiting for a file is not waiting for a frame.** The load was thought to yield because every read of it was awaited. How much work follows one read depends on how well the file is compressed, so the wait has to be counted in the work done, not in the reads.
+- **"Stopped" had been one state for the recovery, and is two.** Every load that ended early closed, for a reason true of only one of them: that a second read would stop at another row. Damage is in the file, so it stops both reads at the same place.
+- **A longest gap of 190 ms was the opening's, not the inflater's.** It was there with the pauses and without them. Only the same file unzipped, run beside it, said whose it was.
+- **A check of what is held has to know who holds it.** The first run failed on a chunk's name still registered after DuckDB's stop. The name had gone with the worker; the check was counting calls to drop it.
+
+Results: no results note (Tycho records no measurements); the evidence is C1's line in `PLAN.md`.

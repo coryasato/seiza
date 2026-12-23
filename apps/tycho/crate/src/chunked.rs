@@ -911,6 +911,13 @@ impl<H: Host, R: Reader> Ingest<H, R> {
         }
     }
 
+    /// What cut the file short, once every record before the cut is in: a
+    /// load that stopped for it ends there however often it's read. One that
+    /// stopped before then (the memory budget) has met the cut or not.
+    pub fn stopped_at_cut(&self) -> Option<Cut> {
+        self.cut().filter(|_| self.over)
+    }
+
     /// Makes the next chunk's table. `None` once the whole file is in; a
     /// file cut short ends in why, its rows before it in.
     pub async fn next(&mut self) -> Option<Result<Chunk, EngineError>> {
@@ -1048,6 +1055,9 @@ pub use web::{Browser, Stop};
 mod web {
     use std::cell::Cell;
     use std::rc::Rc;
+
+    use wasm_bindgen::JsValue;
+    use wasm_bindgen_futures::JsFuture;
 
     use super::*;
     use seiza_duckdb::{Engine, FileSource, RequestId};
@@ -1223,6 +1233,18 @@ mod web {
                 .map(drop)
         }
 
+        async fn pause(&self) {
+            // Nothing is drawn in a tab that's hidden, and each wait there
+            // is a second: its timers are the browser's to hold back, and
+            // GPUI wakes a task by one.
+            let hidden = web_sys::window()
+                .and_then(|window| window.document())
+                .is_some_and(|document| document.hidden());
+            if !hidden {
+                next_task().await;
+            }
+        }
+
         /// Sent now, stopped or not. An engine that's gone holds no name.
         fn drop_name(&self, name: &str) -> impl Future<Output = ()> {
             let dropped = self.engine.drop_file(name);
@@ -1276,6 +1298,20 @@ mod web {
                 result
             }
         }
+    }
+
+    /// Waits for a task of its own, which a frame or an input may come
+    /// before: a message, since a timer set by a timer waits 4 ms.
+    async fn next_task() {
+        let Ok(channel) = web_sys::MessageChannel::new() else {
+            return;
+        };
+        let port = channel.port1();
+        let heard = js_sys::Promise::new(&mut |resolve, _| port.set_onmessage(Some(&resolve)));
+        if channel.port2().post_message(&JsValue::NULL).is_ok() {
+            let _ = JsFuture::from(heard).await;
+        }
+        port.close();
     }
 
     /// Bytes `start..end` of `file`, as a `File` named `name`. The browser
