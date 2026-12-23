@@ -664,6 +664,22 @@ pub enum FileRead {
     },
 }
 
+/// The option the copied SQL needs for DuckDB to read the file named
+/// `name`, gzip or not. DuckDB unzips by the name's `.gz` alone, in lower
+/// case, so a gzip file named otherwise says it is one, and a plain file
+/// that kept its `.gz` (a browser may unzip a download and leave its name)
+/// says it isn't. `uncompressed` is the word both readers take: `read_json`
+/// refuses `none`.
+fn compression(name: &str, gzip: bool) -> &'static str {
+    if gzip && !name.ends_with(".gz") {
+        ", compression = 'gzip'"
+    } else if !gzip && crate::files::inner_name(name) != name {
+        ", compression = 'uncompressed'"
+    } else {
+        ""
+    }
+}
+
 /// The relation's name in [`as_sql`]'s text, where an `ORDER BY` term
 /// must read through it.
 const VIEW: &str = "v";
@@ -693,10 +709,14 @@ pub fn as_sql(
 ) -> Result<String, Unwritten> {
     let (name, note) = bracketed(&view.source().name);
     let name = &name;
+    // A gzip file is refused as it opens, so what is open isn't one.
+    let compression = compression(name, false);
     let from = match read {
         FileRead::Parquet => format!("read_parquet({})", string_literal(name)),
-        FileRead::Csv { options } => format!("read_csv({}, {options})", string_literal(name)),
-        FileRead::Jsonl { columns, .. } => crate::jsonl::copied_sql(name, columns),
+        FileRead::Csv { options } => {
+            format!("read_csv({}, {options}{compression})", string_literal(name))
+        }
+        FileRead::Jsonl { columns, .. } => crate::jsonl::copied_sql(name, columns, compression),
     };
     let rows = view.source().rows;
     let scan = || match read {

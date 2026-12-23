@@ -468,7 +468,11 @@ async fn run_again(host: &Replay<'_>, open: u64, case: &Case, reading: Reading) 
     chunks.finish();
     let mut done = read(&reader, &chunks, None);
     // The copied SQL over the same file, whole: what "Copy as SQL" names.
-    done["copied"] = json!(super::copied_sql(&first.file, &reader.reading().columns));
+    done["copied"] = json!(super::copied_sql(
+        &first.file,
+        &reader.reading().columns,
+        ""
+    ));
     done
 }
 

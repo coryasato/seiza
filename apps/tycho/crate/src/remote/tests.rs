@@ -463,6 +463,7 @@ fn a_remote_file_is_told_by_its_ends() {
     for (name, head) in [
         ("evals.jsonl", &b"{\"a\""[..]),
         ("evals.ndjson.gz", b"\x1f\x8b\x08\x00"),
+        ("evals.json.gz", b"\x1f\x8b\x08\x00"),
         ("export.json", b"[{\"a"),
         ("rows.json", b"{\"a\""),
     ] {
@@ -473,6 +474,19 @@ fn a_remote_file_is_told_by_its_ends() {
         );
     }
     assert_eq!(told("a.parquet", 0, b"", b""), Err(Refused::Empty));
+    // A compressed file whose name says no CSV and no JSON.
+    for (name, head) in [
+        ("export.gz", &b"\x1f\x8b\x08\x00"[..]),
+        ("a.parquet.gz", b"\x1f\x8b\x08\x00"),
+        ("a.xlsx.gz", b"\x1f\x8b\x08\x00"),
+        ("evals.jsonl.zst", b"\x28\xb5\x2f\xfd"),
+    ] {
+        assert_eq!(
+            told(name, 1_000, head, b"xxxxxxxx"),
+            Err(Refused::NotParquet),
+            "{name}"
+        );
+    }
     // A compressed body's ends, and a page's.
     assert_eq!(
         told(

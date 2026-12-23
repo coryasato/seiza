@@ -442,7 +442,7 @@ fn the_copied_sql_reads_the_file_as_the_load_ended_with_it() {
         column("kinds", "JSON", Read::Mixed),
     ];
     assert_eq!(
-        copied_sql("evals.jsonl", &columns),
+        copied_sql("evals.jsonl", &columns, ""),
         "(SELECT * REPLACE (CAST(\"id\" AS BIGINT) AS \"id\", CAST(\"score\" AS DOUBLE) AS \"score\", \
          CAST(\"ok\" AS BOOLEAN) AS \"ok\", CAST(TRY_CAST(\"at\" AS TIMESTAMPTZ) AS TIMESTAMP) AS \"at\", \
          CAST(\"day\" AS DATE) AS \"day\", CAST(\"clock\" AS TIME) AS \"clock\") \
@@ -452,7 +452,7 @@ fn the_copied_sql_reads_the_file_as_the_load_ended_with_it() {
     );
     // Nothing cast: `*`, and the file's own quote in its name.
     assert_eq!(
-        copied_sql("it's.jsonl", &[column("name", "VARCHAR", Read::Typed)]),
+        copied_sql("it's.jsonl", &[column("name", "VARCHAR", Read::Typed)], ""),
         "(SELECT * FROM read_json('it''s.jsonl', format = 'newline_delimited', records = true, \
          columns = {'name': 'VARCHAR'}))"
     );
@@ -517,7 +517,7 @@ fn rows_before_a_widening_to_text_read_as_their_tables_stored_them() {
     assert!(!create.contains("\"at\" AS TIMESTAMPTZ"), "{create}");
     assert!(!create_sql_at("t", "f", &columns, None, 300).contains("row_number"));
     // The copied SQL, over the whole file.
-    let copied = copied_sql("evals.jsonl", &columns);
+    let copied = copied_sql("evals.jsonl", &columns, "");
     assert!(
         copied.contains("CASE WHEN (row_number() OVER () - 1) < 100 THEN CAST(CAST(TRY_CAST(\"at\" AS TIMESTAMPTZ) AS TIMESTAMP) AS VARCHAR) ELSE \"at\" END AS \"at\""),
         "{copied}"

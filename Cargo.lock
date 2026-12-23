@@ -7875,6 +7875,7 @@ name = "tycho"
 version = "0.1.0"
 dependencies = [
  "arrow",
+ "crc32fast",
  "futures",
  "gpui-kit",
  "js-sys",

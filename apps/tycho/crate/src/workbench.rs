@@ -1960,9 +1960,6 @@ impl Workbench {
     ) {
         use crate::files::{Kind, sniff};
 
-        let format_hint =
-            "Tycho opens Parquet, CSV (.csv, .tsv), and JSONL (.jsonl, .ndjson) files.";
-
         let open = self.opens.chosen();
         // An address asked of its host over the file shown gives way to
         // the newer choice.
@@ -1970,41 +1967,18 @@ impl Workbench {
             probing.give_up(cx.global::<seiza_duckdb::Engine>());
         }
         self.sniffing = Some(cx.spawn_in(window, async move |this, cx| {
-            let kind = sniff(&file).await;
+            let told = sniff(&file).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if !this.opens.is_last(&open) {
                     return;
                 }
                 this.sniffing = None;
                 let name = SharedString::from(file.name());
-                let refused = match &kind {
-                    Ok(Kind::Parquet | Kind::Csv | Kind::JsonLines) => None,
-                    Ok(Kind::EncryptedParquet) => Some(format!(
-                        "{name} is an encrypted Parquet file. Tycho can't read those."
-                    )),
-                    Ok(Kind::CompressedCsv) => {
-                        Some(crate::files::compressed_refusal(&name, "the CSV"))
-                    }
-                    Ok(Kind::CompressedJsonLines) => Some(crate::files::compressed_refusal(
-                        &name,
-                        "the JSONL file",
-                    )),
-                    Ok(Kind::Utf16Csv) => Some(crate::files::not_utf8_refusal(&name, true)),
-                    Ok(Kind::Utf32Csv) => Some(crate::files::utf32_refusal(&name)),
-                    Ok(Kind::Utf16JsonLines) => Some(
-                        crate::files::json_lines_not_utf8_refusal(&name, Some("UTF-16")),
-                    ),
-                    Ok(Kind::Utf32JsonLines) => Some(
-                        crate::files::json_lines_not_utf8_refusal(&name, Some("UTF-32")),
-                    ),
-                    Ok(Kind::JsonArray) => Some(crate::files::json_array_refusal(&name)),
-                    Ok(Kind::Spreadsheet) => Some(crate::files::spreadsheet_refusal(&name)),
-                    Ok(Kind::Empty) => Some(format!("{name} is empty.")),
-                    Ok(Kind::Other) => Some(format!(
-                        "{name} isn't a Parquet, CSV, or JSONL file (no PAR1 marker at its ends, not named .csv, .tsv, .jsonl, or .ndjson). {format_hint}"
-                    )),
+                let refused = match &told {
+                    Ok(told) => crate::files::refusal(&name, *told),
                     Err(error) => Some(format!("Couldn't read {name}: {error}")),
                 };
+                let kind = told.map(|told| told.kind);
                 let refused = refused.or_else(|| {
                     let format = match kind {
                         Ok(Kind::Csv) => crate::limits::Format::Csv,
@@ -2034,11 +2008,14 @@ impl Workbench {
                     );
                     return;
                 }
-                this.notice = (more > 0).then(|| Notice::new(format!(
+                this.notice =
+                    (more > 0).then(|| {
+                        Notice::new(format!(
                         "Opened {name}, the first of {} files. Tycho shows one file at a time.",
                         more + 1
                     )
-                    .into(), false, About::File));
+                    .into(), false, About::File)
+                    });
                 this.origin = from;
                 this.kept_fresh();
                 if kind == Ok(Kind::Csv) {

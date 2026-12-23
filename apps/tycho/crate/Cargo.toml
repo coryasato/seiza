@@ -57,10 +57,14 @@ tall-table-bridge = { workspace = true, features = [
 # gpui and the engine.
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json.workspace = true
-# A view's link, deflated and inflated under a cap (`written/address.rs`):
+# A view's link, deflated and inflated under a cap (`written/address.rs`),
+# and a compressed file inflated a step at a time (`gzip.rs`):
 # the version already in the wasm through gpui's `backtrace`
 # (`docs/DECISIONS.md`, "Scope", 2026-12-19, "A view's link…").
 miniz_oxide = { version = "=0.8.9", default-features = false, features = ["with-alloc"] }
+# A compressed file's checksum (`gzip.rs`): the version already in the lock
+# through gpui's `png`.
+crc32fast = { version = "=1.5.1", default-features = false }
 
 # The entry point and the bootstrap are web-only; the views compile natively for clippy and tests.
 [target.'cfg(target_family = "wasm")'.dependencies]

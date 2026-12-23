@@ -30,7 +30,9 @@
 //    on the first screen, with nothing registered or kept: one array (two
 //    ways), a pretty-printed object, a line that isn't JSON, lines that
 //    aren't objects, keys that differ only by case (named), an empty key,
-//    a compressed file, UTF-16, and a file over the size limit.
+//    a compressed file (by its bytes; with zstd, a Parquet file, or gzip
+//    again inside; named for nothing; cut short), UTF-16, and a file over
+//    the size limit.
 // 3. `held`: a file dropped before DuckDB is locked: held, then opened.
 // 4. `late` (a log of 60,000 lines written here, its chunks slowed): while
 //    it loads, every verb that waits typed and each refused by its step's
@@ -86,7 +88,7 @@ import { closeSync, existsSync, ftruncateSync, mkdtempSync, openSync, readFileSy
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { gzipSync } from 'node:zlib';
+import { gzipSync, zstdCompressSync } from 'node:zlib';
 import { chromium, firefox, webkit, type BrowserType, type ConsoleMessage, type Page, type Request } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
 import { EXPECTED, type Expected } from '../data/jsonl-expected.ts';
@@ -311,6 +313,12 @@ function refusalFiles(): [string, RegExp][] {
     [join(CASES, 'names-case.jsonl'), /^names-case\.jsonl has keys that differ only by their case: (?=.*"Name")(?=.*"name")(?=.*"NAME").*Tycho can't show them all\.$/],
     [join(CASES, 'names-empty.jsonl'), /^names-empty\.jsonl has a key that is empty\. Tycho can't show it as a column\.$/],
     [write('keys.jsonl.gz', gzipSync(keys)), /^keys\.jsonl\.gz is compressed\. Unzip it, then open the JSONL file inside\.$/],
+    [write('keys-named-unzipped.jsonl', gzipSync(keys)), /^keys-named-unzipped\.jsonl is compressed\. Unzip it, then open the JSONL file inside\.$/],
+    [write('keys.jsonl.zst', zstdCompressSync(keys)), /^keys\.jsonl\.zst is compressed with zstd\. Tycho reads gzip only\. Unzip it, then open the JSONL file inside\.$/],
+    [write('events.parquet.gz', gzipSync(Buffer.from('PAR1\x15\x04\x15\x10', 'latin1'))), /^events\.parquet\.gz is a compressed Parquet file\. Unzip it, then open the Parquet file inside\.$/],
+    [write('export.gz', gzipSync(keys)), /^export\.gz doesn't say what's inside\. Name it export\.csv\.gz or export\.jsonl\.gz, then open it\.$/],
+    [write('twice.jsonl.gz', gzipSync(gzipSync(keys))), /^twice\.jsonl\.gz is compressed twice\. Unzip it once, then open the file inside\.$/],
+    [write('cut.jsonl.gz', gzipSync(keys).subarray(0, 10)), /^cut\.jsonl\.gz ends early, before its first row\. It may not have been downloaded whole\.$/],
     [write('utf16.jsonl', Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(keys.toString('utf8'), 'utf16le')])), /^utf16\.jsonl isn't UTF-8 text\. It reads as UTF-16\./],
     [huge, /^huge\.jsonl is 6\.1 GB, too large: Tycho loads JSONL files up to 6\.0 GB, because it copies them into memory/],
   ];

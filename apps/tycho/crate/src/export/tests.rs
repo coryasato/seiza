@@ -443,7 +443,7 @@ fn the_view_as_sql_reads_the_file_by_its_name() {
         .unwrap(),
         format!(
             "SELECT \"name\", \"launch_date\", \"mass_kg\", \"orbit\" FROM {}",
-            crate::jsonl::copied_sql("evals.jsonl", &columns)
+            crate::jsonl::copied_sql("evals.jsonl", &columns, "")
         )
     );
     // One that starts with a byte-order mark, which DuckDB's JSON reader
@@ -456,6 +456,50 @@ fn the_view_as_sql_reads_the_file_by_its_name() {
         as_sql(&jsonl, &file(), &marked)
             .unwrap()
             .starts_with(&format!("{}\nSELECT ", crate::jsonl::MARK_NOTE))
+    );
+}
+
+/// A file that was unzipped and kept its `.gz`, which DuckDB would try to
+/// unzip: each reader told not to, a grouping's too.
+#[test]
+fn a_plain_file_named_gz_is_read_as_it_is() {
+    let csv = FileRead::Csv {
+        options: "header = true".into(),
+    };
+    let sql = |name: &str| {
+        let view = Controller::of_file(source(SourceKind::Csv, name), &file());
+        as_sql(&view, &file(), &csv).unwrap()
+    };
+    for name in ["rows.csv.gz", "rows.csv.GZ"] {
+        assert!(
+            sql(name).ends_with(&format!(
+                "FROM read_csv('{name}', header = true, compression = 'uncompressed')"
+            )),
+            "{}",
+            sql(name)
+        );
+    }
+    assert!(!sql("rows.csv").contains("compression"));
+    let view = Controller::of_file(source(SourceKind::Jsonl, "evals.jsonl.gz"), &file());
+    let read = FileRead::Jsonl {
+        columns: vec![crate::jsonl::Column {
+            name: "mass_kg".into(),
+            data_type: "DOUBLE".into(),
+            read: crate::jsonl::Read::Decimal,
+            words: false,
+            words_alone: false,
+            earlier: Vec::new(),
+        }],
+        marked: false,
+    };
+    let sql = as_sql(&view, &file(), &read).unwrap();
+    assert!(sql.ends_with("}, compression = 'uncompressed'))"), "{sql}");
+    // The side a gzip file whose name doesn't say so needs.
+    assert_eq!(compression("evals.jsonl", true), ", compression = 'gzip'");
+    assert_eq!(compression("evals.jsonl.gz", true), "");
+    assert_eq!(
+        compression("EVALS.JSONL.GZ", true),
+        ", compression = 'gzip'"
     );
 }
 

@@ -571,8 +571,9 @@ pub fn typed(sniffed: &[ColumnInfo], answer: Option<&QueryResult>) -> Result<Vec
 /// guard (every value the load kept fits its type). A time is cast through
 /// `TIMESTAMPTZ` as the load casts it, so it reads at UTC where DuckDB's
 /// time zone is UTC (a build with ICU reads a time with no offset in its
-/// own zone). Parenthesized, so it stands where a table's name does.
-pub fn copied_sql(name: &str, columns: &[Column]) -> String {
+/// own zone). `compression` is the option its name needs, if any.
+/// Parenthesized, so it stands where a table's name does.
+pub fn copied_sql(name: &str, columns: &[Column], compression: &str) -> String {
     let casts: Vec<String> = columns
         .iter()
         .filter_map(|column| {
@@ -596,7 +597,7 @@ pub fn copied_sql(name: &str, columns: &[Column]) -> String {
         format!("* REPLACE ({})", casts.join(", "))
     };
     format!(
-        "(SELECT {star} FROM read_json({}, {LINES}, columns = {{{}}}))",
+        "(SELECT {star} FROM read_json({}, {LINES}, columns = {{{}}}{compression}))",
         string_literal(name),
         fixed(columns)
     )

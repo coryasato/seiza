@@ -812,15 +812,21 @@ pub fn told(name: &str, size: u64, head: &[u8], tail: &[u8]) -> Result<u64, Refu
             Some(length) => Ok(length),
         },
         Kind::EncryptedParquet => Err(Refused::Encrypted),
-        Kind::Csv | Kind::CompressedCsv | Kind::Utf16Csv | Kind::Utf32Csv => Err(Refused::Csv),
-        Kind::JsonLines
-        | Kind::JsonArray
-        | Kind::CompressedJsonLines
-        | Kind::Utf16JsonLines
-        | Kind::Utf32JsonLines => Err(Refused::Json),
+        Kind::Csv | Kind::Utf16Csv | Kind::Utf32Csv => Err(Refused::Csv),
+        Kind::JsonLines | Kind::JsonArray | Kind::Utf16JsonLines | Kind::Utf32JsonLines => {
+            Err(Refused::Json)
+        }
         Kind::Spreadsheet => Err(Refused::Spreadsheet),
         Kind::Empty => Err(Refused::Empty),
-        Kind::Other => Err(Refused::NotParquet),
+        // What's inside gzip is asked of a file on the device alone
+        // (`files::told`).
+        Kind::Other
+        | Kind::Zstd
+        | Kind::ZippedParquet
+        | Kind::ZippedTwice
+        | Kind::Unsaid
+        | Kind::CutShort
+        | Kind::Damaged => Err(Refused::NotParquet),
     }
 }
 

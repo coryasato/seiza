@@ -2300,3 +2300,12 @@ Results: no results note (Tycho records no measurements); the evidence is E1 to 
 - The browsers' own `DecompressionStream` fails on a file of several members, in all three, and joined shards and `bgzip`'s files are that. DuckDB's reader takes them, and reads a file with a wrong checksum as sound. Trying the odd files before the fast one chose the inflater; the speeds alone would have chosen the browser's.
 - The plan said the load needed "nothing to change but the host". A cross-check found six readers that compare the bytes read with the file's size, one of them how a load knows it is done. When a value that was two facts at once (the end of the bytes, the size shown) comes apart, list every reader of it before saying what changes.
 - Drawing a stopped load's notice showed that the build has none: a load that stops by itself says why only in the file's menu. A board of a new case is a reading of the old one too.
+
+## M41, part B, first session: the inflater and the file told (2026-12-22)
+
+- **What is known of a file decides more than what is in it.** An unzipped Parquet file is told by both its ends; inside gzip only the start can be read, and `PAR1` alone is also how a CSV with a column of that name begins. A test that leaned on two facts needs another when one is out of reach.
+- **The refusals' words had no test.** They were written in the workbench's web-only code, beside the tested function that chose between them. Six kinds more made that plain; one function over every kind now holds them all.
+- **Opening a file that used to be refused opens it to every feature.** A plain file still named `.gz` now loads, and "Copy as SQL" then named it to a DuckDB that unzips by the name. The plan had listed the opposite case. The code review found it.
+- **The faster build was free and still not worth it.** The bench said 10 to 17% for no bytes. The load's own numbers said no one would wait less, since the inflater already runs ahead of DuckDB.
+
+Results: no results note (Tycho records no measurements); the evidence is B1's and B2's lines in `PLAN.md`.
