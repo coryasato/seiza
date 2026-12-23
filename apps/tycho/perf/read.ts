@@ -81,13 +81,19 @@
 // 15. `gzip` (a `.csv.gz` written here, several chunks): opened as the CSV
 //     inside it, corrected, stopped and read whole, and corrected during
 //     its first load, no unzipped chunk left with DuckDB after any.
+// 16. `ends`: how a CSV's load that ends by itself is said, in the notice
+//     and the log: a byte that isn't UTF-8 past the first chunk (unzipped),
+//     and a `.csv.gz` whose checksum is wrong at its end; a correction
+//     that meets the same end says it no second time; DuckDB restarted
+//     under one made in the first load, both said; a kept view that
+//     doesn't fit, its "Forget it" left by a correction.
 //
 // Against the dev server by default (`just tycho dev`); pass the
 // preview's URL for the release build. `stop` needs the fixture
 // (`just tycho drop-files fixtures/asteroids.csv`).
 // Usage: node apps/tycho/perf/read.ts [url] [--only zeros,later,…] [--browsers chromium,firefox,webkit] [--gcat-csv <path>]
 
-import { copyFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -424,11 +430,10 @@ async function command(page: Page, line: string): Promise<string> {
   await page.keyboard.press('Enter');
   // wait: to convert (the bar closed or its answer shown)
   await page.waitForTimeout(250);
-  let answer = '';
-  if (await page.$('#command-bar [role=combobox]')) {
-    answer = (await page.locator('#command-bar').innerText()).replace(/\s+/g, ' ').trim();
-    await page.keyboard.press('Escape');
-  }
+  // Read in one step: a bar still open can close before a second.
+  const shown = await page.evaluate(() => (document.querySelector('#command-bar [role=combobox]') ? document.querySelector<HTMLElement>('#command-bar')!.innerText : null));
+  const answer = (shown ?? '').replace(/\s+/g, ' ').trim();
+  if (shown !== null) await page.keyboard.press('Escape');
   await page.waitForSelector('#command-bar [role=combobox]', { state: 'detached', timeout: STEP }).catch(() => null);
   return answer;
 }
@@ -437,8 +442,10 @@ async function command(page: Page, line: string): Promise<string> {
  *  one (`over`), and read whole (or stopped). */
 async function open(page: Page, file: string, { wait = true } = {}): Promise<void> {
   await waitMark(page, 'tycho:engine-locked', 0, TIMEOUT);
-  if (await page.locator('#first [data-action=pick]').isVisible()) {
-    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('#first [data-action=pick]')]);
+  // Two where the first screen lists kept files: the box's row, a button.
+  const pick = page.locator('#first [data-action=pick]').first();
+  if (await pick.isVisible()) {
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), pick.click()]);
     await chooser.setFiles(file);
   } else await drop(page, file);
   if (!wait) return;
@@ -973,6 +980,9 @@ async function stop(page: Page, check: Check): Promise<void> {
   const stopped = await probe(page);
   check('Stop keeps the rows read so far', stopped.ingest === 'stopped' && (stopped.rows ?? 0) > 0 && (stopped.rows ?? 0) < FIXTURE_ROWS, `${stopped.ingest}, ${stopped.rows} rows`);
   check('its notice says so, with "Read the whole file"', /^Stopped reading after row [\d,]+\. The rows before it are shown, "spkid" as numbers\.$/.test(stopped.notice ?? '') && (await page.locator('[data-notice-button]').innerText()) === 'Read the whole file', String(stopped.notice));
+  await openLog(page);
+  const own = (await entries(page)).filter((entry) => entry.startsWith('Stopped reading'));
+  check("a visitor's own Stop is no entry of the load's end", own.length === 0, own.join(' | ') || 'none');
   const read = await facts(page);
   check('the facts say how far it got', /^The first [\d,]+ rows · stopped$/.test(read.rows['Read'] ?? ''), read.rows['Read'] ?? 'no Read row');
   await nothingHeld(page, check, 'after a Stop');
@@ -1193,6 +1203,72 @@ async function gzip(page: Page, check: Check): Promise<void> {
   await nothingHeld(page, check, 'after the compressed file');
 }
 
+/** The files whose load ends by itself, each said once. */
+async function ends(page: Page, check: Check): Promise<void> {
+  const text = readFileSync(laterFile());
+  const wrong = gzipSync(text);
+  wrong[wrong.length - 8]! ^= 0xff;
+  const checksum = join(scratch, 'checksum.csv.gz');
+  writeFileSync(checksum, wrong);
+  for (const { file, correction, notice, head, ingest, sized } of [
+    { file: checksum, correction: 'read amount as text', notice: /^Read all 120,000 rows, but the file's checksum doesn't match its contents\. Some of these rows may be wrong\.$/, head: /^The file's checksum doesn't matchAll 120,000 rows were read\. Some of them may be wrong\./, ingest: 'done', sized: /^[\d.]+ MiB unzipped$/ },
+    { file: lateLatin1File(), correction: 'read amount as text', notice: /^Stopped reading after row [\d,]+: the file isn't UTF-8 from there\. Save it as a UTF-8 CSV/, head: /^Stopped reading after row [\d,]+The file isn't UTF-8 from there\. Save it/, ingest: 'stopped', sized: null },
+  ] as const) {
+    const name = file.split('/').at(-1)!;
+    await open(page, file);
+    await openLog(page);
+    const said = async () => (await entries(page)).filter((entry) => head.test(entry)).length;
+    check(`${name}: the notice says how it ended`, (await probe(page)).ingest === ingest && notice.test((await probe(page)).notice ?? ''), `${(await probe(page)).ingest}; ${(await probe(page)).notice}`);
+    check(`${name}: the log says it once`, (await said()) === 1, (await entries(page)).join(' | '));
+    const size = (await facts(page)).rows['Compressed with gzip'] ?? null;
+    check(`${name}: its unzipped size`, sized === null ? size === null : sized.test(size ?? ''), `${size}`);
+    await reads(page, () => command(page, correction));
+    check(`${name}: read again to the same end, said no second time`, (await said()) === 1 && (await probe(page)).ingest === ingest && !notice.test((await probe(page)).notice ?? '') && notice.test((await fileMenu(page)).match(/(Stopped reading after|Read all).*?( here\.|wrong\.)/)?.[0] ?? ''), `${await said()} in the log; ${(await probe(page)).notice}; ${await fileMenu(page)}`);
+    // An unzipped file's names hold no bytes, and stay.
+    if (sized) await noChunkHeld(page, check, `after ${name}`);
+  }
+
+  // "Restart DuckDB" under a correction made in the first load: the file
+  // comes back, its end never said before, and both are said.
+  await slow(page, 1500);
+  await open(page, checksum, { wait: false });
+  await waitProbe(page, "w.name === 'checksum.csv.gz' && w.ingest === 'loading' && w.rows > 0", TIMEOUT);
+  await command(page, 'read amount as text');
+  await page.locator('[role=tab]', { hasText: /^Engine/ }).click();
+  await page.click('[data-restart-button]');
+  await page.locator('[data-restart-ask] [data-action=restart-engine]').click();
+  await waitProbe(page, "w.recovery !== 'running' && w.recovery !== 'rereading'", STEP);
+  await slow(page, 0);
+  await idle(page);
+  const both = (await probe(page)).notice ?? '';
+  check("a restart under a correction: the file's end and the restart in one notice", both === "Read all 120,000 rows, but the file's checksum doesn't match its contents. Some of these rows may be wrong. DuckDB started again.", both);
+
+  // A kept view that doesn't fit, said beside the end: a correction
+  // clears the end and leaves the view's "Forget it".
+  const kept = join(scratch, 'kept-end.csv.gz');
+  const lines = text.toString().trimEnd().split('\n');
+  writeFileSync(kept, gzipSync(lines.map((line, i) => `${line},${i ? i % 3 : 'gone'}`).join('\n') + '\n'));
+  await page.reload();
+  await open(page, kept);
+  await command(page, 'group gone');
+  await waitProbe(page, 'true', STEP);
+  await idle(page);
+  const keep = page.locator('[data-keep] [data-keep-switch]').first();
+  await keep.click();
+  await page.waitForFunction(() => document.querySelector('[data-keep] [data-keep-switch]')?.getAttribute('aria-checked') === 'true', null, { timeout: STEP });
+  await page.reload();
+  writeFileSync(kept, wrong);
+  await open(page, kept);
+  await page.waitForSelector('[data-notice] [data-notice-button]', { timeout: STEP }).catch(() => null);
+  const unfit = (await probe(page)).notice ?? '';
+  check("a kept view that doesn't fit is said after the end", /^Read all 120,000 rows, but .* The kept view .* isn't open/.test(unfit), unfit);
+  await reads(page, () => command(page, 'read amount as text'));
+  const left = (await probe(page)).notice ?? '';
+  const forget = await page.locator('[data-notice] [data-notice-button]').innerText({ timeout: STEP }).catch(() => 'no button');
+  check('a correction clears the end alone, "Forget it" still there', /^The kept view .* isn't open/.test(left) && forget === 'Forget it', `${left}; ${forget}`);
+  await nothingHeld(page, check, 'after the ends');
+}
+
 const SCENARIOS: { name: string; run: (page: Page, check: Check) => Promise<void>; width?: number; needs?: string }[] = [
   { name: 'zeros', run: zeros },
   { name: 'later', run: later },
@@ -1209,6 +1285,7 @@ const SCENARIOS: { name: string; run: (page: Page, check: Check) => Promise<void
   { name: 'duplicates', run: duplicates },
   { name: 'gcat', run: gcat },
   { name: 'gzip', run: gzip },
+  { name: 'ends', run: ends },
 ];
 const unknown = (only ?? []).filter((name) => !SCENARIOS.some((scenario) => scenario.name === name));
 if (unknown.length) {

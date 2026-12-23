@@ -495,14 +495,28 @@ struct CsvLoad {
     rereading: bool,
     /// Its last read was stopped by the visitor, the rows before it kept.
     halted: bool,
-    /// Its last read stopped where the file itself is cut
-    /// (`crate::chunked::Ingest::stopped_at_cut`).
-    cut: bool,
+    /// How the file itself ended, where its last read met that
+    /// (`crate::chunked::Ingest::met_end`).
+    met: Option<crate::chunked::Ended>,
+    /// The end the notice and the log last said, so a read again that
+    /// meets the same one doesn't say it twice.
+    said: Option<EndMet>,
     /// Which open it is: its tables are `tycho_csv.f<open>.*`.
     #[cfg(target_family = "wasm")]
     open: u64,
     #[cfg(target_family = "wasm")]
     stop: crate::chunked::Stop,
+}
+
+/// An end of a load worth saying ([`CsvLoad::end`]).
+#[derive(Debug, Clone, PartialEq)]
+enum EndMet {
+    /// The file's own: the same however it's read.
+    File(crate::chunked::Ended),
+    /// Why the load stopped, in words, whatever row it had reached: a read
+    /// again's chunks are cut elsewhere, so it stops at another row for the
+    /// same line.
+    Stop(String),
 }
 
 /// How a chunked file is read: a CSV's reading and what its first chunk
@@ -665,10 +679,10 @@ impl Loading {
                     }
                     let last = !matches!(next, Some(Ok(_)));
                     let lines = ingest.reader().lines();
-                    let (unzipped, cut) = (ingest.unzipped(), ingest.stopped_at_cut().is_some());
+                    let (unzipped, met) = (ingest.unzipped(), ingest.met_end());
                     keep = this
                         .update(cx, |this, cx| {
-                            this.chunked_progress(next, lines, unzipped, cut, cx);
+                            this.chunked_progress(next, lines, unzipped, met, cx);
                         })
                         .is_ok();
                     if last {
@@ -705,7 +719,45 @@ impl CsvLoad {
     /// one that stopped anywhere else stops at another row.
     #[cfg(target_family = "wasm")]
     fn to_its_end(&self) -> bool {
-        self.state == IngestState::Done || self.cut
+        self.state == IngestState::Done || matches!(self.met, Some(crate::chunked::Ended::Cut(_)))
+    }
+
+    /// Read to the file's end, its checksum there not its contents'.
+    fn checksum_wrong(&self) -> bool {
+        self.state == IngestState::Done && self.met == Some(crate::chunked::Ended::WrongChecksum)
+    }
+
+    /// What its end says, `rows` in, and which end it is: a stop's, but
+    /// for the visitor's own (its notice's), or a wrong checksum's.
+    fn end(&self, rows: u64) -> Option<(EndMet, crate::chunked::EndSaid)> {
+        use crate::chunked::{Ended, stop_said, wrong_checksum_said};
+
+        if self.checksum_wrong() {
+            let end = EndMet::File(Ended::WrongChecksum);
+            return Some((end, wrong_checksum_said(rows)));
+        }
+        let IngestState::Stopped(message) = &self.state else {
+            return None;
+        };
+        if self.halted {
+            return None;
+        }
+        let note = match self.reading {
+            LoadReading::Csv { .. } => crate::csv::stopped_words(rows, message),
+            LoadReading::Lines { .. } => crate::jsonl::stopped_note(rows, message),
+        };
+        let said = stop_said(note);
+        let end = match self.met {
+            Some(cut @ Ended::Cut(_)) => EndMet::File(cut),
+            _ => EndMet::Stop(said.reply.clone()),
+        };
+        Some((end, said))
+    }
+
+    /// How much of the file is read, in whole percents, rounded down: a
+    /// load that has more to read never says 100.
+    fn percent(&self) -> u64 {
+        self.read.saturating_mul(100) / self.bytes.max(1)
     }
 
     /// Megabytes (10^6) per second, from the drop to `until`.
@@ -715,19 +767,26 @@ impl CsvLoad {
 
     /// The header strip's words for it.
     fn describe(&self, now: f64) -> String {
+        use crate::chunked::{Cut, Ended};
+        use crate::gzip::Damage;
+
         match (&self.state, self.finished_at) {
+            _ if self.checksum_wrong() => "loaded, checksum wrong".into(),
             (IngestState::Done, Some(finished)) => format!(
                 "loaded in {:.1} s · {:.1} MB/s",
                 (finished - self.started_at) / 1000.0,
                 self.throughput(finished)
             ),
-            (IngestState::Stopped(_), _) => format!(
-                "stopped at {:.0}%",
-                self.read as f64 * 100.0 / self.bytes.max(1) as f64
-            ),
+            // All of it there is was read: a percent would say 100.
+            (IngestState::Stopped(_), _)
+                if self.met == Some(Ended::Cut(Cut::Damaged(Damage::CutShort))) =>
+            {
+                "stopped, file ends early".into()
+            }
+            (IngestState::Stopped(_), _) => format!("stopped at {}%", self.percent().min(99)),
             _ => format!(
-                "loading {:.0}% · {:.1} MB/s",
-                self.read as f64 * 100.0 / self.bytes.max(1) as f64,
+                "loading {}% · {:.1} MB/s",
+                self.percent(),
                 self.throughput(now)
             ),
         }
@@ -772,6 +831,16 @@ struct Notice {
     fetch: Option<crate::task::Asks>,
     /// The kept views' live region says it ([`Notice::quiet`]).
     quiet: bool,
+    /// Said as a load ends: what else is said then joins it
+    /// ([`Notice::beside`]).
+    #[cfg_attr(
+        not(any(target_family = "wasm", test)),
+        expect(dead_code, reason = "only the web build loads a file")
+    )]
+    ending: bool,
+    /// The notices it joins, each cleared by itself ([`Notice::without`]);
+    /// none where it says one thing.
+    parts: Vec<Self>,
 }
 
 impl Notice {
@@ -793,7 +862,124 @@ impl Notice {
             id,
             fetch: None,
             quiet: false,
+            ending: false,
+            parts: Vec::new(),
         }
+    }
+
+    /// Said as a load ends.
+    #[cfg(any(target_family = "wasm", test))]
+    fn ending(self) -> Self {
+        Self {
+            ending: true,
+            ..self
+        }
+    }
+
+    /// Said long enough ago that nothing joins it as a load's end.
+    #[cfg(any(target_family = "wasm", test))]
+    fn settled(mut self) -> Self {
+        self.ending = false;
+        for part in &mut self.parts {
+            part.ending = false;
+        }
+        self
+    }
+
+    /// The one thing it says, or each it joins.
+    #[cfg(any(target_family = "wasm", test))]
+    fn into_parts(self) -> Vec<Self> {
+        if self.parts.is_empty() {
+            vec![self]
+        } else {
+            self.parts
+        }
+    }
+
+    /// `parts` as one notice, numbered `id`: how a load ended first, a
+    /// link's words last (an offer asks), the error's tone if any has it,
+    /// and the button of the link's, or else of the first with one.
+    #[cfg(any(target_family = "wasm", test))]
+    fn joined(mut parts: Vec<Self>, id: u32) -> Option<Self> {
+        parts.sort_by_key(|part| match part.about {
+            About::Ended => 0,
+            About::Link(_) => 2,
+            _ => 1,
+        });
+        if parts.len() < 2 {
+            return parts.pop().map(|part| Self { id, ..part });
+        }
+        let leads = |is: fn(&Self) -> bool| parts.iter().find(|part| is(part));
+        let lead = leads(|part| matches!(part.about, About::Link(_)))
+            .or_else(|| leads(|part| part.view().button.is_some()))
+            .or_else(|| leads(|part| matches!(part.about, About::Down | About::Recovered)))
+            .or(parts.last())?
+            .clone();
+        let texts: Vec<&str> = parts.iter().map(|part| part.text.as_ref()).collect();
+        Some(Self {
+            text: texts.join(" ").into(),
+            error: parts.iter().any(|part| part.error),
+            quiet: parts.iter().any(|part| part.quiet),
+            ending: parts.iter().any(|part| part.ending),
+            id,
+            parts,
+            ..lead
+        })
+    }
+
+    /// What's left of it without the parts `gone` says go. Its number
+    /// stays, so one dismissed isn't shown again.
+    #[cfg(any(target_family = "wasm", test))]
+    fn without(self, gone: impl Fn(&Self) -> bool) -> Option<Self> {
+        let id = self.id;
+        let mut parts = self.into_parts();
+        parts.retain(|part| !gone(part));
+        Self::joined(parts, id)
+    }
+
+    /// Said beside what `shown` says that must not be lost to it: what a
+    /// load's end said, one that waits on the visitor, and the recovery's.
+    /// The rest of `shown` it replaces, and one of its own kind.
+    #[cfg(any(target_family = "wasm", test))]
+    fn beside(self, shown: Option<Self>) -> Self {
+        let same = |part: &Self| {
+            self.about != About::File
+                && std::mem::discriminant(&part.about) == std::mem::discriminant(&self.about)
+        };
+        let stays = |part: &Self| {
+            part.ending
+                || matches!(
+                    part.about,
+                    About::Link(_)
+                        | About::Held(_)
+                        | About::Kept(_)
+                        | About::Down
+                        | About::Recovered
+                )
+        };
+        let mut parts = shown
+            .and_then(|shown| shown.without(|part| same(part) || !stays(part)))
+            .map(Self::into_parts)
+            .unwrap_or_default();
+        let id = self.id;
+        parts.push(self);
+        Self::joined(parts, id).expect("it holds what was just said")
+    }
+
+    /// Its words the kept views' live region hasn't said, said by it from
+    /// here ([`Notice::quiet`]).
+    #[cfg(any(target_family = "wasm", test))]
+    fn hush(&mut self) -> Vec<String> {
+        self.quiet = true;
+        if self.parts.is_empty() {
+            return vec![self.text.to_string()];
+        }
+        self.parts
+            .iter_mut()
+            .filter_map(|part| {
+                (!std::mem::replace(&mut part.quiet, true)).then(|| part.text.to_string())
+            })
+            .collect()
     }
 
     /// Said by the kept views' live region, not by the notice's own role
@@ -830,7 +1016,9 @@ impl Notice {
         crate::frame::NoticeView {
             id: self.id,
             text: self.text.to_string(),
-            tone: if self.text.as_ref() == crate::views::FULL
+            tone: if self.error && !self.parts.is_empty() {
+                "error"
+            } else if self.text.as_ref() == crate::views::FULL
                 || matches!(self.about, About::Down | About::Recovered)
             {
                 "accent"
@@ -909,6 +1097,10 @@ fn refusal_words(why: &str) -> String {
 )]
 enum About {
     File,
+    /// How a load that ended by itself ended, where that isn't the whole
+    /// file as it should be ([`CsvLoad::end`]): cleared by a read of the
+    /// file again, or the next notice.
+    Ended,
     /// A way back refused: cleared by the visitor's next action on the
     /// rows, or the next way back that works.
     Back,
@@ -2878,7 +3070,8 @@ impl Workbench {
             unzipped: ingest.unzipped(),
             rereading: false,
             halted: false,
-            cut: false,
+            met: ingest.met_end(),
+            said: None,
             open,
             stop,
         };
@@ -2950,14 +3143,15 @@ impl Workbench {
 
     /// The load task's next step: another chunk, the end, or a failure;
     /// `lines`, a JSON Lines file's reading as its reader holds it now, and
-    /// `unzipped` and `cut`, what's known of a compressed file.
+    /// `unzipped` and `met`, what's known of a compressed file and of how
+    /// the file ended.
     #[cfg(target_family = "wasm")]
     fn chunked_progress(
         &mut self,
         next: Option<Result<crate::chunked::Chunk, seiza_duckdb::EngineError>>,
         lines: Option<crate::jsonl::Reading>,
         unzipped: Option<crate::chunked::Unzipped>,
-        cut: bool,
+        met: Option<crate::chunked::Ended>,
         cx: &mut Context<Self>,
     ) {
         // The engine stopped under its read: the recovery's to say, never
@@ -2984,6 +3178,7 @@ impl Workbench {
             **reading = lines;
         }
         load.unzipped = unzipped;
+        load.met = met;
         let csv = load.reading.csv().is_some();
         let mut said = Vec::new();
         let mut ended = false;
@@ -3052,7 +3247,6 @@ impl Workbench {
             }
             Some(Err(error)) => {
                 load.state = IngestState::Stopped(error.to_string().into());
-                load.cut = cut;
                 ended = true;
             }
         }
@@ -3087,9 +3281,16 @@ impl Workbench {
         for (words, why) in said {
             self.say_tycho(words, why);
         }
-        if let Some((notice, head, reply)) = late_said {
+        let late_said = late_said.map(|(notice, head, reply)| {
             self.say_tycho(head, reply);
-            self.notice = Some(Notice::new(notice.into(), false, About::File));
+            notice
+        });
+        // One notice for all that's said as it ends, how it ended first.
+        if ended {
+            self.say_end();
+        }
+        if let Some(late) = late_said {
+            self.say_beside(Notice::new(late.into(), false, About::File).ending());
         }
         // Read to its end, or stopped: its kept views can be made.
         if ended {
@@ -3100,6 +3301,32 @@ impl Workbench {
         // reads the figures.
         self.readout_selected(cx);
         cx.notify();
+    }
+
+    /// The load's end in the log, where it says something and hasn't yet
+    /// ([`CsvLoad::end`]): the notice's text, for the caller to show.
+    #[cfg(target_family = "wasm")]
+    fn log_end(&mut self) -> Option<SharedString> {
+        let Load::Open {
+            summary,
+            csv: Some(load),
+            ..
+        } = &mut self.load
+        else {
+            return None;
+        };
+        // A read the visitor stopped says nothing of the file's end.
+        if load.halted {
+            return None;
+        }
+        let end = load.end(summary.rows);
+        let before = std::mem::replace(&mut load.said, end.as_ref().map(|(met, _)| met.clone()));
+        let (met, said) = end?;
+        if before == Some(met) {
+            return None;
+        }
+        self.say_tycho(said.head, said.reply);
+        Some(said.notice.into())
     }
 
     /// The overlay's load stats: progress and throughput while loading,
@@ -4711,22 +4938,11 @@ impl Workbench {
                             text: widened.note(),
                             error: false,
                         });
-                        let stopped = match &load.state {
-                            // The visitor's own Stop is the notice's.
-                            IngestState::Stopped(message) if !load.halted => Some(Line {
-                                text: match load.reading {
-                                    LoadReading::Csv { .. } => {
-                                        crate::csv::stopped_words(summary.rows, message)
-                                    }
-                                    LoadReading::Lines { .. } => {
-                                        crate::jsonl::stopped_note(summary.rows, message)
-                                    }
-                                },
-                                error: true,
-                            }),
-                            _ => None,
-                        };
-                        widened.chain(stopped)
+                        let end = load.end(summary.rows).map(|(_, said)| Line {
+                            text: said.notice,
+                            error: true,
+                        });
+                        widened.chain(end)
                     })
                     .collect(),
                 // A JSON Lines file's reading is never corrected.
@@ -4753,11 +4969,18 @@ impl Workbench {
                 read: csv.as_ref().map(|load| {
                     let stopped =
                         matches!(load.state, IngestState::Stopped(_)).then_some(summary.rows);
-                    match &load.reading {
+                    let facts = match &load.reading {
                         LoadReading::Csv { reading, opening } => {
                             reading.facts(opening, &load.widened, stopped)
                         }
                         LoadReading::Lines { reading, .. } => reading.facts(stopped),
+                    };
+                    // How much it unzips to isn't known before its end.
+                    match load.unzipped {
+                        Some(unzipped) if load.state != IngestState::Loading => {
+                            facts.with_compressed(unzipped.fact(stopped.is_some()))
+                        }
+                        _ => facts,
                     }
                 }),
             }),
@@ -6050,15 +6273,37 @@ impl Workbench {
         self.publish_views();
     }
 
-    /// The frame's line goes if it's about one of `about`.
+    /// What the frame's line says about one of `about` goes.
     #[cfg(target_family = "wasm")]
     fn clear_notice_about(&mut self, about: &[About]) {
-        if self
-            .notice
-            .as_ref()
-            .is_some_and(|notice| about.contains(&notice.about))
-        {
-            self.notice = None;
+        self.clear_notice_where(|notice| about.contains(&notice.about));
+    }
+
+    /// What the frame's line says that `gone` tells goes.
+    #[cfg(target_family = "wasm")]
+    fn clear_notice_where(&mut self, gone: impl Fn(&Notice) -> bool) {
+        self.notice = self.notice.take().and_then(|notice| notice.without(gone));
+    }
+
+    /// `notice` said beside what's shown and must not be lost to it
+    /// ([`Notice::beside`]), by the kept views' region where that says any.
+    #[cfg(target_family = "wasm")]
+    fn say_beside(&mut self, notice: Notice) {
+        let mut notice = notice.beside(self.notice.take());
+        if notice.quiet {
+            for text in notice.hush() {
+                self.kept_say(text);
+            }
+        }
+        self.notice = Some(notice);
+    }
+
+    /// How the file's load ended, in the log and the notice, where it says
+    /// something and hasn't yet ([`Workbench::log_end`]).
+    #[cfg(target_family = "wasm")]
+    fn say_end(&mut self) {
+        if let Some(end) = self.log_end() {
+            self.say_beside(Notice::new(end, true, About::Ended).ending());
         }
     }
 
@@ -6071,13 +6316,7 @@ impl Workbench {
     /// View `shown` is shown: a line about another view's rows goes.
     #[cfg(target_family = "wasm")]
     fn clear_other_views_line(&mut self, shown: crate::views::ViewId) {
-        if self
-            .notice
-            .as_ref()
-            .is_some_and(|notice| !outlives_switch(notice.about, notice.view, shown))
-        {
-            self.notice = None;
-        }
+        self.clear_notice_where(|notice| !outlives_switch(notice.about, notice.view, shown));
     }
 
     /// The bar's answer.
@@ -6905,6 +7144,97 @@ mod line_tests {
         assert_eq!(ceiling.view().tone, "accent");
         assert!(!ceiling.outlives_export());
         assert!(!notice("Couldn't sort.", About::Refused).outlives_export());
+    }
+
+    fn said(text: &str, about: About) -> Notice {
+        Notice::new(text.to_owned().into(), about == About::Ended, about)
+    }
+
+    #[test]
+    fn what_a_loads_end_says_is_one_notice_each_part_cleared_by_itself() {
+        const KEPT: About = About::Kept(crate::written::keep::FORGET_IT);
+        // The end, its late columns, a kept view that doesn't fit, and a
+        // link's words, the end first whatever came first.
+        let late = said("Late.", About::File).ending().beside(None);
+        let both = said("Cut.", About::Ended).ending().beside(Some(late));
+        let three = said("Unfit.", KEPT).ending().beside(Some(both));
+        let all = said("Link.", About::File).ending().beside(Some(three));
+        assert_eq!(all.text.as_ref(), "Cut. Late. Unfit. Link.");
+        let view = all.view();
+        assert_eq!((view.tone, view.forget), ("error", true));
+        assert_eq!(view.button.as_deref(), Some("Forget it"));
+
+        // "Forget it" leaves the damage said, under the same number.
+        let id = all.id;
+        let forgot = all.clone().without(|part| part.about == KEPT).unwrap();
+        assert_eq!(forgot.text.as_ref(), "Cut. Late. Link.");
+        assert_eq!((forgot.id, forgot.view().button), (id, None));
+        assert_eq!(forgot.view().tone, "error");
+
+        // A correction clears the end and leaves the button.
+        let corrected = all.without(|part| part.about == About::Ended).unwrap();
+        assert_eq!(corrected.text.as_ref(), "Late. Unfit. Link.");
+        assert_eq!(
+            (corrected.view().tone, corrected.view().forget),
+            ("plain", true)
+        );
+
+        // Its read's own end joins what's left; the same kind is replaced.
+        let again = said("Bad line.", About::Ended)
+            .ending()
+            .beside(Some(corrected));
+        let again = said("Cut.", About::Ended).ending().beside(Some(again));
+        assert_eq!(again.text.as_ref(), "Cut. Late. Unfit. Link.");
+        assert!(said("Cut.", About::Ended).without(|_| true).is_none());
+    }
+
+    #[test]
+    fn an_end_keeps_what_waits_on_the_visitor_and_the_recoverys_words() {
+        let offer = said("Open it?", About::Link(true));
+        let end = said("Cut.", About::Ended).ending().beside(Some(offer));
+        assert_eq!(end.text.as_ref(), "Cut. Open it?");
+        assert!(end.view().link && end.view().button.is_some());
+        let late = said("Late.", About::File).ending();
+        assert_eq!(
+            late.beside(Some(end.clone())).text.as_ref(),
+            "Cut. Late. Open it?"
+        );
+        let taken = end.without(|part| part.about == About::Link(true)).unwrap();
+        assert_eq!(taken.text.as_ref(), "Cut.");
+        assert!(taken.about == About::Ended && !taken.view().link);
+
+        // DuckDB's stop, whichever is said first.
+        for (first, then) in [
+            (About::Recovered, About::Ended),
+            (About::Ended, About::Recovered),
+        ] {
+            let words = |about| match about {
+                About::Ended => said("Cut.", about).ending(),
+                _ => said("Back.", about),
+            };
+            let both = words(then).beside(Some(words(first)));
+            assert_eq!(both.text.as_ref(), "Cut. Back.");
+            assert!(both.outlives_export());
+        }
+
+        // An ordinary refusal, or an end said long since, is replaced.
+        for old in [
+            said("Couldn't sort.", About::Refused),
+            said("Cut.", About::Ended).ending().settled(),
+        ] {
+            let next = said("Late.", About::File).ending().beside(Some(old));
+            assert_eq!(next.text.as_ref(), "Late.");
+        }
+    }
+
+    #[test]
+    fn each_words_are_said_once_by_the_kept_views_region() {
+        let end = said("Cut.", About::Ended).ending();
+        let mut two = said("Unfit.", About::File).ending().beside(Some(end));
+        assert_eq!(two.hush(), ["Cut.", "Unfit."]);
+        let mut three = said("Link.", About::File).ending().beside(Some(two));
+        assert!(three.quiet);
+        assert_eq!(three.hush(), ["Link."]);
     }
 
     #[test]

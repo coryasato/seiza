@@ -931,7 +931,7 @@ fn a_load_out_of_memory_did_not_stop_at_the_cut() {
     let mut ingest = Ingest::new(host, reader, 1, first);
     assert!(now(ingest.next()).unwrap().is_err());
     assert!(ingest.cut().is_some());
-    assert_eq!(ingest.stopped_at_cut(), None);
+    assert_eq!(ingest.met_end(), None);
     assert!(fake.names.borrow().is_empty());
 }
 
@@ -947,7 +947,7 @@ fn a_compressed_file_is_read_again_from_its_start() {
     let mut ingest = Ingest::new(host, reader, 1, first);
     while now(ingest.next()).unwrap().is_ok() {}
     let cut = Cut::Damaged(gzip::Damage::NotGzip);
-    assert_eq!(ingest.stopped_at_cut(), Some(cut));
+    assert_eq!(ingest.met_end(), Some(Ended::Cut(cut)));
     let reading = ingest.reader().reading().clone();
 
     let host = Zipped::new(&*fake);

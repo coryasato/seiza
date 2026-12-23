@@ -792,8 +792,8 @@ impl Workbench {
         // The haze says what was running, and the log has the step's
         // reply: the blamed step's failure isn't said over it (the Frame
         // page's "When DuckDB runs out" 1 and 3). What was said before the
-        // stop stays.
-        self.notice = before;
+        // stop stays, until the recovery's own.
+        self.notice = before.map(Notice::settled);
     }
 
     /// The engine and the file are back: every view's rows hear it, the
@@ -937,7 +937,9 @@ impl Workbench {
         if let Some(unchecked) = self.recovering.unchecked.take() {
             text = format!("{text} {unchecked}");
         }
-        self.notice = Some(Notice::new(text.into(), false, About::Recovered));
+        // Beside what the file's load said as it came back.
+        self.clear_notice_where(|notice| !notice.ending);
+        self.say_beside(Notice::new(text.into(), false, About::Recovered));
         self.recovering.stopped = None;
     }
 
@@ -1132,7 +1134,7 @@ impl Workbench {
         self.recovering.reading = None;
         let read = match read {
             // Damage met again, as the first read did.
-            Ok(read) if read.failed.is_none() || read.cut => read,
+            Ok(read) if read.failed.is_none() || read.at_cut() => read,
             Ok(Reread {
                 failed: Some(why), ..
             })
@@ -1328,6 +1330,7 @@ impl Workbench {
         }
         // A stopped read's notice is of the read this one replaces.
         self.clear_notice_about(&[About::ReadStopped]);
+        self.clear_notice_about(&[About::Ended]);
         // A read this one replaces never ends: its entry says so and is no
         // step any more, and this read starts from the reading before it,
         // so one `undo` sets back both.
@@ -1453,7 +1456,7 @@ impl Workbench {
             load.state = IngestState::Loading;
             load.rereading = true;
             load.halted = false;
-            load.cut = false;
+            load.met = None;
             load.read = 0;
             load.chunks = 0;
             load.started_at = seiza::marks::now();
@@ -1518,7 +1521,7 @@ impl Workbench {
             .map(|(reading, _)| reading.corrections.clone())
             .unwrap_or_default();
         let rows = read.chunks.rows();
-        let whole = (read.failed.is_none() || read.cut) && !read.halted;
+        let whole = (read.failed.is_none() || read.at_cut()) && !read.halted;
         let Load::Open {
             summary,
             csv: Some(load),
@@ -1537,7 +1540,7 @@ impl Workbench {
         };
         load.rereading = false;
         load.halted = read.halted;
-        load.cut = read.cut;
+        load.met = read.met;
         load.read = read.read as u64;
         load.chunks = read.made;
         load.slowest_ms = read.slowest_ms;
@@ -1680,6 +1683,8 @@ impl Workbench {
         if read.halted {
             let text = crate::read::stopped_notice(rows, &retyped);
             self.notice = Some(Notice::new(text.into(), false, About::ReadStopped));
+        } else {
+            self.say_end();
         }
         if let Some(target) = correcting.undo {
             let (window, this) = (self.window, cx.entity().downgrade());
@@ -2156,9 +2161,9 @@ pub(super) struct Reread {
     chunks: crate::chunked::Chunks,
     columns: Vec<seiza_duckdb::sql::ColumnInfo>,
     failed: Option<String>,
-    /// It ended there because the file is cut there, as the load's
-    /// (`crate::workbench::CsvLoad::cut`).
-    cut: bool,
+    /// How the file itself ended, as the load's
+    /// (`crate::workbench::CsvLoad::met`).
+    met: Option<crate::chunked::Ended>,
     /// The visitor stopped it: the rows read so far are kept.
     halted: bool,
     /// How it was read: a CSV's, with what its first chunk says of it.
@@ -2272,6 +2277,13 @@ struct Again {
     began: f64,
 }
 
+impl Reread {
+    /// It ended where the file itself is cut, as every read of it does.
+    fn at_cut(&self) -> bool {
+        matches!(self.met, Some(crate::chunked::Ended::Cut(_)))
+    }
+}
+
 impl Again {
     /// Every chunk from `started`'s first, read by its format's reader.
     async fn read<R: ShownReader>(
@@ -2293,7 +2305,6 @@ impl Again {
         let mut chunks = Chunks::new(ingest.own_names());
         let mut columns = ingest.columns();
         let mut failed = None;
-        let mut cut = false;
         let mut halted = false;
         let mut widened = Vec::new();
         let csv = !R::LINES;
@@ -2333,7 +2344,6 @@ impl Again {
                 }
                 Some(Err(error)) => {
                     failed = Some(error.to_string());
-                    cut = ingest.stopped_at_cut().is_some();
                     break;
                 }
                 None => break,
@@ -2356,7 +2366,7 @@ impl Again {
             chunks,
             columns,
             failed,
-            cut,
+            met: ingest.met_end(),
             halted,
             reading: ingest.reader().shown(),
             unzipped: ingest.unzipped(),

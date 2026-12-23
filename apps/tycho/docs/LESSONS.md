@@ -2326,3 +2326,13 @@ Results: no results note (Tycho records no measurements); the evidence is B3's a
 - **A check of what is held has to know who holds it.** The first run failed on a chunk's name still registered after DuckDB's stop. The name had gone with the worker; the check was counting calls to drop it.
 
 Results: no results note (Tycho records no measurements); the evidence is C1's line in `PLAN.md`.
+
+## M41, part C, second session: what is said, and the pause's size (2026-12-23)
+
+- **A board can draw a figure that nobody can know.** "Stopped at 46%" for a file that ends early is a share of the whole file, and the file on disk is all there is: every byte of it was read. Only building it showed that the honest percent was 100.
+- **The end of a load is when several things are said at once.** Late columns, kept views, and a link's words each set the one notice, and the last to speak won. The damage was logged and never seen. Joining their words into one text was the first fix, and the code review found five ways it lost a sentence or a button, since a text can't be taken apart again. The notice now keeps its parts.
+- **"The same end" isn't the same row.** A read again cuts its chunks elsewhere, so a bad line stops it at another row. Compared by its words, the stop was said twice.
+- **The smallest step cost nothing, and no reading said so at first.** With other work on the machine, long gaps came at every size and in no order, the unzipped file's too. Only the runs alternated with the unzipped file told the machine's gaps from the load's.
+- **A check that looks, then reads, can lose what it saw.** `read.ts` found the command bar open and then waited 30 s for the text of one that had just closed. It failed once in five runs, on a busy machine; it now reads both in one step.
+
+Results: no results note (Tycho records no measurements); the evidence is C2's and C3's lines in `PLAN.md`.

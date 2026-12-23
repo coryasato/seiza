@@ -726,7 +726,7 @@ impl Workbench {
             (Some(all_rows), None) => Notice::new(all_rows.into(), false, About::File),
             (None, None) => return,
         };
-        self.kept_notice(notice);
+        self.opening_notice(notice);
     }
 
     /// A pivot brought back whose values were just read: what was written
@@ -1339,11 +1339,9 @@ impl Workbench {
     /// unless this tab changed it since. On GPUI's next turn, since the
     /// view may be on its way out.
     pub(super) fn kept_left(&mut self, view: ViewId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.notice.as_ref().is_some_and(|notice| {
+        self.clear_notice_where(|notice| {
             matches!(notice.about, About::Held(_)) && notice.view == Some(view)
-        }) {
-            self.notice = None;
-        }
+        });
         let Some(id) = self
             .keeping
             .file
@@ -1743,6 +1741,16 @@ impl Workbench {
     pub(super) fn kept_notice(&mut self, notice: Notice) {
         self.kept_say(notice.text.to_string());
         self.notice = Some(notice.quiet());
+    }
+
+    /// [`Workbench::kept_notice`] as a load ends: beside what else is said
+    /// then, in one notice.
+    pub(super) fn opening_notice(&mut self, notice: Notice) {
+        let mut notice = notice.ending().beside(self.notice.take());
+        for text in notice.hush() {
+            self.kept_say(text);
+        }
+        self.notice = Some(notice);
     }
 
     /// What the region was last told.

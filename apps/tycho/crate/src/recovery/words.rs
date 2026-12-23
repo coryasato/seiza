@@ -187,7 +187,7 @@ pub fn unanswered(task: &str, seconds: u32, stopped: bool) -> String {
     }
 }
 
-fn capitalized(text: &str) -> String {
+pub fn capitalized(text: &str) -> String {
     let mut chars = text.chars();
     chars
         .next()

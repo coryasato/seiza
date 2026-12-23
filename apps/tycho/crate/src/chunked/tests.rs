@@ -337,3 +337,101 @@ fn a_chunk_taken_adds_its_late_columns_then_widens_then_grows() {
          FROM tycho_csv.f1.c1 WHERE rowid >= 0 AND rowid < 10 ORDER BY rowid"
     );
 }
+
+/// How a load ended by itself, in the notice and the log (Gzip 2 to 4).
+#[test]
+fn a_loads_end_is_said_in_the_notice_and_the_log() {
+    let said = |notice: &str, head: &str, reply: &str| EndSaid {
+        notice: notice.into(),
+        head: head.into(),
+        reply: reply.into(),
+    };
+    let head = "Stopped reading after row 22,140";
+    let cut = |damage| stop_said(Cut::Damaged(damage).stopped(22_140));
+    assert_eq!(
+        cut(Damage::CutShort),
+        said(
+            "Stopped reading after row 22,140: the compressed file ends early. It may not have been downloaded whole.",
+            head,
+            "The compressed file ends early. It may not have been downloaded whole.",
+        )
+    );
+    assert_eq!(
+        cut(Damage::NotGzip).reply,
+        "The file goes on with bytes that aren't gzip. Rows may be missing."
+    );
+    // An unzipped file's stops too, a colon of their own in why.
+    let full = check_chunk(8 << 20, 0, MEMORY_BUDGET).unwrap_err();
+    for (note, reply) in [
+        (
+            crate::csv::stopped_words(22_140, &full),
+            "DuckDB stored no rows from the last 8.0 MiB it read: it's out of memory. The rows before it are shown.",
+        ),
+        (
+            crate::jsonl::stopped_words(22_140, "a line after it isn't JSON", None),
+            "A line after it isn't JSON. The rows before it are shown.",
+        ),
+    ] {
+        assert_eq!(stop_said(note.clone()), said(&note, head, reply));
+    }
+
+    let checksum = "The file's checksum doesn't match";
+    assert_eq!(
+        wrong_checksum_said(48_200),
+        said(
+            "Read all 48,200 rows, but the file's checksum doesn't match its contents. Some of these rows may be wrong.",
+            checksum,
+            "All 48,200 rows were read. Some of them may be wrong.",
+        )
+    );
+    assert_eq!(
+        wrong_checksum_said(1),
+        said(
+            "Read its 1 row, but the file's checksum doesn't match its contents. That row may be wrong.",
+            checksum,
+            "Its 1 row was read. It may be wrong.",
+        )
+    );
+    assert_eq!(
+        wrong_checksum_said(0),
+        said(
+            "Read the whole file, but the file's checksum doesn't match its contents.",
+            checksum,
+            "It was read whole, and has no rows.",
+        )
+    );
+}
+
+/// A compressed file's unzipped size among its facts (Gzip 5 and 6): after
+/// what a JSON Lines file is read as, before a CSV's dialect.
+#[test]
+fn a_compressed_files_size_is_a_fact_once_its_load_ends() {
+    use crate::read::{Fact, Facts, READ_AS};
+
+    let unzipped = Unzipped {
+        bytes: 212.0 * 1024.0 * 1024.0,
+        zeros: false,
+    };
+    let labels = |first: &str| -> Vec<String> {
+        let fact = |label: &str| Fact {
+            label: label.into(),
+            value: String::new(),
+        };
+        let facts = Facts {
+            rows: vec![fact(first), fact("Read")],
+            foot: String::new(),
+        };
+        let facts = facts.with_compressed(unzipped.fact(false));
+        facts.rows.into_iter().map(|fact| fact.label).collect()
+    };
+    assert_eq!(labels(READ_AS), [READ_AS, "Compressed with gzip", "Read"]);
+    assert_eq!(
+        labels("Delimiter"),
+        ["Compressed with gzip", "Delimiter", "Read"]
+    );
+    assert_eq!(unzipped.fact(false).value, "212.0 MiB unzipped");
+    assert_eq!(
+        unzipped.fact(true).value,
+        "212.0 MiB unzipped before it stopped"
+    );
+}

@@ -621,6 +621,55 @@ impl Cut {
     }
 }
 
+/// What a load that ended by itself says of its end, where that isn't the
+/// whole file as it should be: the notice, and the log's entry, its head and
+/// its reply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndSaid {
+    pub notice: String,
+    pub head: String,
+    pub reply: String,
+}
+
+/// A stop's, its `note` the file's menu's: "Stopped reading after row N:
+/// why".
+pub fn stop_said(note: String) -> EndSaid {
+    let (head, why) = note.split_once(": ").unwrap_or((&note, ""));
+    EndSaid {
+        head: head.to_owned(),
+        reply: crate::recovery::words::capitalized(why),
+        notice: note,
+    }
+}
+
+/// A compressed file's of `rows` rows, read to its end, whose checksum
+/// there isn't its contents' ([`Ended::WrongChecksum`]).
+pub fn wrong_checksum_said(rows: u64) -> EndSaid {
+    let count = crate::dataset::format_count(rows);
+    let (read, were, may) = match rows {
+        0 => (
+            "Read the whole file".to_owned(),
+            "It was read whole, and has no rows.".to_owned(),
+            "",
+        ),
+        1 => (
+            "Read its 1 row".to_owned(),
+            "Its 1 row was read. It may be wrong.".to_owned(),
+            " That row may be wrong.",
+        ),
+        _ => (
+            format!("Read all {count} rows"),
+            format!("All {count} rows were read. Some of them may be wrong."),
+            " Some of these rows may be wrong.",
+        ),
+    };
+    EndSaid {
+        notice: format!("{read}, but the file's checksum doesn't match its contents.{may}"),
+        head: "The file's checksum doesn't match".into(),
+        reply: were,
+    }
+}
+
 /// How a stopped load's note starts, the rows it kept after it: a message
 /// that starts so is the note whole, any other its reason.
 pub const STOPPED: &str = "Stopped reading after row ";
@@ -656,6 +705,22 @@ pub struct Unzipped {
     /// Zeros follow a compressed part of it, which DuckDB's own reader
     /// refuses: the copied SQL says so.
     pub zeros: bool,
+}
+
+impl Unzipped {
+    /// Its row in the facts of how the file was read, once its load has
+    /// ended: whole, or `stopped`.
+    pub fn fact(self, stopped: bool) -> crate::read::Fact {
+        let size = crate::dataset::format_bytes(self.bytes as u64);
+        crate::read::Fact {
+            label: "Compressed with gzip".into(),
+            value: if stopped {
+                format!("{size} unzipped before it stopped")
+            } else {
+                format!("{size} unzipped")
+            },
+        }
+    }
 }
 
 /// What a load reads its file through and sends its statements to: the
@@ -911,11 +976,12 @@ impl<H: Host, R: Reader> Ingest<H, R> {
         }
     }
 
-    /// What cut the file short, once every record before the cut is in: a
-    /// load that stopped for it ends there however often it's read. One that
-    /// stopped before then (the memory budget) has met the cut or not.
-    pub fn stopped_at_cut(&self) -> Option<Cut> {
-        self.cut().filter(|_| self.over)
+    /// How the file ended, once every record before its end is in: a load
+    /// that met it ends there, and so, however often it's read. None of one
+    /// that stopped before then (the memory budget), its end met or not.
+    pub fn met_end(&self) -> Option<Ended> {
+        let ending = self.host.ending().filter(|_| self.over)?;
+        Some(ending.how)
     }
 
     /// Makes the next chunk's table. `None` once the whole file is in; a

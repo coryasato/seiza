@@ -85,6 +85,15 @@
 //     stopped after the load, and after one that stopped where the file
 //     is cut: read again, with its rows and its words; its views kept, and
 //     a link followed.
+// 12. `ends` (the log, compressed and not): how a load that ends by itself
+//     is said, in the notice, the log, the status bar, and the facts: a
+//     line that isn't JSON, a file cut short, bytes after its end, a wrong
+//     checksum partway and at the end (a file of one chunk too), each once,
+//     the late columns' notice after it; the unzipped size, never said
+//     while it loads; a file's kept view that it doesn't fit now, said with
+//     its end and its late columns, "Forget it" taking its own words
+//     alone; a link offered while the file loads, there beside the end and
+//     taken.
 //
 // Against the dev server by default (`just tycho dev`); pass the
 // preview's URL for the release build. `nested` needs the nested test
@@ -1544,6 +1553,11 @@ async function gzip(page: Page, check: Check): Promise<void> {
   const full = await probe(page);
   const fullSaid = (await facts(page)).text;
   check('out of memory partway: stopped, the rows before it kept', full.rows! > 0 && full.rows! < LOG_ROWS && /memory/.test(fullSaid), `${full.rows} rows; ${fullSaid}`);
+  const fullNotice = await until(page, noticeText, (text) => /DuckDB's memory/.test(text));
+  await openLog(page);
+  const fullHead = `Stopped reading after row ${rowSaid(full.rows!)}`;
+  const fullLogged = (await entries(page)).filter((entry) => entry.startsWith(fullHead));
+  check('out of memory partway: said in the notice, and once in the log', fullNotice.startsWith(`${fullHead}: the rows so far take 2.0 GiB of DuckDB's memory`) && fullLogged.length === 1, `${fullNotice}; ${fullLogged.join(' | ') || 'not in the log'}`);
   await noChunkHeld(page, check, 'a load out of memory');
 
   // DuckDB stopped mid-load: the file closes.
@@ -1618,6 +1632,147 @@ async function gzip(page: Page, check: Check): Promise<void> {
   await noChunkHeld(page, check, 'after the views');
 }
 
+/** How each load below ends: what the notice starts with, the log's entry
+ *  (its head and reply run together), the status bar's words, and whether
+ *  the facts' unzipped size is a stop's. */
+async function ends(page: Page, check: Check): Promise<void> {
+  const log = readFileSync(logFile().path);
+  const write = (name: string, bytes: Buffer) => {
+    writeFileSync(join(scratch, name), bytes);
+    return join(scratch, name);
+  };
+  const whole = gzipSync(log);
+  /** `gz`, its last trailer's checksum changed. */
+  const wrong = (gz: Buffer) => {
+    const bytes = Buffer.from(gz);
+    bytes[bytes.length - 8]! ^= 0xff;
+    return bytes;
+  };
+  const half = log.indexOf(10, log.length >> 1) + 1;
+  const small = Buffer.from('{"id":1,"city":"Paris"}\n{"id":2,"city":"Lyon"}\n');
+  const zipped = 'the compressed file ends early. It may not have been downloaded whole.';
+  const more = "the file goes on with bytes that aren't gzip. Rows may be missing.";
+  const line = "a line after it isn't JSON. The rows before it are shown.";
+  const partway = "a checksum partway through the compressed file doesn't match its contents. Some of these rows may be wrong, and the rest aren't read.";
+  const loaded = 'loaded, checksum wrong';
+  const files: { file: string; why: string | null; status: RegExp; gzip: boolean }[] = [
+    { file: write('ends-line.jsonl', Buffer.concat([log.subarray(0, half), Buffer.from('not json\n'), log.subarray(half)])), why: line, status: /stopped at [1-9]?\d%/, gzip: false },
+    { file: write('ends-line.jsonl.gz', gzipSync(Buffer.concat([log.subarray(0, half), Buffer.from('not json\n'), log.subarray(half)]))), why: line, status: /stopped at [1-9]?\d%/, gzip: true },
+    { file: write('ends-early.jsonl.gz', whole.subarray(0, Math.floor(whole.length * 0.9))), why: zipped, status: /stopped, file ends early/, gzip: true },
+    { file: write('ends-more.jsonl.gz', Buffer.concat([whole, Buffer.from('left over')])), why: more, status: /stopped at 99%/, gzip: true },
+    { file: write('ends-partway.jsonl.gz', Buffer.concat([wrong(gzipSync(log.subarray(0, half))), gzipSync(log.subarray(half))])), why: partway, status: /stopped at [1-9]?\d%/, gzip: true },
+    { file: write('ends-checksum.jsonl.gz', wrong(whole)), why: null, status: new RegExp(loaded), gzip: true },
+    { file: write('ends-small.jsonl.gz', wrong(gzipSync(small))), why: null, status: new RegExp(loaded), gzip: true },
+    { file: write('ends-small-early.jsonl.gz', gzipSync(small).subarray(0, -8)), why: zipped, status: /stopped, file ends early/, gzip: true },
+  ];
+  const LATE = / \d keys? appeared after the first lines and (was|were) added as (a column|columns): /;
+  for (const { file, why, status, gzip } of files) {
+    const name = file.split('/').at(-1)!;
+    await open(page, file, { way: 'drop' });
+    await openLog(page);
+    const rows = (await probe(page)).rows!;
+    const checksum = "The file's checksum doesn't match";
+    const [notice, head, reply] = why
+      ? [`Stopped reading after row ${rowSaid(rows)}: ${why}`, `Stopped reading after row ${rowSaid(rows)}`, `${why[0]!.toUpperCase()}${why.slice(1)}`]
+      : [`Read all ${rowSaid(rows)} rows, but the file's checksum doesn't match its contents. Some of these rows may be wrong.`, checksum, `All ${rowSaid(rows)} rows were read. Some of them may be wrong.`];
+    const late = (await namesOf(page)).includes('error');
+    const shown = await until(page, noticeText, (text) => text.startsWith(notice));
+    check(`${name}: the notice says how it ended${late ? ', then its late columns' : ''}`, late ? shown.startsWith(notice) && LATE.test(shown.slice(notice.length)) : shown === notice, shown);
+    check(`${name}: as an error`, (await page.locator('[data-notice]').getAttribute('data-notice')) === 'error', (await page.locator('[data-notice]').getAttribute('data-notice')) ?? 'none');
+    const all = await entries(page);
+    const said = all.filter((entry) => entry.startsWith(head));
+    check(`${name}: the log says it once`, said.length === 1 && said[0]!.startsWith(`${head}${reply}`), said.join(' | ') || all.join(' | '));
+    const menu = await facts(page);
+    check(`${name}: its menu says it, and the load's words`, menu.text.includes(notice) && status.test(menu.text), menu.text);
+    const size = menu.rows['Compressed with gzip'] ?? null;
+    check(`${name}: the unzipped size among its facts`, gzip ? (why ? /^[\d.,]+ ([KM]i)?B unzipped before it stopped$/ : /^[\d.,]+ ([KM]i)?B unzipped$/).test(size ?? '') : size === null, `${size}; ${Object.keys(menu.rows).join(', ')}`);
+    check(`${name}: the status bar says it`, status.test((await page.locator('footer').first().innerText()).replace(/\s+/g, ' ')), (await page.locator('footer').first().innerText()).replace(/\s+/g, ' '));
+    if (why) {
+      const answer = await command(page, 'sql');
+      check(`${name}: "Copy as SQL" refused, read in part`, /Tycho read only part of this JSONL file/.test(answer), answer);
+    } else {
+      const copies = (await copied(page)).length;
+      await share(page, 'sql');
+      const sql = (await until(page, copied, (all) => all.length > copies)).at(-1) ?? '';
+      await page.keyboard.press('Escape');
+      check(`${name}: "Copy as SQL" stands`, sql.includes(`read_json('${name}'`), sql.slice(0, 160));
+    }
+  }
+
+  // Whole: nothing said of its end, and its size only once it's in.
+  await slow(page, 700);
+  const zippedLog = write('ends-whole.jsonl.gz', whole);
+  await open(page, zippedLog, { wait: false, way: 'drop' });
+  await waitProbe(page, "w.name === 'ends-whole.jsonl.gz' && w.ingest === 'loading' && w.rows > 0", TIMEOUT);
+  const loading = await facts(page);
+  check('while it loads: a percent, and no unzipped size', /loading \d+% · [\d.]+ MB\/s/.test(loading.text) && !('Compressed with gzip' in loading.rows), loading.text);
+  await slow(page, 0);
+  await waitProbe(page, "w.ingest === 'done'", LONG);
+  await idle(page);
+  const done = await facts(page);
+  const facted = Object.keys(done.rows);
+  check('once whole: its unzipped size, after what it was read as', done.rows['Compressed with gzip'] === `${(log.length / (1 << 20)).toFixed(1)} MiB unzipped` && facted.indexOf('Compressed with gzip') === 1, `${done.rows['Compressed with gzip']}; ${facted.join(', ')}`);
+  check('and the late columns alone in the notice', /^\d keys? appeared after the first lines/.test(await noticeText(page)), await noticeText(page));
+
+  // Kept with a filter on a late column, then the same name cut before it.
+  const kept = write('ends-kept.jsonl.gz', whole);
+  await open(page, kept, { way: 'drop' });
+  await command(page, 'filter error = timeout');
+  await idle(page);
+  await panel(page, 'columns', true);
+  const keep = page.locator('[data-keep] [data-keep-switch]').first();
+  await keep.click();
+  await until(page, () => keep.getAttribute('aria-checked'), (on) => on === 'true');
+  await page.reload();
+  write('ends-kept.jsonl.gz', whole.subarray(0, Math.floor(whole.length * 0.4)));
+  await open(page, kept, { way: 'drop' });
+  const both = await until(page, noticeText, (text) => /ends early/.test(text) && text.length > 160);
+  check("a kept view the cut file doesn't fit: said after how the file ended", new RegExp(`^Stopped reading after row [\\d,]+: ${zipped.replaceAll('.', '\\.')} .*(error|fit)`).test(both), both);
+
+  // A late column, a kept view that doesn't fit (it groups by a key only
+  // the first file has), and the file cut, in one notice; "Forget it"
+  // takes its own words alone.
+  const three = write('ends-three.jsonl.gz', gzipSync(Buffer.concat([log, Buffer.from('{"gone":"x"}\n')])));
+  await page.reload();
+  await open(page, three, { way: 'drop' });
+  await opensView(page, 'group gone');
+  await idle(page);
+  await keep.click();
+  await until(page, () => keep.getAttribute('aria-checked'), (on) => on === 'true');
+  await page.reload();
+  write('ends-three.jsonl.gz', whole.subarray(0, Math.floor(whole.length * 0.9)));
+  await open(page, three, { way: 'drop' });
+  const all = await until(page, noticeText, (text) => /isn't open/.test(text));
+  const inOrder = [/^Stopped reading after row [\d,]+: the compressed file ends early/, LATE, /The kept view .* isn't open/].map((part) => all.search(part));
+  const button = page.locator('[data-notice] [data-notice-button]');
+  check('the end, the late columns, and a kept view in one notice, in that order', inOrder.every((at, i) => at >= 0 && (i === 0 || at > inOrder[i - 1]!)) && (await button.innerText()) === 'Forget it', all);
+  await button.click();
+  const forgot = await until(page, noticeText, (text) => !/isn't open/.test(text));
+  check('"Forget it" leaves the end and the late columns said', /ends early/.test(forgot) && LATE.test(forgot) && (await button.count()) === 0, forgot || 'no notice');
+
+  // A link offered while the file loads: there once it's cut, and taken.
+  await opensView(page, 'group label');
+  await idle(page);
+  await share(page, 'link');
+  const link = new URL((await until(page, copied, (texts) => /#view=/.test(texts.at(-1) ?? ''))).at(-1)!);
+  await page.keyboard.press('Escape');
+  await slow(page, 700);
+  await open(page, join(scratch, 'ends-early.jsonl.gz'), { wait: false, way: 'drop' });
+  await waitProbe(page, "w.name === 'ends-early.jsonl.gz' && w.ingest === 'loading' && w.rows > 0", TIMEOUT);
+  await page.evaluate((hash) => (location.hash = hash), link.hash);
+  const offer = await until(page, noticeText, (text) => /^A link brought the view/.test(text));
+  await slow(page, 0);
+  await waitProbe(page, "w.ingest === 'stopped'", LONG);
+  await idle(page);
+  const offered = await until(page, noticeText, (text) => /ends early/.test(text));
+  check("a link offered while the file loads: its offer stands beside the end", offered.endsWith(offer) && /^Stopped reading/.test(offered) && LATE.test(offered) && (await button.innerText().catch(() => '')) === 'Open the view', `${offer}; ${offered}`);
+  if (await button.count()) await button.click();
+  await idle(page);
+  const front = (await views(page)).find((view) => view.current)?.name;
+  check('and "Open the view" opens it, the end still said', front === 'by label' && /ends early/.test(await noticeText(page)) && !/A link brought/.test(await noticeText(page)), `${front}; ${await noticeText(page)}`);
+  await nothingHeld(page, check, 'after the ends');
+}
+
 async function phone(page: Page, check: Check): Promise<void> {
   const file = caseFile(['keys.jsonl', 'keys-later.jsonl']);
   await open(page, file.path);
@@ -1643,6 +1798,7 @@ const SCENARIOS: { name: string; run: (page: Page, check: Check) => Promise<void
   { name: 'kept', run: kept },
   { name: 'phone', run: phone, width: 390 },
   { name: 'gzip', run: gzip },
+  { name: 'ends', run: ends },
 ];
 const unknown = (only ?? []).filter((name) => !SCENARIOS.some((scenario) => scenario.name === name));
 if (unknown.length) {

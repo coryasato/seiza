@@ -32,7 +32,7 @@ const READ: u64 = 256 << 10;
 /// How much is inflated, or handed out to be scanned, between two waits: a
 /// step more at most ([`gzip::RING`]). A read of the file can't stand for
 /// one, since 256 KiB of it may hold 64 MiB.
-const STRETCH: u64 = 512 << 10;
+const STRETCH: u64 = 256 << 10;
 
 /// How far apart the marks of how much was read are: a load's progress is
 /// said to about this many unzipped bytes.

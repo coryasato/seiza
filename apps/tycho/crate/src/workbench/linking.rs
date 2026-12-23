@@ -51,6 +51,10 @@ pub(super) struct Linking {
     waiting: Option<Linked>,
     /// A link's view offered over the open file, in the notice.
     offered: Option<Linked>,
+    /// The file the last link came over (`Workbench::file_open`), none on
+    /// the first screen: what is held over it stays as its load ends, and
+    /// goes as another file opens.
+    over: Option<u64>,
     /// A link whose view couldn't be read: the fragment it came in and its
     /// line, under the first screen's group until a file opens or another
     /// link arrives.
@@ -149,6 +153,7 @@ impl Workbench {
         self.linking.unread = None;
         cx.notify();
         let open = matches!(self.load, Load::Open { .. });
+        self.linking.over = open.then_some(self.file_open);
         // Over the open file: a view of no address, or of the open file's
         // own; of another address, it waits for that file, which the built
         // ask opens.
@@ -216,6 +221,7 @@ impl Workbench {
 
     /// The notice is a link's: an offer, or a line that couldn't be read.
     fn notice_is_link(&self) -> bool {
+        // One joined to others leads them (`Notice::joined`).
         self.notice
             .as_ref()
             .is_some_and(|notice| matches!(notice.about, About::Link(_)))
@@ -335,8 +341,10 @@ impl Workbench {
     /// whatever was held over the file before go. A CSV read otherwise than
     /// the link's view reads it (one chosen as the link arrived) is said.
     pub(super) fn link_ready(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.link_let_go();
-        self.linking.unread = None;
+        if self.linking.over != Some(self.file_open) {
+            self.link_let_go();
+            self.linking.unread = None;
+        }
         cx.notify();
         let Some(linked) = self.linking.waiting.take() else {
             return;
@@ -427,7 +435,7 @@ impl Workbench {
             crate::log::now(),
         );
         if !said.is_empty() {
-            self.kept_notice(Notice::new(said.join(" ").into(), error, About::File));
+            self.opening_notice(Notice::new(said.join(" ").into(), error, About::File));
         }
         self.publish_views();
         cx.notify();

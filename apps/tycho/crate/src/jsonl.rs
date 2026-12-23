@@ -1325,7 +1325,7 @@ impl Reading {
             )
         };
         let mut rows = vec![fact(
-            "Read as".into(),
+            crate::read::READ_AS.into(),
             "JSONL, one object on each line".into(),
         )];
         for (label, value) in [

@@ -964,6 +964,18 @@ pub struct Facts {
     pub foot: String,
 }
 
+impl Facts {
+    /// With a compressed file's row, after what it was read as.
+    pub fn with_compressed(mut self, compressed: Fact) -> Self {
+        let at = usize::from(self.rows.first().is_some_and(|row| row.label == READ_AS));
+        self.rows.insert(at, compressed);
+        self
+    }
+}
+
+/// The label of a JSON Lines file's first fact.
+pub const READ_AS: &str = "Read as";
+
 /// What follows a fact the visitor set.
 const BY_YOU: &str = " · by you";
 
