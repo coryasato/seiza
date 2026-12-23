@@ -210,7 +210,7 @@ Found outside a milestone's diff and left for a session of their own: each is co
 
 ### 1. DuckDB's memory
 
-First: an export can start with too little memory left for it, the worst outcome here. The second is a check's control alone, and needs the same runs in a browser.
+First: the reserve of a Parquet export is wrong both ways, refusing a small file any visitor may have and letting a file of lists start with too little memory left; the two are mended together. The third is a check's control alone, and needs the same runs in a browser.
 
 - **A small JSONL or CSV file can't be saved as Parquet: "it needs about 15,398 MiB of DuckDB's memory"** (found 2026-12-22 by M40 part E's round trips; older than M40, since a CSV's goes back to the first export). A four-row JSONL file is refused so, and a four-row CSV (3,160 MiB); a CSV of 15 rows is saved, and so is a Parquet file of one. `Build::Export`'s reserve takes two row groups of 122,880 rows whatever the view holds (`crate/src/peak.rs`), each row as wide as the file's tables over its rows (`Source::bytes_per_row`), and DuckDB keeps a table in whole blocks of 256 KiB: a JSONL file under about 22 rows passes the line. **To do with the next bug, the same reserve's other side:** counting no more rows than the view has mends this one, but alone it would lower an embeddings file's reserve (20,000 rows, 157 MiB reserved, 278 taken) to about 50. A native test at four rows, and a step in `just tycho export`.
 - **A Parquet export of lists can pass its reserve** (found 2026-12-22 by M40 part D's peaks). `embeddings.parquet` exported as Parquet (`perf/peaks.ts` has no case of it yet): DuckDB counts 62 MiB, but its worker's heap grows 278 where 157 were reserved, since `peak.rs` takes a list's value as 16 bytes and an embedding's is thousands. The export succeeds; with little memory left it would start where it should be refused. Older than JSONL's export, whose own reserve takes the line's width.
@@ -223,20 +223,14 @@ The first is small and seen by anyone who opens a small file from a URL; the sec
 - **A remote file under 50 KB reads "0 of 0 MB" in the status bar** (found 2026-12-12 by M28's F2, opening real hosts through the page: Hugging Face's iris file, 150 rows, and raw.githubusercontent.com's `alltypes_plain.parquet`, 8 rows, each "Read from … · 0 of 0 MB" in three browsers). `crate/src/remote.rs`'s `of` puts the read and the size in the size's unit, MB at one decimal and none smaller. Proposed: kB under 1 MB ("Read from huggingface.co · 4 of 4 kB"), the same for the file's menu's "so far"; a native test in `remote/tests.rs`.
 - **A file whose footer is large opens slowly, in queries that read the footer again** (found 2026-12-12 by M29 part E's measurement, `remote-cost --files footer --only open`: the 44.9 MB footer's test file, 600 columns). The footer is fetched in 4 s, but the first rows land at 46 s and the page rests at 159 s: the profile's footer stage (`WITH m AS MATERIALIZED (SELECT … FROM parquet_metadata(…))`) and the row-size estimate (`count(*), sum(strlen(…))` over every column) take about 150 s each, where the bridge's own pass over `parquet_metadata` took 2 s. Read why each is that slow at 600,000 column chunks before changing either.
 
-### 3. Two columns of one name
-
-A wrong order with nothing said, if any file still shows it: none tried does. The owner's decision first.
-
-- **A view's order and sort can't say which of two columns of one name they mean** (found 2026-12-19 by M37 part B's code review; the written form's, and today's `ViewState`'s before it). A file with a column's name twice opens, and a header's arrow or a drag can sort by or move the second; written down, the run and the sort hold the name alone and are read as the first of that name (`written.rs`, `Opening::settle`; `Controller::new`). A width, a format, and a hidden flag on the second are kept (an empty entry is written for the first). **Read 2026-12-22, and it may not happen at all:** DuckDB numbers a repeated name as it reads the file, so a Parquet file whose schema holds `idx` twice and a CSV headed `id,id` open in Chromium as `idx` and `idx_1`, `id` and `id_1`; a JSONL line with a key twice is refused, and a grouping's and a pivot's own names are kept apart (`group.rs`, `unique` and `label`). To decide: take it off this list, or name a file that still shows two. To decide there: an ordinal beside a repeated name in the written form (a second version), or such a file's columns told apart as it opens.
-
-### 4. A stopped load's words
+### 3. A stopped load's words
 
 A false reason, seen only when DuckDB stops after such a load.
 
 - **A load stopped at a line DuckDB can't read is called too large when DuckDB stops after it** (found 2026-12-22 by M41 part C, reading the code; not reproduced): the recovery closes every load that ended before its file did, but one stopped where a compressed file is cut, and the first screen's line for all of them is the memory budget's, "It is too large to read whole" (`recovery/words.rs`, `closed_partial`). For a bad line or a line past 64 MiB that is false. (The visitor's own Stop has words of its own.)
 - **A CSV whose first line is longer than DuckDB reads fills the first screen with it** (found 2026-12-23 by M41 part D; older than it): a header over 2 MB gives "Couldn't open long-field.csv: Invalid Input Error: CSV Error on Line: 1 Original Line: …", some 10,700 characters of the file and DuckDB's options. The sniff's error is passed on as it is (`csv.rs`, `first_chunk`), where a later chunk's goes through `csv::error_summary`. To do: the first chunk's too, and words for a line over the most DuckDB reads.
 
-### 5. The first screen's shift
+### 4. The first screen's shift
 
 Last: "The first screen drawn again" (the roadmap) may settle it.
 
