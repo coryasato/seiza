@@ -8,7 +8,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use crate::view_rows::Turn;
+use crate::view_rows::{SortAsked, Turn};
 use gpui_kit::*;
 
 use super::totaling::Totaled;
@@ -119,9 +119,12 @@ pub(super) enum Work {
         columns: Vec<seiza_duckdb::sql::ColumnInfo>,
         expected: Option<u64>,
     },
-    /// A sort's copy or a filter's index, which the engine builds once its
-    /// turn is given, and which ends its turn itself.
+    /// A filter's index, which the engine builds once its turn is given,
+    /// and which ends its turn itself.
     Turn(Turn),
+    /// A sort's copy, as [`Work::Turn`], its rows measured before it's
+    /// admitted ([`Workbench::measure_sort`]).
+    Sort(SortAsked),
     /// A grouped view's totals read from the rows (`crate::totals`),
     /// answering its read `asked`: `grouping`'s totals of the groups
     /// `kept` keeps (none: every group), written at its turn.
@@ -202,14 +205,23 @@ impl Work {
             | Work::AllRows { entry, ask, .. }
             | Work::Duplicates { entry, ask, .. } => Some((*entry, *ask)),
             // Its entry says its own end (its machine's).
-            Work::Turn(_) | Work::Totals { .. } | Work::Export(_) => None,
+            Work::Turn(_) | Work::Sort(_) | Work::Totals { .. } | Work::Export(_) => None,
+        }
+    }
+
+    /// The turn the engine's build of it waits for.
+    fn turn(&self) -> Option<&Turn> {
+        match self {
+            Work::Turn(turn) => Some(turn),
+            Work::Sort(asked) => Some(&asked.turn),
+            _ => None,
         }
     }
 
     /// Dropped before it started: a turn still waiting ends, so its build
     /// sends nothing.
     fn drop_waiting(self) {
-        if let Work::Turn(turn) = self
+        if let Some(turn) = self.turn()
             && turn.is_waiting()
         {
             turn.end();
@@ -278,6 +290,25 @@ impl Running {
     }
 }
 
+/// What the width of a view's rows is measured by
+/// ([`Workbench::read_width`]).
+struct WidthReads {
+    engine: seiza_duckdb::Engine,
+    /// The columns whose values each hold their own bytes.
+    columns: Vec<crate::export::Column>,
+    /// A Parquet file's footer: its SQL, every column of the file, and what
+    /// reads it, held until it's answered.
+    footer: Option<(String, Vec<String>, crate::consent::Read)>,
+    /// A file from a URL, whose rows are read by the build alone.
+    remote: bool,
+    /// Sent in the background lane, as an export's reads are.
+    background: bool,
+}
+
+/// Which rows were measured: the open file's number and what they are
+/// (`SortAsked::of`, `RowSource::rows_id`), which two files can share.
+type Measured = (u64, String);
+
 /// What a task came back with.
 enum Outcome {
     Stored {
@@ -321,6 +352,13 @@ pub(super) struct Works {
     /// What each task queued on a remote file fetches, in bytes: its
     /// line's bar once it runs (`Workbench::watch_fetch`).
     fetches: Vec<(TaskId, u64)>,
+    /// The rows last measured for a sort, and what one's texts and nested
+    /// values hold: sorted again by another column, they aren't read again.
+    sorted: Option<(Measured, u64)>,
+    /// The file's rows last measured for a build that reads them through a
+    /// grouping's condition ([`Workbench::through`]), what one's hold, and
+    /// whether every read of them answered.
+    through: Option<(Measured, u64, bool)>,
 }
 
 impl Workbench {
@@ -836,8 +874,8 @@ impl Workbench {
             .is_some()
     }
 
-    /// Asks for a build the engine runs once `turn` is given (a sort's
-    /// copy, a filter's index): it waits its turn, and leaves the queue
+    /// Asks for a build the engine runs once `work`'s turn is given (a
+    /// sort's copy, a filter's index): it waits its turn, and leaves the queue
     /// when the engine ends its turn, built, failed, refused, or given up.
     /// Its task, unless its turn has ended already.
     #[expect(clippy::too_many_arguments, reason = "a task's every part")]
@@ -849,20 +887,16 @@ impl Workbench {
         noun: String,
         rows: Option<u64>,
         build: crate::peak::Build,
-        turn: Turn,
+        work: Work,
         cx: &mut Context<Self>,
     ) -> Option<TaskId> {
-        if turn.is_ended() {
-            return None;
-        }
-        let watched = turn.clone();
+        let watched = work.turn().filter(|turn| !turn.is_ended())?.clone();
         let (id, replaced) = self
             .tasks
             .add(kind, view, label, noun, rows, build.estimate());
         if let Some(replaced) = replaced {
             self.drop_work(replaced, cx);
         }
-        let work = Work::Turn(turn);
         self.fetches(id, kind, view, &work, cx);
         self.works.pending.push((id, work));
         cx.spawn(async move |this, cx| {
@@ -1229,7 +1263,12 @@ impl Workbench {
                 (Cancel::Totals { engine, request }, Some(task))
             }
             Work::Export(_) => unreachable!("an export starts above"),
-            Work::Turn(turn) => {
+            work @ (Work::Turn(_) | Work::Sort(_)) => {
+                let (turn, sort) = match work {
+                    Work::Sort(asked) => (asked.turn.clone(), Some(asked)),
+                    Work::Turn(turn) => (turn, None),
+                    _ => unreachable!("matched above"),
+                };
                 // Ended while it waited (its watcher's update still to
                 // come): the next goes instead.
                 if turn.is_ended() {
@@ -1239,6 +1278,11 @@ impl Workbench {
                 // Refused, the engine fails it with the reason and ends its
                 // turn, which removes it (`queue_turn`'s watcher).
                 let task = cx.spawn(async move |this, cx| {
+                    let measured = match &sort {
+                        Some(asked) => Workbench::measure_sort(&this, id, asked, cx).await,
+                        None => None,
+                    };
+                    let estimate = measured.unwrap_or(estimate);
                     match Workbench::admit(this, admitting, id, estimate, cx).await {
                         Ok(()) => {
                             turn.give();
@@ -1259,6 +1303,238 @@ impl Workbench {
         });
         self.publish_views();
         cx.notify();
+    }
+
+    /// The build of a sort's copy of `rows` rows that view `view` reads:
+    /// every column of them, a row's texts and nested values holding
+    /// `varying` bytes where they were measured, the source's own a row
+    /// until then; read through every group's rows' condition where the
+    /// view has one, which DuckDB evaluates over the file's rows.
+    pub(super) fn sort_build(
+        &self,
+        view: ViewId,
+        rows: u64,
+        varying: Option<u64>,
+        cx: &App,
+    ) -> Option<crate::peak::Build> {
+        let (table, controller) = self.view_parts(view)?;
+        let query = table.read(cx).delegate().view().query();
+        let (columns, text) = (controller.columns(), query.bytes_per_row());
+        Some(crate::peak::Build::Sort {
+            rows,
+            row_bytes: match varying {
+                Some(varying) => crate::peak::copied_row(columns, text, varying),
+                None => crate::peak::row_bytes(columns, text),
+            },
+            condition: self.through(view, cx),
+        })
+    }
+
+    /// The grouping's condition view `view`'s whole rows are read through
+    /// ("Show all rows"), which DuckDB evaluates over the file's rows, as
+    /// wide as the file has them: measured ([`Workbench::measure_through`]),
+    /// or the source's own bytes until then. None where it has none.
+    pub(super) fn through(&self, view: ViewId, cx: &App) -> Option<crate::peak::Through> {
+        use crate::view_rows::RowSource as _;
+
+        let (table, controller) = self.view_parts(view)?;
+        if !matches!(controller.of(), Some(Of::AllRows { .. })) {
+            return None;
+        }
+        let query = table.read(cx).delegate().view().query();
+        let (columns, text) = (controller.columns(), query.bytes_per_row());
+        let rows = (self.file_open, query.rows_id());
+        let known = self.works.through.as_ref().filter(|(of, ..)| *of == rows);
+        Some(crate::peak::Through {
+            rows: query.rows(),
+            row_bytes: known.map_or_else(
+                || crate::peak::row_bytes(columns, text),
+                |(_, varying, _)| crate::peak::copied_row(columns, text, *varying),
+            ),
+        })
+    }
+
+    /// Reads how wide the file's rows are for [`Workbench::through`], where
+    /// view `view` has such a condition and they aren't known: at places
+    /// across the file, never the view's rows, which a filter keeps some of
+    /// and the condition doesn't.
+    pub(super) async fn measure_through(
+        this: &WeakEntity<Self>,
+        view: ViewId,
+        background: bool,
+        cx: &mut AsyncApp,
+    ) {
+        use crate::view_rows::RowSource as _;
+
+        let asked = this.update(cx, |this, cx| {
+            this.through(view, cx)?;
+            let (table, _) = this.view_parts(view)?;
+            let query = table.read(cx).delegate().view().query();
+            let rows = (this.file_open, query.rows_id());
+            let known = this.works.through.as_ref();
+            if known.is_some_and(|(of, _, whole)| *whole && *of == rows) {
+                return None;
+            }
+            let places = crate::export::width::quarters(query.rows())
+                .into_iter()
+                .map(|place| query.numbered_sql(Some(place)))
+                .collect();
+            Some((rows, this.width_reads(view, background, cx)?, places))
+        });
+        let Ok(Some((rows, reads, places))) = asked else {
+            return;
+        };
+        if let Some((varying, whole)) = Workbench::read_width(reads, async || (places, true)).await
+        {
+            let _ = this.update(cx, |this, _| {
+                this.works.through = Some((rows, varying, whole));
+            });
+        }
+    }
+
+    /// The peak of task `id`, the sort's copy `asked`, by what its rows
+    /// hold in memory, kept as its task's estimate: neither their types nor
+    /// the file's size says it of lists, or of texts that repeat
+    /// (`docs/DECISIONS.md`, "Scope", 2026-12-22, "A sort's reserve…").
+    /// Read of its texts and nested columns alone, at places across the
+    /// rows it copies, and of a Parquet file's footer, the wider of the
+    /// two; a remote file's of its footer alone, since its rows would be
+    /// fetched for it. None where every column's width is known by its
+    /// type, or nothing could be read: its estimate stands. The file's
+    /// rows are measured too where a condition reads them
+    /// ([`Workbench::measure_through`]).
+    async fn measure_sort(
+        this: &WeakEntity<Self>,
+        id: TaskId,
+        asked: &SortAsked,
+        cx: &mut AsyncApp,
+    ) -> Option<u64> {
+        let view = this.update(cx, |this, _| Some(this.tasks.get(id)?.view));
+        let view = view.ok()??;
+        Workbench::measure_through(this, view, false, cx).await;
+        let (rows, known) = this
+            .update(cx, |this, _| {
+                let rows = (this.file_open, asked.of.clone());
+                let measured = this.works.sorted.as_ref();
+                let known = measured.and_then(|(of, varying)| (*of == rows).then_some(*varying));
+                (rows, known)
+            })
+            .ok()?;
+        let (varying, whole) = match known {
+            Some(varying) => (varying, true),
+            None => {
+                let reads = this.update(cx, |this, cx| this.width_reads(view, false, cx));
+                // The rows it copies, at places across them.
+                let places = async || {
+                    let (mut places, mut whole) = (Vec::new(), true);
+                    for place in crate::export::width::quarters(asked.rows) {
+                        let rows = asked.uncopied.rows(place).await;
+                        whole &= rows.is_some();
+                        places.extend(rows);
+                    }
+                    (places, whole)
+                };
+                Workbench::read_width(reads.ok()??, places).await?
+            }
+        };
+        let estimate = this.update(cx, |this, cx| {
+            if whole {
+                this.works.sorted = Some((rows, varying));
+            }
+            let build = this.sort_build(view, asked.rows, Some(varying), cx)?;
+            let estimate = build.estimate();
+            this.tasks.set_estimate(id, estimate);
+            Some(estimate)
+        });
+        estimate.ok()?
+    }
+
+    /// What a row's texts and nested values hold, by its file's footer and
+    /// the rows at `places` (relations, and whether all of them could be
+    /// written; never asked of a remote file), the wider of the two, and
+    /// whether every read answered: one that didn't is read again next time.
+    async fn read_width(
+        reads: WidthReads,
+        places: impl AsyncFnOnce() -> (Vec<String>, bool),
+    ) -> Option<(u64, bool)> {
+        use crate::export::{Footer, width};
+
+        let WidthReads {
+            engine,
+            columns,
+            footer,
+            remote,
+            background,
+        } = reads;
+        let ask = async |sql: String| {
+            let (_, answer) = if background {
+                engine.query_background(&sql)
+            } else {
+                engine.query(&sql)
+            };
+            answer.await.ok()
+        };
+        let (mut varying, mut whole) = (None, true);
+        if let Some((sql, names, _granted)) = footer {
+            whole = false;
+            if let Some(read) = ask(sql).await
+                && let Ok(footer) = Footer::read(&read)
+            {
+                let kept: Vec<&str> = columns.iter().map(|column| column.sql.as_str()).collect();
+                let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                varying = Some(footer.mean(&kept, &names));
+                whole = true;
+            }
+        }
+        if !remote {
+            let (places, written) = places().await;
+            whole &= written;
+            let sampled = if places.is_empty() {
+                None
+            } else {
+                let sql = width::copied_sql(&places, &columns);
+                ask(sql).await.and_then(|read| width::copied(&read))
+            };
+            whole &= sampled.is_some();
+            varying = varying.max(sampled);
+        }
+        Some((varying?, whole))
+    }
+
+    /// What measures the rows view `view` reads, or none where no column of
+    /// them varies in width.
+    fn width_reads(&self, view: ViewId, background: bool, cx: &App) -> Option<WidthReads> {
+        let (table, controller) = self.view_parts(view)?;
+        let all = controller.sql_columns();
+        let columns: Vec<crate::export::Column> = all
+            .iter()
+            .map(|column| crate::export::Column {
+                sql: column.name.clone(),
+                label: column.name.clone(),
+                data_type: column.data_type.clone(),
+                grouped: false,
+            })
+            .filter(crate::export::width::varies)
+            .collect();
+        if columns.is_empty() {
+            return None;
+        }
+        let (footer, remote) = match table.read(cx).delegate().view().query() {
+            crate::table::Source::Parquet(parquet) => {
+                let read = self.door(crate::consent::Door::Footer);
+                let sql = crate::export::footer_sql(parquet.name(&read));
+                let names = all.iter().map(|column| column.name.clone()).collect();
+                (Some((sql, names, read)), parquet.remote)
+            }
+            _ => (None, false),
+        };
+        Some(WidthReads {
+            engine: cx.global::<seiza_duckdb::Engine>().clone(),
+            columns,
+            footer,
+            remote,
+            background,
+        })
     }
 
     /// Export `export`'s turn, task `task`: held, its machine told.

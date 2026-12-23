@@ -6178,21 +6178,10 @@ impl Workbench {
         }
         let readers = self.copy_readers(&asked.table, None, cx);
         let Some((id, name, build)) = readers.first().copied().and_then(|id| {
-            let (table, controller) = self.view_parts(id)?;
+            let (_, controller) = self.view_parts(id)?;
             let name = controller.columns().get(asked.column)?.name.clone();
-            // Its copy holds every column of the rows in view, read through
-            // every group's rows' condition where its view has one, which
-            // DuckDB evaluates over the file's rows.
-            use crate::view_rows::RowSource as _;
-            let query = table.read(cx).delegate().view().query();
-            let condition = matches!(controller.of(), Some(crate::view::Of::AllRows { .. }))
-                .then(|| crate::peak::Condition { rows: query.rows() });
-            let build = crate::peak::Build::Sort {
-                rows: asked.rows,
-                row_bytes: crate::peak::row_bytes(controller.columns(), query.bytes_per_row()),
-                condition,
-            };
-            Some((id, name, build))
+            // Its rows are measured at its turn (`Workbench::measure_sort`).
+            Some((id, name, self.sort_build(id, asked.rows, None, cx)?))
         }) else {
             // No view reads it: it never builds.
             asked.turn.end();
@@ -6205,7 +6194,7 @@ impl Workbench {
             format!("the sort by {name}"),
             Some(asked.rows),
             build,
-            asked.turn,
+            tasks::Work::Sort(asked.clone()),
             cx,
         ) {
             self.tasks.name_table(task, asked.table);

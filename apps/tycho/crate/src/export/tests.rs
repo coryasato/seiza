@@ -324,7 +324,7 @@ fn a_parquet_files_estimate_is_its_kept_columns_by_the_share_of_rows() {
         sql.starts_with(
             "SELECT path_in_schema AS name, sum(total_compressed_size)::BIGINT AS bytes, "
         ) && sql
-            .ends_with("FROM parquet_metadata('tycho/file-1.parquet')) GROUP BY path_in_schema"),
+            .ends_with("FROM parquet_metadata('tycho/file-1.parquet'))) GROUP BY path_in_schema"),
         "{sql}"
     );
     let leaf = |path: &str, bytes| Leaf {
@@ -370,6 +370,7 @@ fn a_footers_row_is_its_kept_columns_values_a_lists_counted() {
         bytes: 1,
         items,
         held,
+        mean: held / 2,
     };
     // `embeddings.parquet`'s: 768 floats a row, and a column left out.
     let footer = Footer(vec![
@@ -385,6 +386,8 @@ fn a_footers_row_is_its_kept_columns_values_a_lists_counted() {
             items: 768
         }
     );
+    // A sort's copy goes by the file's average, of the columns asked.
+    assert_eq!(footer.mean(&["embedding", "note"], &names), 1_536 + 225);
 }
 
 #[test]

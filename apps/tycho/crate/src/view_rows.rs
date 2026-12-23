@@ -473,6 +473,29 @@ pub struct SortAsked {
     /// The copy's table, by name: every view reading it names it
     /// ([`ViewRows::copy_table`]), so a host can tell which still do.
     pub table: String,
+    /// The rows it will copy, for a host that reads some of them first.
+    pub uncopied: Uncopied,
+    /// What those rows are, whatever they're sorted by, among one source's:
+    /// its own ([`RowSource::rows_id`]) and the index of the filter that
+    /// keeps them.
+    pub of: String,
+}
+
+/// The rows a sort's copy will hold, read before it's built (a host
+/// measuring what the build would need): `rows` of them, in their source's
+/// order, as one relation, from the first view still reading the copy, its
+/// source as it is then. None once none can be read so. A filter's are
+/// read as a page's are, its index joined to its slice, never by its
+/// condition, which can cost a read of the whole file.
+#[derive(Clone)]
+pub struct Uncopied(Rc<dyn Fn(Range<u64>) -> Relation>);
+
+type Relation = std::pin::Pin<Box<dyn Future<Output = Option<String>>>>;
+
+impl Uncopied {
+    pub fn rows(&self, rows: Range<u64>) -> impl Future<Output = Option<String>> + 'static {
+        (self.0)(rows)
+    }
 }
 
 /// A sort's copy, built or being built, read by every view whose rows and
@@ -601,7 +624,7 @@ impl<R: Runner> Copies<R> {
                     .borrow()
                     .iter()
                     .filter_map(Weak::upgrade)
-                    .any(|holds| holds().is_ok_and(|held| held == key))
+                    .any(|reader| reader.rows_sql().is_ok_and(|held| held == key))
             })
     }
 
@@ -650,14 +673,64 @@ struct Ordered<R: Runner> {
 /// [`PreparedSort`]), and weakly by the copy, so a copy waiting for its
 /// turn writes from a view still reading it, never from one closed since
 /// (whose source no host changes any more).
-type Reading = Rc<dyn Fn() -> Result<String, String>>;
+type Reading = Rc<dyn Reads>;
+
+/// A view that reads a copy ([`Reading`]).
+trait Reads {
+    /// What the copy holds, its rows in its order.
+    fn rows_sql(&self) -> Result<String, String>;
+
+    /// Its rows before they're copied: where they're read from, and the
+    /// source's rows by number ([`Uncopied`]).
+    fn uncopied(&self) -> Result<(Kind, Numbered), String>;
+}
+
+/// A source's rows by number ([`RowSource::numbered_sql`]).
+type Numbered = Rc<dyn Fn(Option<Range<u64>>) -> String>;
+
+/// The one view's half of a copy: its source, live, what its rows were as
+/// it asked, and what the copy holds of them.
+struct CopyReader<Q> {
+    live: Rc<RefCell<Q>>,
+    asked: String,
+    of: CopyOf,
+}
+
+impl<Q: RowSource> CopyReader<Q> {
+    /// The source while it holds the rows asked and can be read.
+    fn source(&self) -> Result<std::cell::Ref<'_, Q>, String> {
+        let source = self.live.borrow();
+        if source.rows_id() != self.asked {
+            return Err(OTHER_ROWS.to_owned());
+        }
+        match source.busy() {
+            Some(busy) => Err(busy),
+            None => Ok(source),
+        }
+    }
+}
+
+impl<Q: RowSource + Clone> Reads for CopyReader<Q> {
+    fn rows_sql(&self) -> Result<String, String> {
+        self.of.rows_sql(&self.source()?.numbered_sql(None))
+    }
+
+    fn uncopied(&self) -> Result<(Kind, Numbered), String> {
+        let source = self.source()?;
+        let kind = match &self.of.filter {
+            Some(filter) => Kind::Index(filter.table.clone()),
+            None => Kind::Source,
+        };
+        Ok((kind, numbered_for(&*source)))
+    }
+}
 
 /// Whether a view's source still holds the rows it asked a copy over, or
 /// [`OTHER_ROWS`] ([`ViewRows::rows_held`]).
 type Held = Rc<dyn Fn() -> Result<(), String>>;
 
 /// The views a copy is read by, each held weakly ([`Reading`]).
-type Readers = Rc<RefCell<Vec<Weak<dyn Fn() -> Result<String, String>>>>>;
+type Readers = Rc<RefCell<Vec<Weak<dyn Reads>>>>;
 
 /// What a view holds in DuckDB ([`ViewRows::built`]): its tables' names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1964,6 +2037,30 @@ async fn rows_relation<R: Runner>(
     })
 }
 
+/// The rows of a copy read by `readers`, before it's built.
+fn uncopied<R: Runner>(runner: R, readers: Readers) -> Uncopied {
+    Uncopied(Rc::new(move |rows| {
+        let from = readers
+            .borrow()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .find_map(|reader| reader.uncopied().ok());
+        let reader = Reader {
+            runner: runner.clone(),
+            request: Rc::new(Request {
+                cancelled: Cell::new(false),
+                sent: Cell::new(None),
+            }),
+        };
+        Box::pin(async move {
+            let (kind, numbered) = from?;
+            rows_relation(&reader, &kind, &*numbered, None, rows)
+                .await
+                .ok()
+        })
+    }))
+}
+
 impl<Q: RowSource + Clone, R: Runner> TallTableDelegate for ViewRows<Q, R> {
     type Page = QueryResult;
     type Request = ViewRequest;
@@ -2142,17 +2239,10 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
         // the name its rows are read by then, never over other rows (a
         // table made again under the view), and failed with the source's
         // reason if it's busy since it was asked.
-        let live = self.live.clone();
-        let asked = self.query.rows_id();
-        let reading: Reading = Rc::new(move || {
-            let source = live.borrow();
-            if source.rows_id() != asked {
-                return Err(OTHER_ROWS.to_owned());
-            }
-            if let Some(busy) = source.busy() {
-                return Err(busy);
-            }
-            of.rows_sql(&source.numbered_sql(None))
+        let reading: Reading = Rc::new(CopyReader {
+            live: self.live.clone(),
+            asked: self.query.rows_id(),
+            of,
         });
         // Another view's copy of the same rows in the same order, built or
         // building: read, nothing sent (`docs/DECISIONS.md`,
@@ -2166,13 +2256,13 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
         // source can write it then (its rows as asked, not busy): one
         // registered again meanwhile is read under its new name. With none,
         // it fails with the first reader's reason.
-        let readers = Rc::new(RefCell::new(vec![Rc::downgrade(&reading)]));
+        let readers: Readers = Rc::new(RefCell::new(vec![Rc::downgrade(&reading)]));
         let create = {
             let (table, readers) = (table.clone(), readers.clone());
             move || -> Result<String, String> {
                 let mut why = None;
                 for reading in readers.borrow().iter().filter_map(Weak::upgrade) {
-                    match reading() {
+                    match reading.rows_sql() {
                         Ok(rows_sql) => return Ok(format!("CREATE TABLE {table} AS {rows_sql}")),
                         Err(refused) => {
                             why.get_or_insert(refused);
@@ -2217,6 +2307,12 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
             column: key.column,
             rows,
             table: table.clone(),
+            uncopied: uncopied(self.runner.clone(), copy.readers.clone()),
+            of: format!(
+                "{} {}",
+                self.query.rows_id(),
+                filter.map_or("", |filter| &filter.table)
+            ),
         };
         if turns.is_none() {
             turn.give();
@@ -2584,7 +2680,10 @@ mod tests {
     impl RowSource for Source {
         fn numbered_sql(&self, rows: Option<Range<u64>>) -> String {
             match (rows, self.again) {
-                (Some(rows), _) => format!("NUMBERED {}..{}", rows.start, rows.end),
+                (Some(rows), 0) => format!("NUMBERED {}..{}", rows.start, rows.end),
+                (Some(rows), again) => {
+                    format!("NUMBERED-r{again} {}..{}", rows.start, rows.end)
+                }
                 (None, 0) => "NUMBERED".into(),
                 (None, again) => format!("NUMBERED-r{again}"),
             }
@@ -3434,6 +3533,57 @@ mod tests {
         given.give();
         given.refuse("too late");
         assert!(!given.is_ended() && given.refusal().is_none());
+    }
+
+    /// The rows a copy will hold, read while it waits: the source's by
+    /// number, a filter's by its index's slice and never its condition,
+    /// and under the source's name as it is then.
+    #[gpui_kit::test]
+    fn a_waiting_sorts_rows_are_read_before_they_are_copied(cx: &mut TestAppContext) {
+        use seiza_tall_table::{Sort, SortDirection};
+
+        let read = |sort: &super::SortAsked| block_on(sort.uncopied.rows(10..20));
+        let fake = Fake::default();
+        let mut view = view(&fake);
+        let asked = Rc::new(RefCell::new(Vec::<super::SortAsked>::new()));
+        let asking = asked.clone();
+        view.on_turn(move |sort, _: &mut App| asking.borrow_mut().push(sort));
+        let by_mass = [Sort::new(1, SortDirection::Ascending)];
+        cx.update(|cx| view.sort(&by_mass, cx)).unwrap();
+        cx.run_until_parked();
+        let sort = asked.borrow()[0].clone();
+        let rows = read(&sort).unwrap();
+        assert!(rows.contains("(NUMBERED 10..20)"), "{rows}");
+        // Registered again meanwhile: under its new name.
+        view.query_mut().again = 1;
+        let rows = read(&sort).unwrap();
+        assert!(rows.contains("(NUMBERED-r1 10..20)"), "{rows}");
+        // No view reads the copy any more: none.
+        cx.update(|cx| view.sort(&[], cx)).unwrap();
+        assert_eq!(read(&sort), None);
+        // Sorted by another column, the same rows.
+        cx.update(|cx| view.sort(&[Sort::new(0, SortDirection::Descending)], cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(asked.borrow().last().unwrap().of, sort.of);
+        cx.update(|cx| view.sort(&[], cx)).unwrap();
+        let every = sort.of;
+        // A filter's: its slice's bounds, then its rows between them, with
+        // nothing of its condition.
+        let filtered = filtered(&fake, &view, 40);
+        view.set_filter(Some(filtered));
+        cx.update(|cx| view.sort(&by_mass, cx)).unwrap();
+        cx.run_until_parked();
+        let sort = asked.borrow().last().unwrap().clone();
+        let bounds = |at| Arc::new(Int64Array::from(vec![Some(at)])) as ArrayRef;
+        fake.answer(
+            "SELECT min(",
+            Ok(result(vec![("lo", bounds(17)), ("hi", bounds(93))])),
+        );
+        let rows = read(&sort).unwrap();
+        assert!(rows.contains("JOIN (NUMBERED-r1 17..94)"), "{rows}");
+        assert!(!rows.contains("mass"), "{rows}");
+        assert_ne!(sort.of, every, "a filter's rows are others");
     }
 
     /// A copy two views read, waiting for its turn: the view that asked

@@ -523,7 +523,7 @@ impl Workbench {
                 rows,
                 condition: all_rows.then_some(crate::peak::Condition { rows }),
             },
-            turn,
+            super::tasks::Work::Turn(turn),
             cx,
         );
         self.rowing.out.push((

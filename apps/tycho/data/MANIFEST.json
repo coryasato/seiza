@@ -680,5 +680,19 @@
     "bytes": 1386,
     "sha256": "d869615478bc6ee407fc215915a4b3484e7ca7f9e619e159c337d539955d0b62",
     "source": "written by hand: NaN and the infinities as text: among decimals, whole numbers, and dates, alone, spelled another way, beside other text, among times, and inside a nested value"
+  },
+  "drop/compresses.parquet": {
+    "rows": 40000,
+    "bytes": 159847,
+    "sha256": "237735ec5a8d8e14de19fd68f8df2c7d4e50543466ddcb9688d66c2755bfadc9",
+    "source": "generated: 40,000 rows of an id, a class, a list of 768 small integers, and one of 50 texts of 5 kB, which compress to almost nothing",
+    "writer": "DuckDB v1.4.5, ZSTD, ROW_GROUP_SIZE 30720"
+  },
+  "drop/widens.jsonl": {
+    "rows": 60000,
+    "bytes": 74184890,
+    "sha256": "496493c8bf17f83f7aa323d7d42d0dff9e0538293fcfdf1cb0bd949e99bf5d91",
+    "source": "generated: 60,000 rows of an id, a class, and a text, one word in the first three quarters and one of 50 of 5 kB in the last",
+    "writer": "DuckDB v1.4.5, JSON Lines"
   }
 }

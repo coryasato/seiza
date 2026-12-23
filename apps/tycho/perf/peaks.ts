@@ -30,6 +30,10 @@
 // memory freed before may be reused). Not where its SQL reads a stored
 // table (a filter in the view's semi join), whose keys DuckDB counts.
 //
+// A sort's `heap` is read as an export's is (below), and judged with
+// DuckDB's count, the larger of the two: its count misses part of what
+// reading long texts and lists holds.
+//
 // An `export-` case measures an export's `COPY` (its task, `Build::Export`),
 // saved by the download: the save dialog is taken away by an init script.
 // Its page is on a profile on disk, since a context's own storage is kept
@@ -110,6 +114,21 @@ const CASES: Case[] = [
   // grouping's `EXISTS`, which the copy and the index evaluate again.
   { name: 'sort-x3-pdes', file: 'asteroids-x3.parquet', setup: [], build: 'sort pdes' },
   { name: 'sort-x3-rows-all', file: 'asteroids-x3.parquet', setup: ['duplicates class', 'rows all'], build: 'sort pdes' },
+  // Lists and texts that compress to almost nothing, whose width is measured
+  // at the sort's turn (`export/width.rs`): every row, a filter's, and
+  // through a condition; floats that don't compress; and a JSON Lines
+  // file's, whose lists are text.
+  { name: 'sort-compresses', file: 'compresses.parquet', setup: [], build: 'sort id desc' },
+  { name: 'sort-compresses-filtered', file: 'compresses.parquet', setup: ['filter id < 20000'], build: 'sort id desc' },
+  { name: 'sort-compresses-rows-all', file: 'compresses.parquet', setup: ['duplicates class', 'rows all'], build: 'sort id desc' },
+  // Rows wide in their last quarter alone, sorted; and the narrow ones of
+  // them, through a condition that reads the wide ones too.
+  { name: 'sort-widens', file: 'widens.jsonl', setup: [], build: 'sort id desc' },
+  { name: 'sort-widens-rows-all', file: 'widens.jsonl', setup: ['duplicates class', 'rows all', 'filter id < 45000'], build: 'sort id desc' },
+  { name: 'sort-embeddings-random', file: 'embeddings-random.parquet', setup: [], build: 'sort id desc' },
+  { name: 'sort-nested-wide', file: 'nested-wide.parquet', setup: [], build: 'sort id desc' },
+  { name: 'sort-embeddings-lines', file: 'embeddings.jsonl', setup: [], build: 'sort id desc' },
+  { name: 'sort-nested-wide-lines', file: 'nested-wide.jsonl', setup: [], build: 'sort id desc' },
   { name: 'index-x3', file: 'asteroids-x3.parquet', setup: [], build: 'filter H > 15' },
   { name: 'index-x3-text', file: 'asteroids-x3.parquet', setup: [], build: 'filter class = MBA' },
   { name: 'index-x3-rows-all',file: 'asteroids-x3.parquet', setup: ['duplicates class', 'rows all'], build: 'filter H > 15' },
@@ -195,6 +214,12 @@ const CASES: Case[] = [
   { name: 'export-x3-filtered', file: 'asteroids-x3.parquet', setup: ['filter class = MBA'], build: 'export parquet' },
   { name: 'export-x3-sorted', file: 'asteroids-x3.parquet', setup: ['sort H'], build: 'export parquet' },
   { name: 'export-x3-rows-all', file: 'asteroids-x3.parquet', setup: ['duplicates class', 'rows all'], build: 'export parquet' },
+  // The condition holds each row once more, whatever the format.
+  { name: 'export-compresses-rows-all', file: 'compresses.parquet', setup: ['duplicates class', 'rows all'], build: 'export csv' },
+  // Sorted, the copy is read, and no condition.
+  { name: 'export-compresses-rows-all-sorted', file: 'compresses.parquet', setup: ['duplicates class', 'rows all', 'sort id desc'], build: 'export csv' },
+  // Lines wider past the first rows, which its size is told from.
+  { name: 'export-widens-jsonl', file: 'widens.jsonl', setup: [], build: 'export jsonl' },
   { name: 'export-x3-grouped', file: 'asteroids-x3.parquet', setup: ['group pdes count avg(H)'], build: 'export parquet' },
   { name: 'export-x27-csv', file: 'asteroids-x27.parquet', setup: [], build: 'export csv' },
   { name: 'export-x27-parquet', file: 'asteroids-x27.parquet', setup: [], build: 'export parquet' },
@@ -366,7 +391,7 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
   try {
     await page.goto(url.href);
     await waitMark(page, 'tycho:engine-locked', 0, TIMEOUT);
-    const worker = exports ? await catchModule(page) : null;
+    const worker = exports || test.build.startsWith('sort') ? await catchModule(page) : null;
     const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('#first [data-action=pick]')]);
     await chooser.setFiles(path);
     await page.waitForFunction((name) => (globalThis as CheckGlobal).__tychoView?.source.name === name, basename(path), { timeout: TIMEOUT });

@@ -685,12 +685,19 @@ fn print_line_checks() {
         let row = format!("SELECT {value} AS v");
         let texts = texts::count_sql(&row, &columns);
         let width = width::sample_sql(&row, &columns);
+        let copied = width::copied_sql(&[row], &varying(&columns));
         println!(
             "{}",
-            json!({ "copy": copy, "texts": texts, "width": width })
+            json!({ "copy": copy, "texts": texts, "width": width, "copied": copied })
         );
     }
     println!("{}", json!({ "cases": values.len() }));
+}
+
+/// The columns a sort's rows are measured by.
+fn varying(columns: &[Column]) -> Vec<Column> {
+    let varying = columns.iter().filter(|column| width::varies(column));
+    varying.cloned().collect()
 }
 
 /// A page of text cells, none for NULL.
@@ -798,6 +805,7 @@ fn print_export_checks() {
                 "header": header_bytes(&columns),
                 "lines_sample": jsonl::sample_sql(&whole, &columns),
                 "width": width::sample_sql(&whole, &columns),
+                "copied": width::copied_sql(std::slice::from_ref(&whole), &varying(&columns)),
                 "cut": copy_sql(&whole, &columns, Format::Parquet, "{OUT}", Target::Memory, Some(2048)),
                 "text_types": columns.iter().map(|c| text_type(&c.data_type)).collect::<Vec<_>>(),
                 "page": page_sql(&whole, &columns),

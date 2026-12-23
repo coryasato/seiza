@@ -2373,4 +2373,16 @@ The first group of "Bugs": a Parquet export's reserve, wrong both ways, and a ch
 - **DuckDB's row group can pass the size asked for** by up to a vector over a filter (4,090 rows for 2,048 asked). The native check of the cut files showed it.
 - **A sort's copy has the same fault,** found with the same files and left in "Bugs": 607 MiB for 7 reserved.
 
+## Bugs: a sort's reserve (2026-12-22)
+
+The last of "DuckDB's memory": a sort of rows that compress started with far too little reserved.
+
+- **The bug named lists, and text was worse.** 5 kB of text that repeats took 948 MiB of 8 reserved. A file made for each type found it again.
+- **The right width would have refused a sort that works.** The asteroids' short texts, counted as an export counts them, add to a reserve already over what the sort takes, and "Show all rows" of ×3 is near the line. DuckDB holds 12 characters in a text's header, so they cost nothing more.
+- **A query over eight places costs far more than eight times one.** On GCAT, 205 ms for the eight and 19 for one. Four in the middle of each quarter take 128.
+- **An export of "Show all rows" had it too:** its condition's rows were counted by the same old width, 315 MiB of 34 for a CSV.
+- **One width stood for three sets of rows.** The rows a sort copies, the rows an export's writer gathers, and the file's rows a condition reads are not the same rows: a filter that keeps the narrow ones hid the wide ones the condition still reads, and an export's widest place would have refused what fits. The code review found it; each has its own reading now.
+- **A guard against one huge value hid a quarter of the file.** Capped at twice the next, a last quarter of 5 kB texts read as nothing. How many of a place's rows hold its bytes tells the two apart.
+- **A check that keeps the first 240 characters of a query judged it by what it had cut.** The footer's query grew past that in the change before this one, and `perf/remote.ts` took it for a read of the rows. It tells a footer's by the whole query now.
+
 Results: no results note (Tycho records no measurements).

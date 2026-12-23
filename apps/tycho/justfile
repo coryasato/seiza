@@ -84,8 +84,9 @@ drop-files *args: data-deps
 # rows of 101 columns, ten nested) and embeddings (20,000 rows of an id, a
 # label, and 768 floats), each as JSON Lines and Parquet, each Parquet file
 # again with its nested values as JSON text, whole and cut, embeddings-random
-# (floats that don't compress), nested-typed (types JSON has no form for), and
-# each hand-written nested case as Parquet; and MANIFEST.json's entries for them and for the
+# (floats that don't compress), compresses (lists and text that repeat, tiny on
+# disk), widens (rows wide in their last quarter), nested-typed (types JSON has no form for), and each hand-written
+# nested case as Parquet; and MANIFEST.json's entries for them and for the
 # hand-written JSON Lines cases (fixtures-src/jsonl/). Pass name parts to
 # build only some.
 nested-files *args: data-deps

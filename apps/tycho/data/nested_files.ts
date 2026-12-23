@@ -15,6 +15,12 @@
 // - `embeddings-random`, as Parquet alone: the same shape with floats that
 //   don't repeat, so they compress as a model's do (hardly), in row groups
 //   of 4,096: what one value costs to read, and to fetch, of a real file.
+// - `compresses`, as Parquet alone: 40,000 rows of an id, a class, a list of
+//   768 small integers, and one of 50 texts of 5 kB, which compress to
+//   almost nothing: what a row holds in memory is no share of the file's
+//   size (`perf/peaks.ts`).
+// - `widens`, as JSON Lines alone: 60,000 rows of an id, a class, and a
+//   text, short but in the last quarter, where it is one of 50 of 5 kB.
 // And each Parquet file twice more with its nested columns already text,
 // so the app as it stands opens what a page of text would hand its table:
 // `-text` (each nested value as JSON text, whole) and `-cut` (that text's
@@ -136,6 +142,16 @@ await write(
   `SELECT i AS id, ${word("'label'")} AS label, list_transform(range(768), k -> ((hash(i, k) % 2000003) / 1000001.0 - 1)::FLOAT) AS embedding FROM range(${EMBEDDING_ROWS}) r(i)`,
   `${embeddingSource}, none repeated`,
   4096,
+);
+await write(
+  'drop/compresses.parquet',
+  `SELECT i AS id, 'class ' || (i % 20) AS class, list_transform(range(768), k -> (hash(i, k) % 8)::BIGINT) AS list, repeat('word' || (i % 50) || ' ', 700) AS text FROM range(40000) r(i)`,
+  'generated: 40,000 rows of an id, a class, a list of 768 small integers, and one of 50 texts of 5 kB, which compress to almost nothing',
+);
+await write(
+  'drop/widens.jsonl',
+  `SELECT i AS id, 'class ' || (i % 20) AS class, repeat('word' || (i % 50) || ' ', CASE WHEN i < 45000 THEN 1 ELSE 700 END) AS text FROM range(60000) r(i)`,
+  'generated: 60,000 rows of an id, a class, and a text, one word in the first three quarters and one of 50 of 5 kB in the last',
 );
 
 // Past each limit of the Row tab's tree, a row a case; the last holds an

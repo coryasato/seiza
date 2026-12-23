@@ -29,7 +29,9 @@
 //   type: a count of the rows sampled and no NULL, and of the embeddings,
 //   the bytes and the lists' values counted by hand (a few values' too, a
 //   blob's its own bytes); the footer's figure of the same, and of a file
-//   whose later row groups are wider, theirs;
+//   whose later row groups are wider, theirs; and what its texts and nested
+//   values hold in a sort's copy, over every type too, and of the
+//   embeddings by hand, in the footer's average beside it;
 // - the Parquet file written in smaller row groups, as wide rows are: its
 //   rows in the same order, none of its groups past the size asked by a
 //   vector.
@@ -204,6 +206,7 @@ interface Case {
   header: number;
   lines_sample: string;
   width: string;
+  copied: string;
   /** Its `COPY` to Parquet in row groups of 2,048 rows. */
   cut: string;
   /** The query that counts the values written as text, three a column that
@@ -413,7 +416,13 @@ for (const [at, c] of cases.entries()) {
   const [width] = await rows(c.width);
   const [measured, wide, items] = (width ?? []).map(Number);
   if (measured !== Math.min(viewRows, 2048) || !Number.isInteger(wide) || !Number.isInteger(items)) fail(`${c.case}: a row's width answered ${JSON.stringify(width)}`);
+  const [copied] = await rows(c.copied);
+  const [every, varying] = (copied ?? []).map(Number);
+  if (every !== viewRows || !Number.isInteger(varying)) fail(`${c.case}: a sorted row's width answered ${JSON.stringify(copied)}`);
   if (c.case.startsWith('embeddings, ')) {
+    // The label is under 12 characters, held in its header.
+    const sorted = viewRows * (16 + 16 + 768 * 4);
+    if (varying !== sorted) fail(`${c.case}: its texts and lists hold ${varying} B in a sort's copy, by hand ${sorted}`);
     // The id's 8 bytes, the label's header and text, and the list's header
     // and 768 floats of 4.
     const labels = Number(await one(`SELECT sum(strlen(label)) FROM ${expected}`));
@@ -423,16 +432,18 @@ for (const [at, c] of cases.entries()) {
   if (c.footer) {
     const footer = await rows(c.footer);
     if (c.case.startsWith('embeddings, ')) {
-      const [, , values, held] = footer.find(([name]) => String(name).startsWith('embedding, ')) ?? [];
-      if (Number(values) !== 768 || Number(held) !== 768 * 4) fail(`${c.case}: its footer has ${values} values and ${held} B a row, by hand 768 and 3072`);
+      const [, , values, held, mean] = footer.find(([name]) => String(name).startsWith('embedding, ')) ?? [];
+      if (Number(values) !== 768 || Number(held) !== 768 * 4 || Number(mean) !== 768 * 4) fail(`${c.case}: its footer has ${values} values, ${held} B a row, and ${mean} on average, by hand 768 and 3072`);
     }
     if (c.case === 'gcat, all rows') {
       // Short texts for three row groups, then one of 1,024 characters: a
       // row is as wide as the last group's, not as the file's average.
       const late = join(dir, 'late.parquet');
       await connection.run(`COPY (SELECT CASE WHEN i < 15360 THEN 'x' ELSE array_to_string(list_transform(range(32), n -> md5((i * 100 + n)::VARCHAR)), '') END AS t FROM range(20480) r(i)) TO ${literal(late)} (FORMAT parquet, ROW_GROUP_SIZE 5120)`);
-      const [, , , held] = (await rows(c.footer.replace(literal(GCAT), literal(late))))[0] ?? [];
+      const [, , , held, mean] = (await rows(c.footer.replace(literal(GCAT), literal(late))))[0] ?? [];
       if (!(Number(held) >= 1_040 && Number(held) < 1_100)) fail(`a file whose last row group is wide: ${held} B a row, not its 1,040`);
+      // A sort's copy holds every row: a quarter of them wide.
+      if (!(Number(mean) >= 268 && Number(mean) < 290)) fail(`a file whose last row group is wide: ${mean} B a row on average, not its 272`);
     }
     // A nested column's leaves (`a, list, element`) with it, as `Footer` has them.
     const kept = footer.filter(([name]) => c.kept.some((column) => String(name) === column || String(name).startsWith(`${column}, `))).reduce((sum, [, size]) => sum + Number(size), 0);
@@ -532,6 +543,10 @@ for (const [at, line] of printed('print_line_checks', { TYCHO_EXPORT_VALUES: val
     const [one, holds, items] = (width ?? []).map(Number);
     const hand = HOLDS[value];
     if (one !== 1 || !Number.isInteger(holds) || !Number.isInteger(items)) fail(`${value} (${type}): its width answered ${JSON.stringify(width)}`);
+    const [copied] = await rows(String(line.copied));
+    const [row, varying] = (copied ?? []).map(Number);
+    // No wider than an export's, which counts every character of a text.
+    if (row !== 1 || !Number.isInteger(varying) || varying! > holds!) fail(`${value} (${type}): a sorted row's width answered ${JSON.stringify(copied)}`);
     else if (hand && (holds !== hand[0] || items !== hand[1])) fail(`${value} (${type}) holds ${holds} B and ${items} values, by hand ${hand.join(' and ')}`);
     if (got !== `{"v":${want}}\n`) fail(`${value} (${type}) is written ${JSON.stringify(got)}, not ${JSON.stringify(`{"v":${want}}\n`)}`);
   } catch (error) {

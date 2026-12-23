@@ -715,10 +715,20 @@ impl Workbench {
         };
         let view = machine.view();
         let engine = cx.global::<seiza_duckdb::Engine>().clone();
-        // By what's known at its turn, not at its press.
-        let mut estimate = self.export_peak(id, None, cx);
-        self.tasks.set_estimate(task, estimate);
+        let through = self.export_through(view, cx).is_some();
         cx.spawn(async move |this, cx| {
+            if through {
+                Workbench::measure_through(&this, view, true, cx).await;
+            }
+            // By what's known at its turn, not at its press.
+            let estimate = this.update(cx, |this, cx| {
+                let estimate = this.export_peak(id, None, cx);
+                this.tasks.set_estimate(task, estimate);
+                estimate
+            });
+            let Ok(mut estimate) = estimate else {
+                return;
+            };
             loop {
                 let admitted =
                     Workbench::admit(this.clone(), engine.clone(), task, estimate, cx).await;
@@ -1172,10 +1182,21 @@ impl Workbench {
         }
     }
 
+    /// The condition an export of view `view` reads its rows through
+    /// ([`Workbench::through`]): none once they're a sort's copy, which it
+    /// reads as stored (`ViewRows::whole_sql`).
+    fn export_through(&self, view: ViewId, cx: &App) -> Option<crate::peak::Through> {
+        let (table, _) = self.view_parts(view)?;
+        let copied = table.read(cx).delegate().view().copy_table().is_some();
+        if copied { None } else { self.through(view, cx) }
+    }
+
     /// An export's peak (`peak::Build::Export`): a Parquet file's row
     /// group by what its rows hold (`row`, or as its estimates have it), a
     /// JSONL file's lines as wide as its size has them (`measured`, or its
-    /// estimate), or either as its columns are where none is known. Both
+    /// estimate), which are its first ones, or as what its rows hold across
+    /// the view where that is more, or either as its columns are where none
+    /// is known. Both
     /// count no more rows than the view has: a small file's tables are
     /// whole blocks, so each of its few rows reads as thousands of bytes.
     fn export_build(
@@ -1187,27 +1208,24 @@ impl Workbench {
         row: Option<crate::peak::Row>,
         cx: &App,
     ) -> crate::peak::Build {
-        use crate::view_rows::RowSource as _;
-
-        let (bytes, rows) = self.view_parts(view).map_or((0, 0), |(table, _)| {
-            let query = table.read(cx).delegate().view().query();
-            (query.bytes_per_row(), query.rows())
+        let bytes = self.view_parts(view).map_or(0, |(table, _)| {
+            table.read(cx).delegate().view().query().bytes_per_row()
         });
-        let estimates = (format != Format::Csv)
-            .then(|| self.export_key(view, cx).ok())
-            .flatten()
+        let estimates = self
+            .export_key(view, cx)
+            .ok()
             .and_then(|key| self.exports.estimating.known(&key));
+        // What a row written holds in memory, where it was measured.
+        let row = row.or_else(|| estimates?.row);
         let written = self
             .view_parts(view)
             .map_or(0, |(table, _)| table.read(cx).rows());
         let parquet = (format == Format::Parquet).then(|| crate::peak::Group {
             rows: written,
-            row: row
-                .or_else(|| estimates?.row)
-                .unwrap_or_else(|| crate::peak::Row {
-                    bytes: crate::peak::row_bytes(&controller.sql_columns(), bytes),
-                    items: 0,
-                }),
+            row: row.unwrap_or_else(|| crate::peak::Row {
+                bytes: crate::peak::row_bytes(&controller.sql_columns(), bytes),
+                items: 0,
+            }),
         });
         let jsonl = (format == Format::Jsonl).then(|| {
             let estimate = measured.or_else(|| estimates?.of(format));
@@ -1216,18 +1234,13 @@ impl Workbench {
                 || crate::peak::row_bytes(&controller.sql_columns(), bytes),
                 |estimate| estimate.judged() / rows.max(1),
             );
+            let bytes = bytes.max(row.map_or(0, |row| row.bytes));
             crate::peak::Lines { rows, bytes }
         });
-        // "Show all rows"' condition holds every row it reads once more,
-        // each its whole row.
-        let condition = matches!(controller.of(), Some(crate::view::Of::AllRows { .. }))
-            .then_some(crate::peak::Condition { rows });
-        let row_bytes = crate::peak::row_bytes(controller.columns(), bytes);
         crate::peak::Build::Export {
             parquet,
             jsonl,
-            row_bytes,
-            condition,
+            condition: self.export_through(view, cx),
         }
     }
 
@@ -1626,7 +1639,7 @@ impl Workbench {
         let across: Vec<RangeRows> = if remote
             || own
             || !matches!(first, Sampled::Read(_))
-            || measuring.is_some_and(|format| format != Format::Parquet)
+            || measuring == Some(Format::Csv)
         {
             Vec::new()
         } else {
@@ -1709,7 +1722,7 @@ impl Workbench {
                         let sql = export::width::sample_sql(&rows?, &asked.columns);
                         export::width::read(&ask(sql).await.ok()?)
                     };
-                    let wide = !remote && measuring.is_none_or(|format| format == Format::Parquet);
+                    let wide = !remote && measuring != Some(Format::Csv);
                     let mut row = if wide { width(first).await } else { None };
                     // The widest place's: a row group is rows side by side.
                     for place in across {

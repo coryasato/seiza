@@ -208,31 +208,31 @@ Built locally; production stays as deployed until its last item. The order is de
 
 Found outside a milestone's diff and left for a session of their own: each is confirmed, fixed, and checked there, then leaves this list (its fix in `docs/LESSONS.md` if it surprised). Grouped by session, the most important first (ordered 2026-12-22); a new one joins the group it fits, or its own by its importance.
 
-### 1. DuckDB's memory
-
-What is left of it: a sort may start with too little memory for it, as an export of lists could.
-
-- **A sort's copy can pass its reserve on a file of lists** (found 2026-12-22 by the mending of a Parquet export's, with files made for it). 50,000 rows of 768 small integers each, sorted by their `id`, took 607 MiB where 7 were reserved: `Build::Sort` goes by `peak::row_bytes`, which takes a list as 16 bytes and the file's own compressed bytes a row for what it holds, and small integers compress to almost nothing. Random floats, which don't compress, passed (247 MiB of 296). The sort succeeds; with little memory left it would start where it should be refused, and end in DuckDB's own words. Proposed: the row's width as an export measures it (`crate/src/export/width.rs`, and `Footer::row`, which needs no read of the rows), known or read at the sort's turn; "Show all rows"' condition holds each row once more by the same width (`Condition::sort`). A case in `perf/peaks.ts` of lists that compress, which no file of `nested-files` has.
-
-### 2. Remote files
+### 1. Remote files
 
 The first is small and seen by anyone who opens a small file from a URL; the second is rare, and is read before anything is changed.
 
 - **A remote file under 50 KB reads "0 of 0 MB" in the status bar** (found 2026-12-12 by M28's F2, opening real hosts through the page: Hugging Face's iris file, 150 rows, and raw.githubusercontent.com's `alltypes_plain.parquet`, 8 rows, each "Read from … · 0 of 0 MB" in three browsers). `crate/src/remote.rs`'s `of` puts the read and the size in the size's unit, MB at one decimal and none smaller. Proposed: kB under 1 MB ("Read from huggingface.co · 4 of 4 kB"), the same for the file's menu's "so far"; a native test in `remote/tests.rs`.
 - **A file whose footer is large opens slowly, in queries that read the footer again** (found 2026-12-12 by M29 part E's measurement, `remote-cost --files footer --only open`: the 44.9 MB footer's test file, 600 columns). The footer is fetched in 4 s, but the first rows land at 46 s and the page rests at 159 s: the profile's footer stage (`WITH m AS MATERIALIZED (SELECT … FROM parquet_metadata(…))`) and the row-size estimate (`count(*), sum(strlen(…))` over every column) take about 150 s each, where the bridge's own pass over `parquet_metadata` took 2 s. Read why each is that slow at 600,000 column chunks before changing either.
 
-### 3. A stopped load's words
+### 2. A stopped load's words
 
 A false reason, seen only when DuckDB stops after such a load.
 
 - **A load stopped at a line DuckDB can't read is called too large when DuckDB stops after it** (found 2026-12-22 by M41 part C, reading the code; not reproduced): the recovery closes every load that ended before its file did, but one stopped where a compressed file is cut, and the first screen's line for all of them is the memory budget's, "It is too large to read whole" (`recovery/words.rs`, `closed_partial`). For a bad line or a line past 64 MiB that is false. (The visitor's own Stop has words of its own.)
 - **A CSV whose first line is longer than DuckDB reads fills the first screen with it** (found 2026-12-23 by M41 part D; older than it): a header over 2 MB gives "Couldn't open long-field.csv: Invalid Input Error: CSV Error on Line: 1 Original Line: …", some 10,700 characters of the file and DuckDB's options. The sniff's error is passed on as it is (`csv.rs`, `first_chunk`), where a later chunk's goes through `csv::error_summary`. To do: the first chunk's too, and words for a line over the most DuckDB reads.
 
-### 4. The first screen's shift
+### 3. The first screen's shift
 
 Last: "The first screen drawn again" (the roadmap) may settle it.
 
 - **A remote file's link shifts the first screen as its ask arrives** (found 2026-12-18 by M37 part A's bench; left 2026-12-19 by the owner, to see before deciding). On the strict page the ask (`ask.tsx`, React's) is drawn 400 to 530 ms after the first paint, cold and unthrottled, in the box's rows' place; it is taller than the three rows and the first screen's group is centered, so the heading and the box move up 25 px (a layout shift of 0.004 in Chromium; the same 25 px in Firefox and WebKit). The owner's rule is no layout shift for a message. **By hand:** `just tycho build`, then `just tycho preview`, and open the page with an address after its `#` in a tab that hasn't turned the switch on, for instance `http://localhost:4173/#https://huggingface.co/datasets/northwind/support/resolve/main/support-replies.parquet` (nothing is asked of the host before the press, so the address needn't exist); watch the heading as "Let this page read files from other sites?" takes the rows' place. It is easier to see slowed: the browser's tools, Performance, CPU 4× slowdown and "Slow 4G", then reload; Chrome's Rendering tab, "Layout Shift Regions", flashes what moved. A link's view adds a line to the same ask (Link 4), so it moves a little more once that is built. Proposed at A7 and not taken yet: the group laid out from a fixed top, where the plain state sits centered today, so a taller ask grows downward and only the link under the box moves. It may be settled instead by the first screen drawn again (the roadmap, "The first screen drawn again").
+
+### 4. A sort near the memory line
+
+Rare, and it gives an answer that works when asked again.
+
+- **A sort that fits can be refused for what a background read holds** (seen once in three runs, 2026-12-22, by `perf/peaks.ts`' `sort-x3-rows-many`: "Show all rows" of a grouping by `pdes` over ×3, then a sort). It reserves 2,857 MiB of a line of 2,918, and was refused with 101 MiB held where the runs admitted held 37 or fell to it. The likely cause, not confirmed: Share's estimates, which read such a view's rows at eight places for about 7 s in the background lane as it opens, their buffers counted at the sort's admission (`Workbench::admit`). Read which it is before changing either; an admission that waits for the background's reads to end, or doesn't count them, are the two ways to look at.
 
 ## Open questions
 

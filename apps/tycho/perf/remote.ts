@@ -383,7 +383,7 @@ function instrument(): void {
       };
       const query = value.query.bind(value);
       value.query = (sql: unknown, ...rest: unknown[]) => {
-        const sent = (g as unknown as { __checkSent?: (at: number, sql: string, reads: boolean, listed: boolean) => Promise<number> }).__checkSent;
+        const sent = (g as unknown as { __checkSent?: (at: number, sql: string, reads: boolean, listed: boolean, footer: boolean) => Promise<number> }).__checkSent;
         const done = (g as unknown as { __checkDone?: (id: number) => void }).__checkDone;
         const text = String(sql);
         ((g as unknown as { __checkQueries: [number, string][] }).__checkQueries ??= []).push([Date.now(), text.slice(0, 240)]);
@@ -403,7 +403,7 @@ function instrument(): void {
         // after a later one (the file registered again): written before it.
         if ([...g.__checkHeld!.entries()].some(([name, kind]) => kind === 'remote' && name !== g.__checkLastRemote && text.includes(`'${name}'`)))
           (g.__checkStale ??= []).push(text.slice(0, 160));
-        const id = sent?.(Date.now(), text.slice(0, 240), reads, text.includes('file_row_number IN ('));
+        const id = sent?.(Date.now(), text.slice(0, 240), reads, text.includes('file_row_number IN ('), text.includes('parquet_metadata('));
         const answer = query(sql, ...rest);
         void Promise.allSettled([answer, id]).then(([, id]) => id.status === 'fulfilled' && id.value !== undefined && done?.(id.value));
         // A `COPY`'s answer, or its failure at a stop, held back while the
@@ -620,6 +620,8 @@ interface Sent {
   sql: string;
   reads: boolean;
   listed: boolean;
+  /** Read off the whole query: `sql` is its first 240 characters. */
+  footer: boolean;
   done?: number;
 }
 let sent: Sent[] = [];
@@ -721,7 +723,7 @@ async function pressWhenPressable(page: Page, selector: string): Promise<void> {
 /** A query that reads the file's rows: not a page read by its rows'
  *  numbers, not the footer's (`parquet_metadata`, read at the open and
  *  kept by DuckDB's metadata cache). */
-const readsRows = (q: Sent) => q.reads && !q.sql.includes('file_row_number') && !q.sql.includes('parquet_metadata(');
+const readsRows = (q: Sent) => q.reads && !q.sql.includes('file_row_number') && !q.footer;
 
 /** Bytes the host served for `ms`. */
 async function servedIn(ms: number): Promise<number> {
@@ -2257,7 +2259,7 @@ for (const name of browsers) {
       const dir = mkdtempSync(join(tmpdir(), 'tycho-remote-'));
       dirs.push(dir);
       const context = await TYPES[name]!.launchPersistentContext(dir, { viewport: size, acceptDownloads: true });
-      await context.exposeBinding('__checkSent', (_source, at: number, sql: string, reads: boolean, listed: boolean) => sent.push({ at, sql, reads, listed }) - 1);
+      await context.exposeBinding('__checkSent', (_source, at: number, sql: string, reads: boolean, listed: boolean, footer: boolean) => sent.push({ at, sql, reads, listed, footer }) - 1);
       const ungranted: string[] = [];
       await context.exposeBinding('__checkUngranted', (_source, sql: string) => {
         ungranted.push(sql);

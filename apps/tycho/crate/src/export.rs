@@ -407,7 +407,9 @@ impl Sample {
 /// header and its uncompressed pages' (`held`), each the widest row group's
 /// average, or the file's where that is more. A row group of fewer rows
 /// than a vector counts as one, so a last row alone never stands for the
-/// rest. Read by [`Footer::read`].
+/// rest. `mean`, the file's average of the same, for what holds every row
+/// (a sort's copy): a text's no more than its header where its pages are
+/// smaller, since a short one is held in it. Read by [`Footer::read`].
 pub fn footer_sql(name: &str) -> String {
     let a_row = |sum: &str| {
         format!(
@@ -417,11 +419,14 @@ pub fn footer_sql(name: &str) -> String {
     };
     format!(
         "SELECT path_in_schema AS name, sum(total_compressed_size)::BIGINT AS bytes, \
-         {} AS items, {} AS held FROM (SELECT *, \
+         {} AS items, {} AS held, ceil(sum(coalesce(fixed_bytes, \
+         greatest(16 * num_values, total_uncompressed_size))) / \
+         greatest(sum(row_group_num_rows), 1))::BIGINT AS mean FROM (SELECT *, \
+         coalesce(fixed_bytes, 16 * num_values + total_uncompressed_size) AS held_bytes \
+         FROM (SELECT *, \
          CASE WHEN type = 'BOOLEAN' THEN num_values WHEN type IN ('INT32', 'FLOAT') \
          THEN 4 * num_values WHEN type IN ('INT64', 'DOUBLE', 'INT96') THEN 8 * num_values \
-         ELSE 16 * num_values + total_uncompressed_size END AS held_bytes \
-         FROM parquet_metadata({})) GROUP BY path_in_schema",
+         END AS fixed_bytes FROM parquet_metadata({}))) GROUP BY path_in_schema",
         a_row("num_values"),
         a_row("held_bytes"),
         string_literal(name)
@@ -437,6 +442,8 @@ pub struct Leaf {
     /// A row's values, and the bytes they take in memory.
     pub items: u64,
     pub held: u64,
+    /// The bytes they take as a sort's copy holds them, over the file.
+    pub mean: u64,
 }
 
 /// What [`footer_sql`] answered: each column's leaves.
@@ -449,8 +456,9 @@ impl Footer {
         use seiza_duckdb::sql::column;
 
         let name = column(result, "name")?;
-        let [bytes, items, held] = ["bytes", "items", "held"].map(|name| column(result, name));
-        let (bytes, items, held) = (bytes?, items?, held?);
+        let [bytes, items, held, mean] =
+            ["bytes", "items", "held", "mean"].map(|name| column(result, name));
+        let (bytes, items, held, mean) = (bytes?, items?, held?, mean?);
         let count = |row: usize, at: usize| match result.value(row, at) {
             Some(Value::Int(n)) => u64::try_from(n).unwrap_or(0),
             Some(Value::UInt(n)) => n,
@@ -467,6 +475,7 @@ impl Footer {
                     bytes: count(row, bytes),
                     items: count(row, items),
                     held: count(row, held),
+                    mean: count(row, mean),
                 })
             })
             .collect::<Result<_, _>>()
@@ -511,6 +520,16 @@ impl Footer {
             }
         }
         crate::peak::Row { bytes, items }
+    }
+
+    /// What a row holds of its columns `kept` of `names` in a sort's copy,
+    /// the file's average. As [`Self::row`]'s, a text that repeats is far
+    /// more than this.
+    pub fn mean(&self, kept: &[&str], names: &[&str]) -> u64 {
+        self.0
+            .iter()
+            .filter(|leaf| owner(&leaf.path, names).is_some_and(|name| kept.contains(&name)))
+            .fold(0, |sum: u64, leaf| sum.saturating_add(leaf.mean))
     }
 }
 

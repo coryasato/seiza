@@ -1,7 +1,9 @@
-//! What a row of a Parquet export holds in DuckDB's memory as its writer
+//! What a row holds in DuckDB's memory. A Parquet export's, as its writer
 //! gathers a row group: its bytes, and the values its lists hold
 //! (`crate::peak::Row`), which the export's reserve goes by
 //! (`docs/DECISIONS.md`, "Scope", 2026-12-22, "A Parquet export's reserve…").
+//! And a sort's copy's ([`copied_sql`]), its reserve's ground (the same,
+//! "A sort's reserve…").
 //! Neither the file's size nor its text says it: a list of 768 floats is 500
 //! bytes a row compressed, 3 kB in memory, and 8 kB as text. Pure: SQL
 //! written and its answer read, nothing run.
@@ -13,10 +15,7 @@ use seiza_duckdb::sql::{added, column, quote_identifier, string_literal};
 
 use super::{Column, jsonl};
 use crate::nested::types::{self, Number, Text, Type};
-use crate::peak::{self, Row};
-
-/// A text's (or a list's) own bytes, before what it holds.
-const HEADER: u64 = 16;
+use crate::peak::{self, HEADER, Row};
 
 /// A value's bytes and, where it can hold a list, how many values its lists
 /// hold, each an expression that is never NULL.
@@ -30,7 +29,20 @@ struct Walk {
     /// A float's bytes: the tree doesn't tell a `FLOAT` from a `DOUBLE`, so
     /// 4 only where the column's type names no `DOUBLE`.
     float: u64,
+    texts: Texts,
 }
+
+/// How a text's characters are counted.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Texts {
+    /// Every one, past its header: as a Parquet file's writer keeps them.
+    Whole,
+    /// None of a text its header holds ([`INLINE`]): as a sort does.
+    PastInline,
+}
+
+/// The longest text DuckDB holds in its header.
+const INLINE: u64 = 12;
 
 impl Walk {
     /// The bytes of a value that is the same width whatever it holds.
@@ -72,7 +84,7 @@ impl Walk {
             Type::Map(of) => {
                 let item = jsonl::item(depth);
                 let held = self.held(&format!("struct_extract({item}, 'value')"), of, depth + 1);
-                let key = text(&format!("struct_extract({item}, 'key')"));
+                let key = text(&format!("struct_extract({item}, 'key')"), self.texts);
                 let entry = Held {
                     bytes: format!("{key} + {}", held.bytes),
                     items: held.items,
@@ -87,7 +99,7 @@ impl Walk {
                 items: None,
             },
             _ => Held {
-                bytes: text(value),
+                bytes: text(value, self.texts),
                 items: None,
             },
         }
@@ -119,8 +131,14 @@ fn sum(terms: &[String]) -> String {
 }
 
 /// `value`'s text with its header.
-fn text(value: &str) -> String {
-    format!("{HEADER} + coalesce(strlen(CAST({value} AS VARCHAR)), 0)")
+fn text(value: &str, texts: Texts) -> String {
+    let length = format!("strlen(CAST({value} AS VARCHAR))");
+    match texts {
+        Texts::Whole => format!("{HEADER} + coalesce({length}, 0)"),
+        Texts::PastInline => {
+            format!("{HEADER} + CASE WHEN {length} > {INLINE} THEN {length} ELSE 0 END")
+        }
+    }
 }
 
 /// `value`'s bytes with their header: DuckDB's text of a blob writes most
@@ -144,7 +162,7 @@ fn each(list: &str, item: &str, values: u64, held: Held) -> Held {
 }
 
 /// What a value of `column` holds.
-fn column_held(column: &Column) -> Held {
+fn column_held(column: &Column, texts: Texts) -> Held {
     let value = quote_identifier(&column.sql);
     match types::read(&column.data_type) {
         Some((kind @ (Type::List(_) | Type::Object(_) | Type::Union(_) | Type::Map(_)), _)) => {
@@ -153,14 +171,14 @@ fn column_held(column: &Column) -> Held {
             } else {
                 4
             };
-            Walk { float }.held(&value, &kind, 0)
+            Walk { float, texts }.held(&value, &kind, 0)
         }
         Some((Type::Text(Text::Bytes), _)) => Held {
             bytes: blob(&value),
             items: None,
         },
         Some((Type::Json | Type::Text(Text::Other), _)) | None => Held {
-            bytes: text(&value),
+            bytes: text(&value, texts),
             items: None,
         },
         Some(_) => Held {
@@ -197,7 +215,7 @@ pub fn places(rows: u64) -> Vec<Range<u64>> {
 pub fn sample_sql(first: &str, columns: &[Column]) -> String {
     let (bytes, items): (Vec<String>, Vec<Option<String>>) = columns
         .iter()
-        .map(column_held)
+        .map(|column| column_held(column, Texts::Whole))
         .map(|held| (held.bytes, held.items))
         .unzip();
     let items: Vec<String> = items.into_iter().flatten().collect();
@@ -220,18 +238,220 @@ pub fn read(result: &QueryResult) -> Option<Row> {
     Row::of(read("bytes")?, read("items")?, read("n")?)
 }
 
+/// Whether `column`'s values each hold their own bytes, so a row's width
+/// in a sort's copy has to be read ([`copied_sql`]).
+pub fn varies(column: &Column) -> bool {
+    peak::fixed_bytes(&column.data_type).is_none()
+}
+
+/// How many places of the rows a sort copies their width is read at.
+const QUARTERS: u64 = 4;
+
+/// The most of its rows a sort's width is read over, as a share: a fifth.
+/// A filter's few rows can lie across the whole file, and all of them read
+/// would be the copy's own read of it, twice.
+const SHARE: u64 = 5;
+
+/// The rows a sort's width is read at, of the `rows` it copies: as many in
+/// the middle of each quarter (never its first ones alone, which can be its
+/// narrowest), all of them where they're under four. Fewer places than an
+/// export's, since every sort waits for them: a query over eight took 200 ms
+/// of a 320 ms sort of GCAT.
+pub fn quarters(rows: u64) -> Vec<Range<u64>> {
+    let quarter = rows / QUARTERS;
+    if quarter == 0 {
+        return std::iter::once(0..rows).collect();
+    }
+    let each = (rows / (QUARTERS * SHARE)).clamp(1, super::SAMPLE_ROWS);
+    (0..QUARTERS)
+        .map(|place| {
+            let start = quarter * place + (quarter - each) / 2;
+            start..start + each
+        })
+        .collect()
+}
+
+/// What the rows at each of `places` (a relation each, of [`quarters`]) hold
+/// of `columns`, those that vary ([`varies`]), in a sort's copy: a row a
+/// place, its count (`n`), their bytes (`bytes`), and the sum of each one's
+/// bytes squared (`squares`), which says how many of them hold it. Read by
+/// [`copied`].
+pub fn copied_sql(places: &[String], columns: &[Column]) -> String {
+    let bytes: Vec<String> = columns
+        .iter()
+        .map(|column| column_held(column, Texts::PastInline).bytes)
+        .collect();
+    let bytes = sum(&bytes);
+    let place = |rows: &String| {
+        format!(
+            "SELECT count(*)::BIGINT AS n, coalesce(sum(held), 0)::BIGINT AS bytes, \
+             coalesce(sum(held * held), 0)::DOUBLE AS squares \
+             FROM (SELECT ({bytes})::DOUBLE AS held FROM ({rows}))"
+        )
+    };
+    let places: Vec<String> = places.iter().map(place).collect();
+    places.join(" UNION ALL ")
+}
+
+/// What [`copied_sql`] answered, a row: the mean of its places, since a copy
+/// holds every row. The widest of several counts as no more than twice the
+/// next where a few of its rows hold it ([`Place::of_a_few`]): huge values
+/// that fall in one would stand for a share of the rows they aren't, and
+/// refuse a sort that fits. A place wide throughout counts whole: a quarter
+/// of the rows are like it. None over no rows.
+pub fn copied(result: &QueryResult) -> Option<u64> {
+    let count = |row: usize, at: usize| match result.value(row, at)? {
+        Value::Int(n) => u64::try_from(n).ok(),
+        Value::UInt(n) => Some(n),
+        _ => None,
+    };
+    let at = |name| column(result, name).ok();
+    let (n, bytes, squares) = (at("n")?, at("bytes")?, at("squares")?);
+    let places: Option<Vec<Place>> = (0..result.num_rows())
+        .map(|row| {
+            Some(Place {
+                rows: count(row, n)?,
+                bytes: count(row, bytes)?,
+                squares: match result.value(row, squares)? {
+                    Value::Float(squares) => squares,
+                    _ => return None,
+                },
+            })
+        })
+        .collect();
+    across(&places?)
+}
+
+/// What a place's rows hold ([`copied_sql`]).
+#[derive(Debug, Clone, Copy)]
+struct Place {
+    rows: u64,
+    bytes: u64,
+    squares: f64,
+}
+
+impl Place {
+    fn width(&self) -> u64 {
+        self.bytes.div_ceil(self.rows)
+    }
+
+    /// Whether fewer than one in 20 of its rows hold nearly all its bytes:
+    /// the sum squared over the sum of the squares is how many would, were
+    /// they all as wide.
+    fn of_a_few(&self) -> bool {
+        let bytes = self.bytes as f64;
+        bytes * bytes * 20.0 < self.squares * self.rows as f64
+    }
+}
+
+/// [`copied`], of each place.
+fn across(places: &[Place]) -> Option<u64> {
+    let mut places: Vec<Place> = places.iter().copied().filter(|p| p.rows > 0).collect();
+    places.sort_unstable_by_key(Place::width);
+    let read: u64 = places.iter().map(|place| place.rows).sum();
+    let mut bytes = places
+        .iter()
+        .fold(0, |sum: u64, place| sum.saturating_add(place.bytes));
+    if let [.., next, widest] = &places[..]
+        && widest.of_a_few()
+    {
+        let most = next.width().saturating_mul(2).saturating_mul(widest.rows);
+        bytes = bytes - widest.bytes.min(bytes) + widest.bytes.min(most);
+    }
+    (read > 0).then(|| bytes.div_ceil(read))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn held(data_type: &str) -> (String, Option<String>) {
-        let held = column_held(&Column {
+        let held = column_held(&of(data_type), Texts::Whole);
+        (held.bytes, held.items)
+    }
+
+    fn of(data_type: &str) -> Column {
+        Column {
             sql: "v".into(),
             label: "v".into(),
             data_type: data_type.into(),
             grouped: false,
-        });
-        (held.bytes, held.items)
+        }
+    }
+
+    #[test]
+    fn a_sorts_copy_counts_no_text_its_header_holds() {
+        let sql = copied_sql(&["A".into(), "B".into()], &[of("VARCHAR"), of("BIGINT[]")]);
+        let place = |rows| {
+            format!(
+                "SELECT count(*)::BIGINT AS n, coalesce(sum(held), 0)::BIGINT AS bytes, \
+                 coalesce(sum(held * held), 0)::DOUBLE AS squares FROM (SELECT ((16 + CASE WHEN \
+                 strlen(CAST(\"v\" AS VARCHAR)) > 12 THEN strlen(CAST(\"v\" AS VARCHAR)) \
+                 ELSE 0 END + 16 + 8 * coalesce(len(\"v\"), 0)))::DOUBLE AS held FROM ({rows}))"
+            )
+        };
+        assert_eq!(sql, format!("{} UNION ALL {}", place("A"), place("B")));
+        for (data_type, reads) in [
+            ("VARCHAR", true),
+            ("DOUBLE[]", true),
+            ("BLOB", true),
+            ("JSON", true),
+            ("DOUBLE", false),
+            ("DECIMAL(38,2)", false),
+            ("DATE", false),
+        ] {
+            assert_eq!(varies(&of(data_type)), reads, "{data_type}");
+        }
+    }
+
+    #[test]
+    fn a_copys_row_is_the_mean_of_its_places() {
+        // `wide` rows of `width` bytes among `rows` of 10.
+        let place = |rows: u64, wide: u64, width: u64| Place {
+            rows,
+            bytes: (rows - wide) * 10 + wide * width,
+            squares: ((rows - wide) * 100 + wide * width * width) as f64,
+        };
+        let narrow = place(2_048, 0, 0);
+        assert_eq!(across(&[]), None);
+        assert_eq!(across(&[place(0, 0, 0)]), None);
+        // Half the file's rows wide: half as wide.
+        let wide = place(2_048, 2_048, 1_000);
+        assert_eq!(across(&[narrow, wide, narrow, wide]), Some(505));
+        // One quarter of them, wide throughout or one row in ten: as read.
+        assert_eq!(across(&[narrow, narrow, narrow, wide]), Some(258));
+        let some = place(2_048, 205, 5_000);
+        assert_eq!(across(&[some, narrow, narrow, narrow]), Some(135));
+        // A few huge values in a place: twice the others at most.
+        for huge in [1, 20] {
+            let few = place(2_048, huge, 50_000_000);
+            assert_eq!(across(&[narrow, narrow, few, narrow]), Some(13), "{huge}");
+        }
+        // A single place's is as it is.
+        assert_eq!(across(&[place(3, 1, 50_000)]), Some(16_674));
+    }
+
+    #[test]
+    fn a_sorts_rows_are_read_in_the_middle_of_each_quarter() {
+        for few in [0, 3] {
+            let places = quarters(few);
+            assert_eq!((places.len(), &places[0]), (1, &(0..few)));
+        }
+        // A fifth of them at most, none over another.
+        for (rows, each) in [
+            (4, 1),
+            (5_000, 250),
+            (40_959, 2_047),
+            (71_431, 2_048),
+            (42_323_121, 2_048),
+        ] {
+            let places = quarters(rows);
+            assert_eq!(places.len(), 4, "{rows}");
+            assert!(places.iter().all(|place| place.end - place.start == each));
+            assert!(places.windows(2).all(|pair| pair[0].end <= pair[1].start));
+            assert!(places[3].end <= rows, "{rows}");
+        }
+        assert_eq!(quarters(100_000)[0], 11_476..13_524);
     }
 
     #[test]

@@ -58,7 +58,9 @@ pub fn line_under(mib: Option<&str>) -> u64 {
 
 /// A sort's peak over its rows' width, in tenths: measured 2.1–2.3 (×3's
 /// 4.7 M rows sorted by a number and by text, filtered to 4.2 M and 1.9 M,
-/// and the 1 GB CSV filtered to 3.7 M), so 2.5.
+/// and the 1 GB CSV filtered to 3.7 M), so 2.5. By what a row holds in
+/// memory ([`copied_row`]): 2.05 for lists of numbers and for texts of 4 kB,
+/// less for lists of short texts and of objects (0.9 to 1.5).
 const SORT_TENTHS: u64 = 25;
 
 /// An index's peak a row it reads: measured 13–17.6 bytes (×27's 42 M
@@ -246,12 +248,13 @@ pub struct Lines {
 /// What a build is, for its estimate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Build {
-    /// A sort's copy of `rows` rows of `row_bytes` each ([`row_bytes`]),
-    /// read through a grouping's condition where its view has one.
+    /// A sort's copy of `rows` rows of `row_bytes` each ([`row_bytes`] as
+    /// it's queued, [`copied_row`] at its turn), read through a grouping's
+    /// condition where its view has one.
     Sort {
         rows: u64,
         row_bytes: u64,
-        condition: Option<Condition>,
+        condition: Option<Through>,
     },
     /// A filter's index (or "Show all rows"'), reading `rows` rows,
     /// through a grouping's condition where its view has one (and
@@ -278,16 +281,15 @@ pub enum Build {
     },
     /// An export (`crate::export::copy_sql`): the `COPY` of the view's
     /// rows as they're read, a Parquet file's writer holding a row group
-    /// of its rows (`parquet`; none for the others), read through a grouping's condition
-    /// where its view has one ("Show all rows"), which holds each row it
-    /// reads, `row_bytes` wide, once more, as a sort's copy through it does
-    /// (778 MiB over 4.7 M rows of ×3's). `jsonl`: a JSONL file's lines;
-    /// none for the others.
+    /// of its rows (`parquet`; none for the others), read through a
+    /// grouping's condition where its view has one ("Show all rows") and no
+    /// sort's copy, which holds each row it reads once more, as a sort's
+    /// copy through it does (778 MiB over 4.7 M rows of ×3's). `jsonl`: a
+    /// JSONL file's lines; none for the others.
     Export {
         parquet: Option<Group>,
         jsonl: Option<Lines>,
-        row_bytes: u64,
-        condition: Option<Condition>,
+        condition: Option<Through>,
     },
 }
 
@@ -304,13 +306,24 @@ impl Condition {
     fn index(self) -> u64 {
         CONDITION_FIXED.saturating_add(self.rows.saturating_mul(CONDITION_ROW))
     }
+}
 
-    /// Its part of a sort's copy's peak: the rows it reads, each as wide as
-    /// the copy's, held once more (measured 0.94 to 1.01 times that over
-    /// the same sort without it, on ×3's 4.7 M rows sorted whole and
-    /// filtered to 1.9 M; the sort's own part carries the margin).
-    fn sort(self, row_bytes: u64) -> u64 {
-        self.rows.saturating_mul(row_bytes)
+/// A grouping's condition that whole rows are read through, by a sort's copy
+/// or an export: the file's `rows`, each `row_bytes` wide as the file has
+/// them, not as the view's filters keep them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Through {
+    pub rows: u64,
+    pub row_bytes: u64,
+}
+
+impl Through {
+    /// Its part of the build's peak: the rows it reads held once more
+    /// (measured 0.94 to 1.01 times that over the same sort without it, on
+    /// ×3's 4.7 M rows sorted whole and filtered to 1.9 M; the sort's own
+    /// part carries the margin).
+    fn held(self) -> u64 {
+        self.rows.saturating_mul(self.row_bytes)
     }
 }
 
@@ -323,7 +336,7 @@ impl Build {
                 row_bytes,
                 condition,
             } => (rows.saturating_mul(row_bytes) / 10 * SORT_TENTHS)
-                .saturating_add(condition.map_or(0, |condition| condition.sort(row_bytes))),
+                .saturating_add(condition.map_or(0, Through::held)),
             Build::Index { rows, condition } => rows
                 .saturating_mul(INDEX_ROW)
                 .saturating_add(condition.map_or(0, Condition::index)),
@@ -362,7 +375,6 @@ impl Build {
             Build::Export {
                 parquet,
                 jsonl,
-                row_bytes,
                 condition,
             } => EXPORT_FIXED
                 .saturating_add(jsonl.map_or(0, |lines| {
@@ -372,29 +384,38 @@ impl Build {
                         .saturating_mul(JSONL_HELD)
                 }))
                 .saturating_add(parquet.map_or(0, Group::held))
-                .saturating_add(condition.map_or(0, |condition| condition.sort(row_bytes))),
+                .saturating_add(condition.map_or(0, Through::held)),
         }
     }
 }
+
+/// A text's (or a list's) own bytes, before what it holds.
+pub const HEADER: u64 = 16;
 
 /// A value of DuckDB type `data_type` as a sort holds it, in bytes: a text
 /// (or anything nested) its 16-byte header, its characters past 12 being
 /// the source's ([`row_bytes`]'s `text`).
 pub fn type_bytes(data_type: &str) -> u64 {
+    fixed_bytes(data_type).unwrap_or(HEADER)
+}
+
+/// [`type_bytes`] of a type whose values are all as wide; none for one
+/// whose values each hold their own (a text, anything nested).
+pub fn fixed_bytes(data_type: &str) -> Option<u64> {
     let upper = data_type.trim().to_ascii_uppercase();
     if let Some(precision) = upper
         .strip_prefix("DECIMAL(")
         .and_then(|rest| rest.split(',').next())
         .and_then(|precision| precision.trim().parse::<u32>().ok())
     {
-        return match precision {
+        return Some(match precision {
             0..=4 => 2,
             5..=9 => 4,
             10..=18 => 8,
             _ => 16,
-        };
+        });
     }
-    match upper.as_str() {
+    Some(match upper.as_str() {
         "BOOLEAN" | "TINYINT" | "UTINYINT" => 1,
         "SMALLINT" | "USMALLINT" => 2,
         "INTEGER" | "UINTEGER" | "DATE" | "FLOAT" | "REAL" => 4,
@@ -411,8 +432,8 @@ pub fn type_bytes(data_type: &str) -> u64 {
         | "TIME WITH TIME ZONE" => 8,
         "HUGEINT" | "UHUGEINT" | "UUID" | "INTERVAL" => 16,
         // VARCHAR, BLOB, BIT, a list, a struct, a map, an enum.
-        _ => 16,
-    }
+        _ => return None,
+    })
 }
 
 /// A row of `columns` as a sort's copy reads it, in bytes: its row number,
@@ -425,6 +446,19 @@ pub fn row_bytes(columns: &[ColumnInfo], text: u64) -> u64 {
         .map(|column| type_bytes(&column.data_type))
         .sum::<u64>()
         + text
+}
+
+/// A row of `columns` as a sort's copy holds it, where its texts and nested
+/// values were measured to hold `varying` bytes together, headers and all
+/// (`crate::export::width`): the source's own bytes a row (`text`) can be
+/// far fewer, since lists and texts that repeat compress to almost nothing.
+/// Never less than [`row_bytes`].
+pub fn copied_row(columns: &[ColumnInfo], text: u64, varying: u64) -> u64 {
+    let fixed: u64 = columns
+        .iter()
+        .filter_map(|column| fixed_bytes(&column.data_type))
+        .sum();
+    row_bytes(columns, text).max((8 + fixed).saturating_add(varying))
 }
 
 /// Why a build whose peak is `estimate` can't start with `held` counted,
@@ -547,6 +581,48 @@ mod tests {
     }
 
     #[test]
+    fn a_sorts_estimate_follows_what_its_rows_hold() {
+        let peak = |rows, types: &[&str], text, varying, all: bool| {
+            let columns: Vec<ColumnInfo> = types
+                .iter()
+                .map(|data_type| ColumnInfo::new("c", *data_type))
+                .collect();
+            let row_bytes = copied_row(&columns, text, varying);
+            let build = Build::Sort {
+                rows,
+                row_bytes,
+                condition: all.then_some(Through { rows, row_bytes }),
+            };
+            build.estimate() / MIB
+        };
+        // Lists and texts that compress to 2 to 4 bytes a row of the file,
+        // measured by DuckDB's count or its heap's growth, the larger.
+        for (rows, types, varying, all, measured) in [
+            // 768 small integers, of 8 bytes and of 4 (taken as 8).
+            (50_000, ["BIGINT", "BIGINT[]"], 6_160, false, 607),
+            (50_000, ["BIGINT", "INTEGER[]"], 6_160, false, 308),
+            (50_000, ["BIGINT", "BOOLEAN[]"], 784, false, 88),
+            // 200 short texts, held in their headers.
+            (50_000, ["BIGINT", "VARCHAR[]"], 3_216, false, 179),
+            // Texts of 4.9 kB, 50 of them repeated.
+            (100_000, ["BIGINT", "VARCHAR"], 4_776, false, 948),
+            // Through a grouping's condition ("Show all rows").
+            (50_000, ["BIGINT", "BIGINT[]"], 6_160, true, 904),
+        ] {
+            let reserved = peak(rows, &types, 4, varying, all);
+            assert!(
+                reserved >= measured,
+                "{types:?}: {reserved} MiB for {measured}"
+            );
+        }
+        // Rows the source's own bytes say enough of keep their estimate,
+        // however little was measured of them.
+        let x3 = asteroids();
+        assert_eq!(copied_row(&x3, 24, 0), row_bytes(&x3, 24));
+        assert_eq!(copied_row(&x3, 24, 4 * 16 + 11), row_bytes(&x3, 24));
+    }
+
+    #[test]
     fn an_exports_estimate_is_over_its_measured_peak() {
         let peak = |build: Build| build.estimate() / MIB;
         let x3 = row_bytes(&asteroids(), 24);
@@ -554,7 +630,6 @@ mod tests {
         let csv = Build::Export {
             parquet: None,
             jsonl: None,
-            row_bytes: x3,
             condition: None,
         };
         assert_eq!(peak(csv), 32);
@@ -571,7 +646,6 @@ mod tests {
         let parquet = Build::Export {
             parquet: flat(4_702_569),
             jsonl: None,
-            row_bytes: x3,
             condition: None,
         };
         assert_eq!(peak(parquet), 106);
@@ -580,8 +654,10 @@ mod tests {
             peak(Build::Export {
                 parquet: flat(4_702_569),
                 jsonl: None,
-                row_bytes: x3,
-                condition: Some(Condition { rows: 4_702_569 }),
+                condition: Some(Through {
+                    rows: 4_702_569,
+                    row_bytes: x3,
+                }),
             }),
             922
         );
@@ -600,7 +676,6 @@ mod tests {
                     rows: 20_000,
                     bytes: line,
                 }),
-                row_bytes: x3,
                 condition: None,
             };
             assert!(peak(jsonl) >= measured, "{line}: {} MiB", peak(jsonl));
@@ -612,7 +687,6 @@ mod tests {
                 rows: 5,
                 bytes: 200_000,
             }),
-            row_bytes: x3,
             condition: None,
         };
         assert_eq!(peak(few), 43);
@@ -627,7 +701,6 @@ mod tests {
                     row: Row { bytes, items },
                 }),
                 jsonl: None,
-                row_bytes: bytes,
                 condition: None,
             }
             .estimate()
@@ -680,7 +753,6 @@ mod tests {
             let build = Build::Export {
                 parquet: Some(group(10_000_000, bytes, 0)),
                 jsonl: None,
-                row_bytes: bytes,
                 condition: None,
             };
             assert!(refusal(0, build.estimate()).is_none(), "{bytes}");
@@ -701,7 +773,6 @@ mod tests {
                     },
                 }),
                 jsonl: None,
-                row_bytes: 0,
                 condition: None,
             };
             assert!(few.estimate() <= 32 * MIB + 4 * table, "{table}");
@@ -756,12 +827,16 @@ mod tests {
         let peak = |build: Build| build.estimate() / MIB;
         let x3 = row_bytes(&asteroids(), 24);
         let all = Condition { rows: 4_702_569 };
+        let through = Through {
+            rows: 4_702_569,
+            row_bytes: x3,
+        };
         // ×3's "Show all rows" sorted: measured 2,523 by pdes (13 groups),
         // 2,416 by H (1.57 M), where All rows sorted peaks at 1,697.
         let sorted = peak(Build::Sort {
             rows: 4_702_569,
             row_bytes: x3,
-            condition: Some(all),
+            condition: Some(through),
         });
         assert!(sorted > 2523, "{sorted}");
         // Filtered to 1,859,703 first: measured 1,402, the condition's
@@ -770,7 +845,7 @@ mod tests {
             peak(Build::Sort {
                 rows: 1_859_703,
                 row_bytes: x3,
-                condition: Some(all),
+                condition: Some(through),
             }) > 1402
         );
         // Without the condition, the estimate it gave: 2,041.
