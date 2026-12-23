@@ -101,6 +101,15 @@ nested-files *args: data-deps
 jsonl-files *args: data-deps
     node {{app_dir}}/data/jsonl_files.ts {{args}}
 
+# The messy file (data/messy_files.ts): 6,000 rows of odd values, as a CSV
+# and as Parquet, into data/drop/ (gitignored, 5 MB, in seconds), each
+# written twice and held to the same bytes, and MANIFEST.json's entries for
+# them; then what each column must show, by hand (data/messy-expected.ts),
+# held to the two files on native DuckDB (data/messy-check.ts).
+messy-files: data-deps
+    node {{app_dir}}/data/messy_files.ts
+    node {{app_dir}}/data/messy-check.ts
+
 # A grouping's counts on native DuckDB over the sample: each kind of key's
 # group against its "Show rows" rows, "Show all rows", `duplicates`, and
 # `in` and `not in` (the crate's SQL, printed by group.rs's ignored test,
@@ -232,6 +241,14 @@ models count="100000" first="":
 # end) and each caught, or it fails. Fetches.
 deps-control:
     node {{root}}/shared-web/scripts/deps.ts --control
+
+# The messy file (`just tycho messy-files`) through the page, by hand: every
+# cell of the CSV and the Parquet file drawn in three browsers and held to the
+# file's own value on native DuckDB (perf/sweep.ts). A column that differs is
+# printed and fails it. About a minute; on the release build's preview.
+# Flags: --files, --browsers.
+sweep *args:
+    node {{app_dir}}/perf/sweep.ts {{args}}
 
 # The wait lint's control: an untagged wait and a `fixed` with no reason,
 # planted in a temp directory (listed at the end), each refused, and a

@@ -2428,3 +2428,13 @@ Results: no results note (Tycho records no measurements).
 - **What was given up came back twice.** A render already due asked the estimates again 0 ms after their cancel; only the trace showed it, since the sort was admitted all the same. The fix for that, a note of what had changed since, held for a sort, whose build keeps their lane shut, and not for an export, whose progress changes the queue four times a second and whose write runs in that lane. The code review found it. They wait for the task itself now.
 
 Results: no results note (Tycho records no measurements).
+
+## M42 part A: the messy file (2026-12-23)
+
+- **A fixed option changed values, not only types.** The crate fixes the sniffer's `dateformat` on every chunk so that chunks agree. With it, `read_csv` reads `infinity` as 1900-01-01 and says nothing. The trial at the opening read the same dates with DuckDB's own options and called them safe: a trial of a CSV has to pass the options the crate passes.
+- **DuckDB's Parquet writer merges values it calls equal.** Its dictionary is keyed by the value, so `30 days` was written as `1 month`. The values by hand caught it, in the test file, before any page was opened.
+- **Checking the hand's arithmetic found DuckDB's faults, not the hand's.** Of 638 values, 9 disagreed at first: DuckDB's name for a column with none, seven from the merged interval, and a median of nanoseconds it works out through a double.
+- **Columns were missing because the panels were open.** Both side panels open on a first visit and took the width the reader had counted on, so whole columns were never drawn. It counts the cells it read, which showed it.
+- **Headless Chromium drew a large page on the processor.** With `channel: 'chromium'`, which has the GPU, and more rows and columns to a screen, the CSV's cells took 17 s where they had taken 77.
+
+Results: no results note (Tycho records no measurements).

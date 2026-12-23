@@ -694,5 +694,19 @@
     "sha256": "496493c8bf17f83f7aa323d7d42d0dff9e0538293fcfdf1cb0bd949e99bf5d91",
     "source": "generated: 60,000 rows of an id, a class, and a text, one word in the first three quarters and one of 50 of 5 kB in the last",
     "writer": "DuckDB v1.4.5, JSON Lines"
+  },
+  "drop/messy.csv": {
+    "rows": 6000,
+    "bytes": 5129961,
+    "sha256": "7235e2e4e31931e925d5abee41ce8e5cb3271a6ea9b1ccf947ba0133dece8942",
+    "source": "generated: 6,000 rows of 22 columns of odd values; what each must show is in messy-expected.ts",
+    "writer": "DuckDB v1.4.5, CSV"
+  },
+  "drop/messy.parquet": {
+    "rows": 6000,
+    "bytes": 89719,
+    "sha256": "be15837b88539180229e40b28f018441d79ead2449a8e2f0c9807e69e4768eff",
+    "source": "generated: 6,000 rows of 26 columns of odd values; what each must show is in messy-expected.ts",
+    "writer": "DuckDB v1.4.5, ZSTD, ROW_GROUP_SIZE 2048, no dictionaries"
   }
 }
