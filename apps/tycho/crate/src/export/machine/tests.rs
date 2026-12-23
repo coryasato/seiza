@@ -51,10 +51,24 @@ fn queued(exports: &mut Exports, id: ExportId, entry: u32) -> Vec<Effect> {
 }
 
 fn admitted(estimate: Option<u64>, room: Storage) -> Event {
+    admitted_to(estimate, room, Count::None)
+}
+
+fn admitted_to(estimate: Option<u64>, room: Storage, count: Count) -> Event {
     Event::Admitted(Ok(Admission {
         estimate: estimate.map(Estimate::Bytes),
         room,
+        count,
     }))
+}
+
+/// What a count found: one column with 45 infinities.
+fn found() -> Texts {
+    Texts::Counted(vec![super::super::texts::Written {
+        column: "apogee_km".into(),
+        values: 45,
+        words: vec!["Infinity"],
+    }])
 }
 
 fn sends(effects: &[Effect]) -> bool {
@@ -63,6 +77,7 @@ fn sends(effects: &[Effect]) -> bool {
             effect,
             Effect::Admit
                 | Effect::Measure
+                | Effect::Count
                 | Effect::Make(_)
                 | Effect::Register(_)
                 | Effect::Copy(_)
@@ -619,11 +634,12 @@ fn in_memory_it_copies_reads_out_lets_go_then_downloads() {
     queued(&mut exports, id, 7);
     on(&mut exports, id, Event::Turn);
     on(&mut exports, id, admitted(None, Storage::None));
-    let copy = on(
-        &mut exports,
-        id,
-        Event::Measured(Ok(Estimate::Bytes(5_000))),
+    let measured = Estimate::Bytes(5_000);
+    assert_eq!(
+        on(&mut exports, id, Event::Measured(Ok(measured))),
+        [Effect::Reserve(measured)]
     );
+    let copy = on(&mut exports, id, Event::Reserved(Ok(())));
     assert_eq!(copy.last(), Some(&Effect::Copy(Name::Built(1))));
     assert_eq!(
         on(&mut exports, id, Event::Copied(Ok(()))),
@@ -651,6 +667,29 @@ fn in_memory_it_copies_reads_out_lets_go_then_downloads() {
 }
 
 #[test]
+fn one_whose_measured_size_needs_more_memory_than_is_free_is_refused_unwritten() {
+    let mut exports = Exports::new();
+    let (id, _) = press(&mut exports, true, false);
+    queued(&mut exports, id, 7);
+    on(&mut exports, id, Event::Turn);
+    on(&mut exports, id, admitted(None, ROOM));
+    on(
+        &mut exports,
+        id,
+        Event::Measured(Ok(Estimate::Bytes(5_000))),
+    );
+    let why = "it needs about 1,555 MiB of DuckDB's memory while it builds, and 200 MiB is free";
+    let ended = on(
+        &mut exports,
+        id,
+        Event::Reserved(Err(Failure::Error(why.into()))),
+    );
+    assert!(!sends(&ended));
+    assert!(ended.contains(&Effect::EndTurn));
+    assert!(settled(&ended)[0].words().contains(why));
+}
+
+#[test]
 fn a_stop_while_it_measures_cancels_the_read() {
     let mut exports = Exports::new();
     let (id, _) = press(&mut exports, false, false);
@@ -661,6 +700,157 @@ fn a_stop_while_it_measures_cancels_the_read() {
     let ended = on(&mut exports, id, Event::Measured(Err(Failure::Canceled)));
     assert_eq!(settled(&ended), [Said::Stopped]);
     assert!(!sends(&ended));
+}
+
+/// A download through the storage at its turn, counting before it writes.
+fn counting(exports: &mut Exports) -> (ExportId, Vec<Effect>) {
+    let (id, _) = press(exports, true, false);
+    queued(exports, id, 7);
+    on(exports, id, Event::Turn);
+    let admitted = on(exports, id, admitted_to(Some(5_000), ROOM, Count::Read));
+    (id, admitted)
+}
+
+/// It, counted and written to its end: what its entry says.
+fn written(exports: &mut Exports, id: ExportId) -> Said {
+    on(exports, id, Event::Made(Ok(())));
+    on(exports, id, Event::Registered(Ok(())));
+    on(exports, id, Event::Copied(Ok(())));
+    on(exports, id, Event::Released(Ok(())));
+    let saved = on(exports, id, Event::Saved(Ok(5_000)));
+    settled(&saved).remove(0)
+}
+
+#[test]
+fn it_counts_once_judged_before_anything_is_made_and_says_so_at_its_end() {
+    let mut exports = Exports::new();
+    let (id, admitted) = counting(&mut exports);
+    assert_eq!(
+        admitted,
+        [
+            Effect::Settle {
+                entry: 7,
+                said: Said::Counting { name: NAME.into() }
+            },
+            Effect::Count,
+        ]
+    );
+    let counted = on(&mut exports, id, Event::Counted(Ok(found())));
+    assert_eq!(
+        counted,
+        [
+            Effect::Settle {
+                entry: 7,
+                said: Said::Writing {
+                    name: NAME.into(),
+                    done: Some(0),
+                    estimate: Some(Estimate::Bytes(5_000))
+                }
+            },
+            Effect::Make(Stored(1)),
+        ]
+    );
+    let sent = written(&mut exports, id);
+    assert_eq!(
+        sent.lines(),
+        [r#""apogee_km": 45 values written as text (Infinity)"#]
+    );
+    // Its kept copy gone, the lines stay.
+    let gone = settled(&only(exports.forget_kept())).remove(0);
+    assert_eq!(gone.lines(), sent.lines());
+}
+
+#[test]
+fn it_counts_after_it_measured_and_never_what_has_no_room() {
+    let mut exports = Exports::new();
+    let (id, _) = press(&mut exports, false, false);
+    queued(&mut exports, id, 7);
+    on(&mut exports, id, Event::Turn);
+    let measuring = on(
+        &mut exports,
+        id,
+        admitted_to(None, Storage::None, Count::Read),
+    );
+    assert_eq!(measuring.last(), Some(&Effect::Measure));
+    on(
+        &mut exports,
+        id,
+        Event::Measured(Ok(Estimate::Bytes(5_000))),
+    );
+    let reserved = on(&mut exports, id, Event::Reserved(Ok(())));
+    assert_eq!(reserved.last(), Some(&Effect::Count));
+    let counted = on(&mut exports, id, Event::Counted(Ok(found())));
+    assert_eq!(counted.last(), Some(&Effect::Copy(Name::Built(1))));
+
+    let mut exports = Exports::new();
+    let (id, _) = press(&mut exports, false, false);
+    queued(&mut exports, id, 7);
+    on(&mut exports, id, Event::Turn);
+    let over = on(
+        &mut exports,
+        id,
+        admitted_to(Some(480_000_000), Storage::None, Count::Read),
+    );
+    assert!(!sends(&over));
+}
+
+#[test]
+fn a_count_that_fails_is_said_uncounted_and_the_file_is_written() {
+    let mut exports = Exports::new();
+    let (id, _) = counting(&mut exports);
+    let failed = on(
+        &mut exports,
+        id,
+        Event::Counted(Err(Failure::Error("Out of memory".into()))),
+    );
+    assert_eq!(failed.last(), Some(&Effect::Make(Stored(1))));
+    assert_eq!(
+        written(&mut exports, id).lines(),
+        ["Any NaN or infinity was written as text. They weren't counted."]
+    );
+}
+
+#[test]
+fn a_count_left_out_is_said_with_no_read() {
+    let mut exports = Exports::new();
+    let (id, _) = press(&mut exports, true, false);
+    queued(&mut exports, id, 7);
+    on(&mut exports, id, Event::Turn);
+    let admitted = on(
+        &mut exports,
+        id,
+        admitted_to(Some(5_000), ROOM, Count::LeftOut),
+    );
+    assert_eq!(admitted.last(), Some(&Effect::Make(Stored(1))));
+    assert_eq!(
+        written(&mut exports, id).lines(),
+        ["Any NaN or infinity was written as text. They weren't counted."]
+    );
+    assert_eq!(Count::of(false, true), Count::None);
+    assert_eq!(Count::of(true, true), Count::LeftOut);
+    assert_eq!(Count::of(true, false), Count::Read);
+}
+
+#[test]
+fn a_stop_while_it_counts_cancels_the_read_and_leaves_no_file() {
+    let mut exports = Exports::new();
+    let (id, _) = counting(&mut exports);
+    assert!(exports.asks(None));
+    assert_eq!(only(exports.stop(None)), [Effect::Cancel]);
+    // Its answer landed before the cancel did: nothing further is sent.
+    let ended = on(&mut exports, id, Event::Counted(Ok(found())));
+    assert_eq!(settled(&ended), [Said::Stopped]);
+    assert!(!sends(&ended));
+}
+
+#[test]
+fn duckdb_stopping_while_it_counts_fails_the_export() {
+    let mut exports = Exports::new();
+    let (id, _) = counting(&mut exports);
+    assert!(on(&mut exports, id, Event::Counted(Err(Failure::Down))).is_empty());
+    let down = only(exports.engine_down());
+    assert_eq!(settled(&down), [failure(DUCKDB_STOPPED.into())]);
+    assert!(!sends(&down));
 }
 
 #[test]
@@ -679,6 +869,33 @@ fn a_measuring_read_that_fails_fails_the_export_in_its_words() {
         settled(&failed)[0].words(),
         r#"Couldn't measure the size of "gcat-all-rows.csv": Out of memory. Nothing was saved."#
     );
+}
+
+#[test]
+fn a_file_changed_on_disk_is_said_and_nothing_is_left() {
+    let mut exports = Exports::new();
+    let id = copying(&mut exports);
+    let changed = Failure::Changed("gcat.parquet".into());
+    let released = on(&mut exports, id, Event::Copied(Err(changed.clone())));
+    assert_eq!(released, [Effect::Release(Name::Stored(Stored(1)))]);
+    let ended = on(&mut exports, id, Event::Released(Ok(())));
+    assert_eq!(ended.first(), Some(&Effect::Remove(Stored(1))));
+    let words = r#""gcat.parquet" changed since it was opened, so it can't be exported: open it as it is now."#;
+    assert_eq!(settled(&ended)[0].words(), words);
+    assert!(ended.contains(&Effect::Notice {
+        text: words.into(),
+        error: true
+    }));
+    assert!(ended.contains(&Effect::EndTurn));
+
+    // As it measures, before anything is made.
+    let (id, _) = press(&mut exports, true, false);
+    queued(&mut exports, id, 8);
+    on(&mut exports, id, Event::Turn);
+    on(&mut exports, id, admitted(None, ROOM));
+    let ended = on(&mut exports, id, Event::Measured(Err(changed)));
+    assert_eq!(settled(&ended)[0].words(), words);
+    assert!(!sends(&ended));
 }
 
 #[test]

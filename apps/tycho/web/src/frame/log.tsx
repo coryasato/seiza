@@ -113,6 +113,13 @@ function Entry({ entry, current }: { entry: LogEntry; current: boolean }) {
       </div>
       <div className={`text-xs leading-[17px] [overflow-wrap:anywhere] tabular-nums ${entry.replyKind === 'error' ? 'text-error' : 'text-foreground-muted'}`}>{entry.reply}</div>
       {entry.values.length > 0 && <TopValues values={entry.values} />}
+      {/* An export's values written as text, a line a column (Export 16
+          to 18). */}
+      {entry.wrote.map((line) => (
+        <div key={line} data-wrote-line className="text-xs leading-[17px] text-pretty [overflow-wrap:anywhere] text-foreground-muted tabular-nums">
+          {line}
+        </div>
+      ))}
       {/* A downloaded export's copy kept in the browser (Export 7): saved
           again from there, while it's kept. */}
       {entry.saveAgain && (

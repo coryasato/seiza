@@ -22,6 +22,11 @@
 //! - **Its task:** `Queued` until its turn; then, holding its turn to its
 //!   end, `Admitting`, `Measuring` (no estimate of its own rows at its
 //!   turn: it measures one, then is judged against the room or the cap),
+//!   `Reserving` (its size measured: admitted again where the peak that
+//!   size gives is over the one it was admitted by),
+//!   `Counting` (a JSONL file whose columns can hold a NaN or an infinity:
+//!   how many it writes as text, read once it's judged, so a Stop leaves no
+//!   file; a count that fails is said uncounted and the write goes on),
 //!   `Making` (the stored file, named here before the page makes it),
 //!   `Registering`, `Copying` (the `COPY`), `ReadingOut` (in DuckDB's
 //!   memory, where the window has no storage), `Releasing` (DuckDB lets go
@@ -30,7 +35,7 @@
 //!   answered yes, a correction pressed) **from `Queued` to `Releasing`:**
 //!   queued, it ends at once; running, it's `Stopping`: DuckDB's request
 //!   in flight canceled where there is one (the measuring read's, the
-//!   `COPY`), else the step in flight awaited, nothing further sent, then
+//!   count's, the `COPY`), else the step in flight awaited, nothing further sent, then
 //!   what was made let go (the name DuckDB holds dropped, the stored file
 //!   removed). A make the page hasn't answered isn't awaited: its name is
 //!   removed at once, and the page removes it as it lands. A page call
@@ -141,11 +146,40 @@ impl Gone {
 }
 
 /// What its admission found: its estimate for its rows as they stand at
-/// its turn, where one is known for them, and the storage as it is.
+/// its turn, where one is known for them, the storage as it is, and what
+/// becomes of the count of its values written as text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Admission {
     pub estimate: Option<Estimate>,
     pub room: Storage,
+    pub count: Count,
+}
+
+/// Whether an export counts the values it writes as text
+/// (`super::texts`; `docs/DECISIONS.md`, "Scope", 2026-12-22, "The values
+/// written as text are counted before the write…").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Count {
+    /// Nothing to count: not a JSONL file, or no column of it can hold one.
+    #[default]
+    None,
+    /// Read before the write.
+    Read,
+    /// Left out, and said so: its rows are read from a remote file, whose
+    /// columns the count would fetch a second time.
+    LeftOut,
+}
+
+impl Count {
+    /// Of an export whose view `holds` a column that can hold one, its
+    /// rows read from a remote file or not (`fetches`).
+    pub fn of(holds: bool, fetches: bool) -> Self {
+        match (holds, fetches) {
+            (false, _) => Count::None,
+            (true, false) => Count::Read,
+            (true, true) => Count::LeftOut,
+        }
+    }
 }
 
 /// A failed answer from DuckDB.
@@ -155,6 +189,9 @@ pub enum Failure {
     Down,
     /// Canceled in DuckDB.
     Canceled,
+    /// It read the opened file, by its name here, whose bytes aren't those
+    /// opened any more.
+    Changed(String),
     Error(String),
 }
 
@@ -178,6 +215,10 @@ pub enum Event {
     Turn,
     Admitted(Result<Admission, Failure>),
     Measured(Result<Estimate, Failure>),
+    /// Admitted by the peak its measured size gives.
+    Reserved(Result<(), Failure>),
+    /// Its values written as text, counted.
+    Counted(Result<Texts, Failure>),
     /// The page made its stored file, or couldn't.
     Made(Result<(), String>),
     Registered(Result<(), Failure>),
@@ -234,6 +275,11 @@ pub enum Effect {
     Admit,
     /// Read its size; answered by [`Event::Measured`].
     Measure,
+    /// Admit it by its measured size, where its peak is over the one it was
+    /// admitted by; answered by [`Event::Reserved`].
+    Reserve(Estimate),
+    /// Count its values written as text; answered by [`Event::Counted`].
+    Count,
     /// The page makes stored file `Stored` under this tab's lock.
     Make(Stored),
     /// DuckDB registers it by its path.
@@ -302,6 +348,8 @@ pub enum End {
 pub enum Step {
     Admit,
     Measure,
+    Reserve,
+    Count,
     Register,
     Copy,
     ReadOut,
@@ -314,6 +362,8 @@ pub enum Ending {
     Stopped,
     Failed(String),
     Unmeasured(String),
+    /// The opened file, by its name, changed on disk under it.
+    Changed(String),
     /// DuckDB stopped under it.
     Down,
 }
@@ -327,6 +377,8 @@ pub enum Stage {
     Queued,
     Admitting,
     Measuring,
+    Reserving,
+    Counting,
     Making,
     Registering,
     Copying,
@@ -389,7 +441,9 @@ pub struct Machine {
     /// Its bytes as last read through the page's handle: none before a
     /// read has landed.
     read: Option<u64>,
-    /// What it says of the values it wrote as text.
+    /// Whether it counts the values it writes as text.
+    count: Count,
+    /// What it says of them.
     texts: Texts,
     /// Ends with a down failure: DuckDB's stop's notice names it.
     down: bool,
@@ -418,6 +472,7 @@ impl Machine {
             estimate: None,
             done: None,
             read: None,
+            count: Count::None,
             texts: Texts::None,
             down: false,
             last: None,
@@ -466,6 +521,8 @@ impl Machine {
             Stage::Queued
                 | Stage::Admitting
                 | Stage::Measuring
+                | Stage::Reserving
+                | Stage::Counting
                 | Stage::Making
                 | Stage::Registering
                 | Stage::Copying
@@ -614,6 +671,8 @@ impl Machine {
                 _,
                 Event::Admitted(Err(Failure::Down))
                 | Event::Measured(Err(Failure::Down))
+                | Event::Reserved(Err(Failure::Down))
+                | Event::Counted(Err(Failure::Down))
                 | Event::Registered(Err(Failure::Down))
                 | Event::Copied(Err(Failure::Down))
                 | Event::ReadOut(Err(Failure::Down))
@@ -621,11 +680,16 @@ impl Machine {
             ) => {}
             (Stage::Admitting, Event::Admitted(Ok(admission))) => {
                 self.room = Some(admission.room);
+                self.count = admission.count;
                 if self.storage && admission.room == Storage::None {
                     return self.end(Ending::Failed(NO_STORAGE.into()), out);
                 }
                 match admission.estimate {
-                    Some(estimate) => self.judge(estimate, ids, out),
+                    Some(estimate) => {
+                        if self.judge(estimate, out) {
+                            self.count_or_write(ids, out);
+                        }
+                    }
                     None => {
                         self.stage = Stage::Measuring;
                         self.settle(
@@ -639,9 +703,20 @@ impl Machine {
                     }
                 }
             }
-            (Stage::Measuring, Event::Measured(Ok(estimate))) => self.judge(estimate, ids, out),
+            (Stage::Measuring, Event::Measured(Ok(estimate))) => {
+                if self.judge(estimate, out) {
+                    self.stage = Stage::Reserving;
+                    out.push(Effect::Reserve(estimate));
+                }
+            }
+            (Stage::Reserving, Event::Reserved(Ok(()))) => self.count_or_write(ids, out),
             (Stage::Measuring, Event::Measured(Err(Failure::Error(why)))) => {
                 self.end(Ending::Unmeasured(why), out);
+            }
+            // A count that fails never fails the export: it's said.
+            (Stage::Counting, Event::Counted(counted)) => {
+                self.texts = counted.unwrap_or(Texts::Uncounted);
+                self.write(ids, out);
             }
             (Stage::Making, Event::Made(Ok(()))) => {
                 if let Some(stored) = self.stored {
@@ -683,11 +758,13 @@ impl Machine {
             // A failure of the step under way: what was made let go.
             (Stage::Admitting, Event::Admitted(Err(failure)))
             | (Stage::Measuring, Event::Measured(Err(failure)))
+            | (Stage::Reserving, Event::Reserved(Err(failure)))
             | (Stage::Registering, Event::Registered(Err(failure)))
             | (Stage::Copying, Event::Copied(Err(failure)))
             | (Stage::ReadingOut, Event::ReadOut(Err(failure))) => {
                 let ending = match failure {
                     Failure::Error(why) => Ending::Failed(why),
+                    Failure::Changed(file) => Ending::Changed(file),
                     Failure::Canceled | Failure::Down => Ending::Stopped,
                 };
                 self.let_go(ending, out);
@@ -696,13 +773,41 @@ impl Machine {
         }
     }
 
-    /// Its size known: judged against the room or the cap, then written.
-    fn judge(&mut self, estimate: Estimate, ids: &mut Ids, out: &mut Out) {
+    /// Its size known: judged against the room or the cap, and ended where
+    /// it's over. Whether it goes on.
+    fn judge(&mut self, estimate: Estimate, out: &mut Out) -> bool {
         self.estimate = Some(estimate);
         let storage = self.room.unwrap_or(Storage::None);
         if let Some(why) = room(estimate, storage).refusal() {
-            return self.end(Ending::Failed(lowered(&why)), out);
+            self.end(Ending::Failed(lowered(&why)), out);
+            return false;
         }
+        true
+    }
+
+    /// Judged and admitted: written, its values written as text counted
+    /// first where they are.
+    fn count_or_write(&mut self, ids: &mut Ids, out: &mut Out) {
+        match self.count {
+            Count::None => {}
+            Count::LeftOut => self.texts = Texts::Uncounted,
+            Count::Read => {
+                self.stage = Stage::Counting;
+                self.settle(
+                    Said::Counting {
+                        name: self.name.clone(),
+                    },
+                    out,
+                );
+                out.push(Effect::Count);
+                return;
+            }
+        }
+        self.write(ids, out);
+    }
+
+    /// Judged and counted: the file made and written.
+    fn write(&mut self, ids: &mut Ids, out: &mut Out) {
         self.settle(self.writing(), out);
         if self.storage {
             // The holder drops a kept copy before the make: the room
@@ -830,6 +935,11 @@ impl Machine {
                 out.push(Effect::Cancel);
                 Step::Measure
             }
+            Stage::Reserving => Step::Reserve,
+            Stage::Counting => {
+                out.push(Effect::Cancel);
+                Step::Count
+            }
             // The page's make isn't DuckDB's: its name goes now, and the
             // page removes it as it lands.
             Stage::Making => return self.let_go(ending, out),
@@ -861,6 +971,8 @@ impl Machine {
                 _,
                 Event::Admitted(Err(Failure::Down))
                 | Event::Measured(Err(Failure::Down))
+                | Event::Reserved(Err(Failure::Down))
+                | Event::Counted(Err(Failure::Down))
                 | Event::Registered(Err(Failure::Down))
                 | Event::Copied(Err(Failure::Down))
                 | Event::ReadOut(Err(Failure::Down))
@@ -876,6 +988,8 @@ impl Machine {
             }
             (Step::Admit, Event::Admitted(_))
             | (Step::Measure, Event::Measured(_))
+            | (Step::Reserve, Event::Reserved(_))
+            | (Step::Count, Event::Counted(_))
             | (Step::Register, Event::Registered(_))
             | (Step::Copy, Event::Copied(_))
             | (Step::ReadOut, Event::ReadOut(_)) => true,
@@ -922,6 +1036,7 @@ impl Machine {
                 },
                 End::Failed,
             ),
+            Ending::Changed(file) => (Said::Changed { file }, End::Failed),
             Ending::Down => {
                 self.down = true;
                 (self.failed(DUCKDB_STOPPED.into()), End::Failed)

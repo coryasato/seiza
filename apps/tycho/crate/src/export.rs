@@ -945,6 +945,11 @@ pub enum Said {
         /// browser's storage: what its task's line says it's judged by.
         in_memory: bool,
     },
+    /// Counting the values it writes as text, judged and not yet written
+    /// ([`Texts`]).
+    Counting {
+        name: String,
+    },
     /// Past DuckDB, copied to the file picked, `bytes` where they were
     /// counted: no Stop (Export 10).
     Saving {
@@ -964,6 +969,13 @@ pub enum Said {
     Unmeasured {
         name: String,
         why: String,
+    },
+    /// The opened `file` it read isn't the one opened any more: nothing was
+    /// written, and the file and its views stay (`docs/DECISIONS.md`,
+    /// "Scope", 2026-12-22, "An export that fails because its file
+    /// changed…").
+    Changed {
+        file: String,
     },
 }
 
@@ -1007,9 +1019,11 @@ impl Said {
             | Said::Saved { name, .. }
             | Said::Failed { name, .. }
             | Said::Measuring { name, .. }
+            | Said::Counting { name }
             | Said::Saving { name, .. }
             | Said::Sent { name, .. }
-            | Said::Unmeasured { name, .. } => *name = crate::command::said(name),
+            | Said::Unmeasured { name, .. }
+            | Said::Changed { file: name } => *name = crate::command::said(name),
             Said::Stopped => {}
         }
         said.plain_words()
@@ -1053,6 +1067,9 @@ impl Said {
                 why.trim_end_matches('.')
             ),
             Said::Measuring { name, .. } => format!("Measuring {name} before it's written"),
+            Said::Counting { name } => {
+                format!("Counting any NaN and infinity in {name} before it's written")
+            }
             Said::Saving {
                 name,
                 bytes: Some(bytes),
@@ -1076,6 +1093,9 @@ impl Said {
                 "Couldn't measure the size of {name}: {}. Nothing was saved.",
                 why.trim_end_matches('.')
             ),
+            Said::Changed { file } => format!(
+                "{file} changed since it was opened, so it can't be exported: open it as it is now."
+            ),
         }
     }
 
@@ -1089,7 +1109,7 @@ impl Said {
     }
 
     /// What its task's line says: while it measures, what it's measured
-    /// for (Export 11); else its entry's words with the file's name bare,
+    /// for (Export 11), and while it counts, what it counts; else its entry's words with the file's name bare,
     /// as every task's name is (`docs/DECISIONS.md`, "Scope", 2026-12-15,
     /// "What a column's number names…").
     pub fn task_line(&self) -> String {
@@ -1104,6 +1124,9 @@ impl Said {
                 in_memory: false, ..
             } => "Measuring its size first: it's written only if it fits in this browser's storage"
                 .into(),
+            Said::Counting { .. } => {
+                "Counting any NaN and infinity first: they're written as text".into()
+            }
             _ => self.plain_words(),
         }
     }
@@ -1122,10 +1145,13 @@ impl Said {
                     None => words,
                 })
             }
-            Said::Failed { .. } | Said::Unmeasured { .. } => Some(self.words()),
+            Said::Failed { .. } | Said::Unmeasured { .. } | Said::Changed { .. } => {
+                Some(self.words())
+            }
             Said::Waiting { .. }
             | Said::Writing { .. }
             | Said::Measuring { .. }
+            | Said::Counting { .. }
             | Said::Saving { .. }
             | Said::Stopped => None,
         }
@@ -1148,10 +1174,16 @@ impl Said {
     /// What the live region says of it, once: its start, then its end.
     pub fn news(&self) -> Option<String> {
         match self {
-            Said::Waiting { .. } | Said::Measuring { .. } | Said::Saving { .. } => None,
+            Said::Waiting { .. }
+            | Said::Measuring { .. }
+            | Said::Counting { .. }
+            | Said::Saving { .. } => None,
             Said::Writing { name, .. } => Some(format!("Writing {name}.")),
             Said::Saved { .. } | Said::Sent { .. } => self.notice(),
-            Said::Stopped | Said::Failed { .. } | Said::Unmeasured { .. } => Some(self.words()),
+            Said::Stopped
+            | Said::Failed { .. }
+            | Said::Unmeasured { .. }
+            | Said::Changed { .. } => Some(self.words()),
         }
     }
 }

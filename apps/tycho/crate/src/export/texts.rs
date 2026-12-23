@@ -149,13 +149,10 @@ pub fn count_sql(whole: &str, columns: &[Column]) -> Option<String> {
 }
 
 impl Texts {
-    /// What's said where nothing was counted of `columns`.
-    pub fn uncounted(columns: &[Column]) -> Self {
-        if holders(columns).is_empty() {
-            Self::None
-        } else {
-            Self::Uncounted
-        }
+    /// Whether a column of `columns` can hold one: else nothing is counted
+    /// of them, nor said.
+    pub fn holding(columns: &[Column]) -> bool {
+        !holders(columns).is_empty()
     }
 
     /// [`count_sql`]'s answer.

@@ -143,7 +143,24 @@ const PARQUET_ROW_GROUP: u64 = 122_880;
 /// estimated).
 const EXPORT_ROW_GROUPS: u64 = 2;
 
+/// The most lines a JSONL export makes at a time (DuckDB's vector), and
+/// how many times over their text is held as it does: DuckDB's own count
+/// misses it, so it's read as its heap's growth (`perf/peaks.ts`'
+/// `export-…-jsonl` cases). Texts are the most, their writer reserving for
+/// every character escaped: 348 MiB for lines of 16.7 kB of text (10.7
+/// times), 82 for 8 kB of numbers, 117 for 12.5 kB of messages, 716 for
+/// 65 kB of numbers, whose read takes 326 of it.
+const JSONL_LINES: u64 = 2048;
+const JSONL_HELD: u64 = 12;
+
 pub const FREE_SOME: &str = "Close a view to free some memory.";
+
+/// A JSONL file's lines: how many, and one's bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lines {
+    pub rows: u64,
+    pub bytes: u64,
+}
 
 /// What a build is, for its estimate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,9 +201,11 @@ pub enum Build {
     /// columns; none for a CSV), read through a grouping's condition
     /// where its view has one ("Show all rows"), which holds each row it
     /// reads, `row_bytes` wide, once more, as a sort's copy through it does
-    /// (778 MiB over 4.7 M rows of ×3's).
+    /// (778 MiB over 4.7 M rows of ×3's). `jsonl`: a JSONL file's lines;
+    /// none for the others.
     Export {
         parquet_row: Option<u64>,
+        jsonl: Option<Lines>,
         row_bytes: u64,
         condition: Option<Condition>,
     },
@@ -262,9 +281,16 @@ impl Build {
             }
             Build::Export {
                 parquet_row,
+                jsonl,
                 row_bytes,
                 condition,
             } => EXPORT_FIXED
+                .saturating_add(jsonl.map_or(0, |lines| {
+                    lines
+                        .bytes
+                        .saturating_mul(lines.rows.min(JSONL_LINES))
+                        .saturating_mul(JSONL_HELD)
+                }))
                 .saturating_add(parquet_row.map_or(0, |row| {
                     row.saturating_mul(PARQUET_ROW_GROUP)
                         .saturating_mul(EXPORT_ROW_GROUPS)
@@ -450,6 +476,7 @@ mod tests {
         // A CSV: measured 3 MiB over ×3's 4.7 M rows, 13 over ×27's 42 M.
         let csv = Build::Export {
             parquet_row: None,
+            jsonl: None,
             row_bytes: x3,
             condition: None,
         };
@@ -457,6 +484,7 @@ mod tests {
         // Parquet: measured 23 over ×3's rows, filtered, or sorted.
         let parquet = Build::Export {
             parquet_row: Some(x3),
+            jsonl: None,
             row_bytes: x3,
             condition: None,
         };
@@ -465,11 +493,43 @@ mod tests {
         assert_eq!(
             peak(Build::Export {
                 parquet_row: Some(x3),
+                jsonl: None,
                 row_bytes: x3,
                 condition: Some(Condition { rows: 4_702_569 }),
             }),
             890
         );
+        // JSONL: by its line's width, over DuckDB's heap's growth.
+        for (line, measured) in [
+            (280, 15),
+            (4_170, 80),
+            (8_000, 82),
+            (12_500, 117),
+            (16_700, 348),
+            (65_000, 716),
+        ] {
+            let jsonl = Build::Export {
+                parquet_row: None,
+                jsonl: Some(Lines {
+                    rows: 20_000,
+                    bytes: line,
+                }),
+                row_bytes: x3,
+                condition: None,
+            };
+            assert!(peak(jsonl) >= measured, "{line}: {} MiB", peak(jsonl));
+        }
+        // A few wide lines hold their own text alone: 5 of 200 kB.
+        let few = Build::Export {
+            parquet_row: None,
+            jsonl: Some(Lines {
+                rows: 5,
+                bytes: 200_000,
+            }),
+            row_bytes: x3,
+            condition: None,
+        };
+        assert_eq!(peak(few), 43);
     }
 
     #[test]

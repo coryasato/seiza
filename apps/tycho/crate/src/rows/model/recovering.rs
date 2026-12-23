@@ -1188,17 +1188,18 @@ impl Model {
     }
 }
 
-/// Two views' arrow sorts land in one order after a stop and in the other
+/// Two views' sorts land in one order after a stop and in the other
 /// without (seed 11598): view 0's copy is built again first as the views
-/// are restored, where with no stop view 1's task answers first. Each
-/// view's own entries end alike, and that is what is compared.
+/// are restored, where with no stop view 1's task answers first. The log
+/// has them where they were asked either way, and a view's own entries in
+/// another order are a difference the comparison sees.
 #[test]
-fn two_views_sorts_land_in_either_order_across_a_stop() {
+fn two_views_sorts_keep_the_logs_order_across_a_stop() {
     let events = [
         Do::Open(false, true, None, None),
         Do::Filter(0, "B"),
-        Do::Arrow(0, Some("s")),
-        Do::Arrow(1, Some("t")),
+        Do::Sort(0, Some("s")),
+        Do::Sort(1, Some("t")),
     ];
     let mut with = Model::new();
     with.play(&events);
@@ -1208,8 +1209,7 @@ fn two_views_sorts_land_in_either_order_across_a_stop() {
     without.play(&events);
     without.apply(Do::Note);
     without.drain();
-    // The log's order across the views differs, and nothing else.
-    assert_ne!(with.owner, without.owner);
+    assert_eq!(with.owner, without.owner);
     assert_eq!(with.outcome(), without.outcome());
     let mut compared = events.to_vec();
     compared.push(Do::Compared(None));

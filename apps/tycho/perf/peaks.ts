@@ -32,10 +32,17 @@
 //
 // An `export-` case measures an export's `COPY` (its task, `Build::Export`),
 // saved by the download: the save dialog is taken away by an init script.
+// Its page is on a profile on disk, since a context's own storage is kept
+// in memory and holds no large file; the profiles are listed at the end
+// and never deleted. Its `heap` is the growth of DuckDB's worker's heap
+// over the export, held against the estimate of a JSONL file alone, whose
+// lines DuckDB's own count misses; the others' is what reading their rows
+// grew it by, printed. One that isn't saved fails its case.
 //
 // Usage: node apps/tycho/perf/peaks.ts [url] [--only cases] [--every ms] [--estimate]
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { chromium, type Browser, type Page, type Worker } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
@@ -161,6 +168,12 @@ const CASES: Case[] = [
   // download (the save dialog taken away), which the context accepts.
   { name: 'export-x3-csv', file: 'asteroids-x3.parquet', setup: [], build: 'export csv' },
   { name: 'export-x3-parquet', file: 'asteroids-x3.parquet', setup: [], build: 'export parquet' },
+  { name: 'export-x3-jsonl', file: 'asteroids-x3.parquet', setup: [], build: 'export jsonl' },
+  // Lists of 1,536 numbers, and texts, whose lines DuckDB's own count
+  // misses.
+  { name: 'export-embeddings-jsonl', file: 'embeddings.parquet', setup: [], build: 'export jsonl' },
+  { name: 'export-embeddings-random-jsonl', file: 'embeddings-random.parquet', setup: [], build: 'export jsonl' },
+  { name: 'export-nested-wide-jsonl', file: 'nested-wide.parquet', setup: [], build: 'export jsonl' },
   { name: 'export-x3-filtered', file: 'asteroids-x3.parquet', setup: ['filter class = MBA'], build: 'export parquet' },
   { name: 'export-x3-sorted', file: 'asteroids-x3.parquet', setup: ['sort H'], build: 'export parquet' },
   { name: 'export-x3-rows-all', file: 'asteroids-x3.parquet', setup: ['duplicates class', 'rows all'], build: 'export parquet' },
@@ -249,27 +262,32 @@ async function duckdbWorker(page: Page): Promise<Worker> {
   }
   throw new Error("DuckDB's worker wasn't found");
 }
+/** DuckDB's worker, its module caught from the runtime's `readFile` (each
+ *  read of the file, the open's included), for [`heapBytes`]. */
+async function catchModule(page: Page): Promise<Worker> {
+  const worker = await duckdbWorker(page);
+  await worker.evaluate(() => {
+    const g = globalThis as WorkerGlobal;
+    const runtime = g.DUCKDB_RUNTIME as { readFile: (mod: { HEAPU8: Uint8Array }, ...rest: unknown[]) => unknown };
+    const read = runtime.readFile;
+    runtime.readFile = function (mod, ...rest) {
+      g.__peaksModule ??= mod;
+      return read.call(this, mod, ...rest);
+    };
+  });
+  return worker;
+}
 const heapBytes = (worker: Worker) => worker.evaluate(() => (globalThis as WorkerGlobal).__peaksModule?.HEAPU8.buffer.byteLength ?? null);
 
 /** How far DuckDB's worker's wasm heap grows, in MiB, over `sql` sent
- *  alone in a fresh page with `path` open: its module is caught from the
- *  runtime's `readFile` (each read of the file, the open's included). */
+ *  alone in a fresh page with `path` open. */
 async function heapGrowth(browser: Browser, path: string, sql: string): Promise<number> {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await context.newPage();
   try {
     await page.goto(url.href);
     await waitMark(page, 'tycho:engine-locked', 0, TIMEOUT);
-    const worker = await duckdbWorker(page);
-    await worker.evaluate(() => {
-      const g = globalThis as WorkerGlobal;
-      const runtime = g.DUCKDB_RUNTIME as { readFile: (mod: { HEAPU8: Uint8Array }, ...rest: unknown[]) => unknown };
-      const read = runtime.readFile;
-      runtime.readFile = function (mod, ...rest) {
-        g.__peaksModule ??= mod;
-        return read.call(this, mod, ...rest);
-      };
-    });
+    const worker = await catchModule(page);
     const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('#first [data-action=pick]')]);
     await chooser.setFiles(path);
     await page.waitForFunction((name) => (globalThis as CheckGlobal).__tychoView?.source.name === name, basename(path), { timeout: TIMEOUT });
@@ -298,18 +316,23 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
     console.log(`${test.name.padEnd(20)} skip: ${test.file} isn't built (just tycho drop-files ${test.file.replace('asteroids-', '')})`);
     return null;
   }
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
+  const exports = test.name.startsWith('export-');
+  const options = { viewport: { width: 1440, height: 900 }, acceptDownloads: true };
+  let profile = '';
+  if (exports) profiles.push((profile = mkdtempSync(join(tmpdir(), `tycho-peaks-${test.name}-`))));
+  const context = exports ? await chromium.launchPersistentContext(profile, options) : await browser.newContext(options);
   if (test.totals) await context.addInitScript(logTotalsSql);
   // An export saves by the download, with no dialog to press.
   await context.addInitScript(() => {
     delete (globalThis as { showSaveFilePicker?: unknown }).showSaveFilePicker;
   });
-  const page = await context.newPage();
+  const page = context.pages()[0] ?? (await context.newPage());
   const errors: string[] = [];
   page.on('console', (message) => message.type() === 'error' && errors.push(message.text()));
   try {
     await page.goto(url.href);
     await waitMark(page, 'tycho:engine-locked', 0, TIMEOUT);
+    const worker = exports ? await catchModule(page) : null;
     const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('#first [data-action=pick]')]);
     await chooser.setFiles(path);
     await page.waitForFunction((name) => (globalThis as CheckGlobal).__tychoView?.source.name === name, basename(path), { timeout: TIMEOUT });
@@ -326,6 +349,7 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
     // A setup step's notice dismissed, so the one read after is the build's.
     if (await page.$('[data-notice] [aria-label=Dismiss]')) await page.click('[data-notice] [aria-label=Dismiss]');
     const before = await both(page);
+    const heapBefore = worker ? await heapBytes(worker) : null;
     const readings: { at: number; counted: number; tables: number; totals: boolean }[] = [];
     const totalsRunning = () =>
       page.evaluate(() => (globalThis as CheckGlobal).__tychoViews?.tasks.some((task) => task.kind === 'totals' && task.running) ?? false);
@@ -379,6 +403,11 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
     let base = before;
     let measured = readings;
     let heap: number | null = null;
+    if (worker) {
+      const now = await heapBytes(worker);
+      if (heapBefore == null || now == null) throw new Error("DuckDB's module wasn't caught from a read");
+      heap = (now - heapBefore) / MIB;
+    }
     if (test.totals) {
       const first = readings.findIndex((reading) => reading.totals);
       // One refused at its turn runs nothing to read.
@@ -391,6 +420,8 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
       // names tables another page doesn't have.
       if (sql && !sql.includes('tycho_view.') && !sql.includes('tycho_csv.')) heap = await heapGrowth(browser, path, sql);
     }
+    // An export's heap is judged where its writer is what grew it.
+    const judged = exports && test.build !== 'export jsonl' ? null : heap;
     const peak = Math.max(base.counted, ...measured.map((reading) => reading.counted));
     const peakTables = Math.max(base.tables, ...measured.map((reading) => reading.tables));
     const kept = test.totals ? 0 : after.tables - before.tables;
@@ -406,7 +437,7 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
     }
     const line =
       `${test.name.padEnd(20)} ${rows.slice(0, 34).padEnd(34)} ${f(base.counted)} ${f(peak)} ${f(over)} ${f(peakTables - base.tables)} ${f(kept)} ${(over / Math.max(kept, 1)).toFixed(1).padStart(6)} ${String(measured.length).padStart(4)} ${took.toFixed(1).padStart(6)}` +
-      (estimated != null ? ` ${f(estimated / MIB)}${Math.max(over, heap ?? 0) > estimated / MIB ? ' OVER' : ''}` : '') +
+      (estimated != null ? ` ${f(estimated / MIB)}${Math.max(over, judged ?? 0) > estimated / MIB ? ' OVER' : ''}` : '') +
       (heap != null ? `  heap +${heap.toFixed(0)} MiB` : '') +
       (notice ? `  notice: ${notice.slice(0, 120)}` : '') +
       (errors.length ? `  errors: ${errors[0]!.slice(0, 120)}` : '');
@@ -418,9 +449,10 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
     if (estimate && refused !== !!test.refused) {
       return refused ? `${test.name}: refused at its admission, so not measured` : `${test.name}: built, where its admission should refuse it`;
     }
+    if (exports && !refused && !/^Sent /.test(notice)) return `${test.name}: not saved: ${notice.slice(0, 200)}`;
     if (!refused && notice.startsWith('the view failed')) return `${test.name}: ${notice.slice(0, 200)}`;
     if (estimate && !refused && estimated == null) return `${test.name}: no estimate read from its task`;
-    const worst = Math.max(over, heap ?? 0);
+    const worst = Math.max(over, judged ?? 0);
     return estimated != null && worst > estimated / MIB ? `${test.name}: peak ${worst.toFixed(0)} MiB over its estimate of ${(estimated / MIB).toFixed(0)}` : null;
   } finally {
     await context.close();
@@ -428,6 +460,7 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
 }
 
 const browser = await chromium.launch();
+const profiles: string[] = [];
 const failures: string[] = [];
 try {
   console.log(
@@ -444,5 +477,6 @@ try {
 } finally {
   await browser.close();
 }
+if (profiles.length) console.log(`\nLeft on disk (${profiles.length}); remove them when done:\n${profiles.map((dir) => `  ${dir}`).join('\n')}`);
 console.log(failures.length ? `\nFAIL: ${failures.length}` : '\nPASS');
 process.exit(failures.length ? 1 : 0);

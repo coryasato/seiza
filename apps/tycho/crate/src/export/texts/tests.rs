@@ -41,7 +41,7 @@ fn only_columns_that_can_hold_a_float_are_counted() {
     ];
     let columns: Vec<Column> = none.iter().map(|name| column_of(name, name)).collect();
     assert_eq!(count_sql("w", &columns), None);
-    assert_eq!(Texts::uncounted(&columns), Texts::None);
+    assert!(!Texts::holding(&columns));
     for data_type in [
         "FLOAT",
         "DOUBLE",
@@ -52,7 +52,7 @@ fn only_columns_that_can_hold_a_float_are_counted() {
     ] {
         let columns = [column_of("id", "BIGINT"), column_of("x", data_type)];
         assert!(count_sql("w", &columns).is_some(), "{data_type}");
-        assert_eq!(Texts::uncounted(&columns), Texts::Uncounted, "{data_type}");
+        assert!(Texts::holding(&columns), "{data_type}");
     }
 }
 

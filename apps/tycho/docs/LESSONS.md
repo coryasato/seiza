@@ -2274,3 +2274,12 @@ Results: no results note (Tycho records no measurements); the evidence is B1 to 
 - **A command's answer was guessed from what changed.** The page has kept the last answer with its command since M34; the two checks read the notice or the newest entry instead, which another step can draw. The same line sent twice is told apart by marking the answer already there.
 
 Results: no results note (Tycho records no measurements); the evidence is C1 to C3's lines in `PLAN.md`.
+
+## M40, part D: the workbench and the page (2026-12-22)
+
+- **The log moved nothing; an arrow's sort was added late.** The bug said a sort's entry moved to the end as it ended, and a typed `sort` never did. The one sort that showed it was a header arrow's, whose entry didn't exist until it landed. The rows' machine had carried that exception since it was written, with events, a flag, and model rules of its own; logging the press removed all of them.
+- **DuckDB's count of its memory can say 0 for an export that holds 82 MiB.** The text a JSONL line is built as isn't in it. The heap's growth showed it, and grew with the line's width, not the file's size: 716 MiB for lines of 65 kB. The same reading found the Parquet export of lists over its reserve, which its counted peak had hidden.
+- **A check made before a build judged the wrong rows.** "Can this be sorted?" asked of the rows on screen, while a filter that keeps 1% of them was still building, refused a sort of a few rows. An arrow's press used to skip that check; making it a step like a typed `sort` gave it the typed one's fault too. The code review found it, and the reserve's: a width times a whole vector, for a view of five rows.
+- **A check's throwaway browser context keeps its storage in memory.** An export of ×3 as JSONL (1.3 GB) ended with "No space available" in the peaks script and nowhere else; a profile on disk mended it.
+
+Results: no results note (Tycho records no measurements); the evidence is D1 to D3's lines in `PLAN.md`.

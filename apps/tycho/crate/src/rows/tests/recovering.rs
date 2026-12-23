@@ -653,9 +653,9 @@ fn a_view_that_is_down_answers_a_step_with_nothing() {
             entry,
             rows: rows(&["B"], None),
         },
-        Event::Arrow {
-            sort: Some(by("s")),
-            pressed: true,
+        Event::Unsorted {
+            entry,
+            rows: Rows::default(),
         },
         Event::Back {
             entry: 0,
@@ -1769,24 +1769,18 @@ fn an_arrows_sort_goes_with_rows_that_cant_be_built_again() {
     let mut bench = Bench::new(vec![filtered_and_sorted()]);
     bench.restarted();
     let view = &mut bench.views[0];
-    view.send(Event::Arrow {
-        sort: None,
-        pressed: true,
-    });
+    view.arrow(None);
     view.fail(FULL);
     assert_eq!(view.machine.rest(), Some(&Rest::Failed(FULL.into())));
     assert_eq!(view.controller, rows(&["A"], Some("s")));
-    assert!(view.running.is_empty() && !view.machine.arrow());
+    assert!(view.running.is_empty());
 
     // Carried by a step that changed no rows: kept over them as they
     // were.
     let mut bench = Bench::new(vec![filtered_and_sorted()]);
     bench.restarted();
     let view = &mut bench.views[0];
-    view.send(Event::Arrow {
-        sort: None,
-        pressed: true,
-    });
+    view.arrow(None);
     let hide = view.step(rows(&["A"], None));
     view.fail(FULL);
     assert_eq!(view.machine.rest(), Some(&Rest::Failed(FULL.into())));
@@ -1802,10 +1796,7 @@ fn a_blamed_copy_fails_as_it_would_have_over_rows_that_had_their_table() {
     // marked without a table.
     let stopped = |blamed: bool| {
         let mut view = World::file();
-        view.send(Event::Arrow {
-            sort: Some(by("t")),
-            pressed: true,
-        });
+        view.arrow(Some(by("t")));
         view.step(rows(&[], Some("t")));
         if blamed {
             let mut bench = Bench::new(vec![view]);

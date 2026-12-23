@@ -1142,6 +1142,23 @@ fn a_measuring_tasks_line_says_what_it_is_measured_for() {
 }
 
 #[test]
+fn a_counting_tasks_line_says_what_it_counts_and_why() {
+    let counting = Said::Counting {
+        name: "gcat-all-rows.jsonl".into(),
+    };
+    assert_eq!(
+        counting.words(),
+        r#"Counting any NaN and infinity in "gcat-all-rows.jsonl" before it's written"#
+    );
+    assert_eq!(
+        counting.task_line(),
+        "Counting any NaN and infinity first: they're written as text"
+    );
+    assert_eq!(counting.notice(), None);
+    assert_eq!(counting.news(), None);
+}
+
+#[test]
 fn a_saving_tasks_line_names_its_file_bare_where_its_entry_quotes_it() {
     let saving = Said::Saving {
         name: "gcat-all-rows.csv".into(),

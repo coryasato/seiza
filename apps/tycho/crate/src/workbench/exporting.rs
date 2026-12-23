@@ -45,6 +45,7 @@ use crate::export::machine::{
     self, Admission, Answer, Effect, Effects, Estimates, Estimating, Event, ExportId, Failure,
     Machine, Name, Pick, Press, Sample, Save, Stage, Stored,
 };
+use crate::export::texts::Texts;
 use crate::export::{self, Estimate, ExportView, Format, Said, Storage, Target};
 use crate::log::{Origin, Reply};
 use crate::task::{Kind, Progress, TaskId};
@@ -122,6 +123,10 @@ struct Run {
     counted: Cell<bool>,
     /// The view's rows as they stood at its turn: what it writes.
     rows: Option<Key>,
+    /// Whether those rows are read from the opened file as it's written,
+    /// not from a table DuckDB holds: a write that fails is then held
+    /// against the file's bytes ([`Workbench::export_failed`]).
+    reads: bool,
     /// DuckDB's request in flight, for its cancel.
     request: Rc<Cell<Option<seiza_duckdb::RequestId>>>,
     /// Canceled by its Stop: a read of several queries sends no more.
@@ -301,6 +306,7 @@ impl Workbench {
             task: None,
             counted: Cell::new(false),
             rows: None,
+            reads: false,
             request: Rc::new(Cell::new(None)),
             canceled: Rc::new(Cell::new(false)),
             bytes: None,
@@ -407,6 +413,8 @@ impl Workbench {
             Effect::Queue => self.queue_export(id, cx),
             Effect::Admit => self.admit_export(id, cx),
             Effect::Measure => self.measure_export(id, cx),
+            Effect::Reserve(estimate) => self.reserve_export(id, estimate, cx),
+            Effect::Count => self.count_export(id, cx),
             Effect::Make(stored) => self.make_export(id, stored, cx),
             Effect::Register(stored) => {
                 let Some((db, path)) = self.stored_db(stored) else {
@@ -615,7 +623,7 @@ impl Workbench {
                 return;
             };
             let rows = table.read(cx).rows();
-            let build = self.export_build(view, format, controller, cx);
+            let build = self.export_build(view, format, controller, None, cx);
             let waiting = Said::Waiting { name: name.clone() };
             let run = &self.exports.runs[&id];
             let entry = self.log.note(
@@ -699,9 +707,23 @@ impl Workbench {
         };
         let view = machine.view();
         let engine = cx.global::<seiza_duckdb::Engine>().clone();
-        let estimate = self.tasks.get(task).map_or(0, |task| task.estimate);
+        // By what's known at its turn, not at its press.
+        let mut estimate = self.export_peak(id, None, cx);
+        self.tasks.set_estimate(task, estimate);
         cx.spawn(async move |this, cx| {
-            let admitted = Workbench::admit(this.clone(), engine, task, estimate, cx).await;
+            let admitted = loop {
+                let admitted =
+                    Workbench::admit(this.clone(), engine.clone(), task, estimate, cx).await;
+                // Its size learned meanwhile may need more.
+                let needs = this
+                    .update(cx, |this, cx| this.export_peak(id, None, cx))
+                    .unwrap_or(0);
+                if admitted.is_err() || needs <= estimate {
+                    break admitted;
+                }
+                estimate = needs;
+                let _ = this.update(cx, |this, _| this.tasks.set_estimate(task, estimate));
+            };
             let room = match admitted {
                 Ok(()) => page::room().await,
                 Err(_) => None,
@@ -719,6 +741,48 @@ impl Workbench {
         .detach();
     }
 
+    /// Export `id`'s size is measured: admitted again where the peak it
+    /// gives is over the one it was admitted by (a JSONL file's, whose
+    /// lines were taken as wide as the file's own rows until then).
+    fn reserve_export(&mut self, id: ExportId, measured: Estimate, cx: &mut Context<Self>) {
+        let Some(task) = self.exports.runs.get(&id).and_then(|run| run.task) else {
+            return;
+        };
+        let had = self.tasks.get(task).map_or(0, |task| task.estimate);
+        let estimate = self.export_peak(id, Some(measured), cx);
+        if estimate <= had {
+            return self.export_event(id, Event::Reserved(Ok(())), cx);
+        }
+        self.tasks.set_estimate(task, estimate);
+        let engine = cx.global::<seiza_duckdb::Engine>().clone();
+        cx.spawn(async move |this, cx| {
+            let admitted = Workbench::admit(this.clone(), engine, task, estimate, cx).await;
+            let _ = this.update(cx, |this, cx| {
+                let event = Event::Reserved(match admitted {
+                    Err(_) if this.engine_went_down(cx) => Err(Failure::Down),
+                    admitted => admitted.map_err(Failure::Error),
+                });
+                this.export_event(id, event, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Export `id`'s peak as its view stands, in bytes, its size `measured`
+    /// where it measured one ([`Workbench::export_build`]).
+    fn export_peak(&self, id: ExportId, measured: Option<Estimate>, cx: &App) -> u64 {
+        let (Some(machine), Some(run)) =
+            (self.exports.machines.get(id), self.exports.runs.get(&id))
+        else {
+            return 0;
+        };
+        self.view_parts(machine.view())
+            .map_or(0, |(_, controller)| {
+                self.export_build(machine.view(), run.format, controller, measured, cx)
+                    .estimate()
+            })
+    }
+
     /// What export `id`'s admission found: the rows it writes, kept for
     /// its `COPY`, and its estimate for them where it's known.
     fn admission(
@@ -731,6 +795,10 @@ impl Workbench {
         let key = self.export_key(view, cx).map_err(Failure::Error)?;
         let storage = room.unwrap_or(Storage::None);
         self.exports.storage = Some(storage);
+        // Over a remote file's own rows the count would fetch its columns
+        // a second time; a sort's copy and a grouping's table are held.
+        let reads = self.reads_file_rows(view, cx);
+        let fetches = reads && self.reads_remote(view, cx);
         let run = self
             .exports
             .runs
@@ -741,10 +809,13 @@ impl Workbench {
             .estimating
             .known(&key)
             .and_then(|estimates| estimates.of(run.format));
+        let holds = run.format == Format::Jsonl && Texts::holding(&key.columns);
         run.rows = Some(key);
+        run.reads = reads;
         Ok(Admission {
             estimate,
             room: storage,
+            count: machine::Count::of(holds, fetches),
         })
     }
 
@@ -768,15 +839,79 @@ impl Workbench {
             let unread = Failure::Error(UNREAD.into());
             return self.export_event(id, Event::Measured(Err(unread)), cx);
         };
+        cx.spawn(async move |this, cx| {
+            let estimates = reads.await;
+            request.set(None);
+            let _ = this.update(cx, |this, cx| match estimates.of(format) {
+                Some(estimate) => this.export_event(id, Event::Measured(Ok(estimate)), cx),
+                None => {
+                    // A sorted view's Parquet figure is the file's footer's.
+                    let reads = this
+                        .export_view_of(id)
+                        .is_some_and(|view| this.reads_file(view, cx));
+                    let failed = |failure| Event::Measured(Err(failure));
+                    this.export_failed(id, reads, UNREAD.into(), failed, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// A step of export `id`'s failed in DuckDB, `why`: where it `reads`
+    /// the opened file, held against the file's bytes first, since each
+    /// browser says in words of its own that they changed. Its event is
+    /// `event` of what came of it, DuckDB's state read as it's sent.
+    fn export_failed(
+        &mut self,
+        id: ExportId,
+        reads: bool,
+        why: String,
+        event: impl FnOnce(Failure) -> Event + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = if reads { self.kept_changed() } else { None };
+        cx.spawn(async move |this, cx| {
+            let changed = match changed {
+                Some((file, changed)) => changed.await.then_some(file),
+                None => None,
+            };
+            let _ = this.update(cx, |this, cx| {
+                let failure = if this.engine_went_down(cx) {
+                    Failure::Down
+                } else {
+                    changed.map_or(Failure::Error(why), Failure::Changed)
+                };
+                this.export_event(id, event(failure), cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Its values written as text counted over the rows its `COPY` writes
+    /// (`export::texts`), in the background lane; canceled by its Stop.
+    fn count_export(&mut self, id: ExportId, cx: &mut Context<Self>) {
+        let Some(run) = self.exports.runs.get(&id) else {
+            return;
+        };
+        let counted = run.rows.as_ref().and_then(|key| {
+            let sql = export::texts::count_sql(&key.whole, &key.columns)?;
+            Some((sql, key.columns.clone()))
+        });
+        let Some((sql, columns)) = counted else {
+            return self.export_event(id, Event::Counted(Ok(Texts::None)), cx);
+        };
+        let request = run.request.clone();
+        let engine = cx.global::<seiza_duckdb::Engine>().clone();
+        let (sent, answer) = engine.query_background(&sql);
+        request.set(Some(sent));
         self.export_answer(
             id,
-            reads,
-            move |this, estimates, cx| {
+            answer,
+            move |this, answer, cx| {
                 request.set(None);
-                Event::Measured(match estimates.of(format) {
-                    Some(estimate) => Ok(estimate),
-                    None if this.engine_went_down(cx) => Err(Failure::Down),
-                    None => Err(Failure::Error(UNREAD.into())),
+                Event::Counted(match answer {
+                    Ok(read) => Texts::read(&read, &columns).map_err(Failure::Error),
+                    Err(error) => Err(this.engine_failure(error, cx)),
                 })
             },
             cx,
@@ -850,7 +985,7 @@ impl Workbench {
         let sql = export::copy_sql(whole, columns, run.format, &db, target);
         let engine = cx.global::<seiza_duckdb::Engine>().clone();
         let (sent, answer) = engine.query_background(&sql);
-        let request = run.request.clone();
+        let (request, reads) = (run.request.clone(), run.reads);
         request.set(Some(sent));
         cx.spawn(async move |this, cx| {
             let answer = answer.await;
@@ -870,10 +1005,15 @@ impl Workbench {
                 if let Some(bytes) = wrote {
                     this.export_event(id, Event::Wrote(bytes), cx);
                 }
-                let copied = answer
-                    .map(drop)
-                    .map_err(|error| this.engine_failure(error, cx));
-                this.export_event(id, Event::Copied(copied), cx);
+                let failure = match answer {
+                    Ok(_) => return this.export_event(id, Event::Copied(Ok(())), cx),
+                    Err(error) => this.engine_failure(error, cx),
+                };
+                let failed = |failure| Event::Copied(Err(failure));
+                match failure {
+                    Failure::Error(why) => this.export_failed(id, reads, why, failed, cx),
+                    failure => this.export_event(id, failed(failure), cx),
+                }
             });
         })
         .detach();
@@ -956,13 +1096,16 @@ impl Workbench {
                         export::task_reads(name, *done, *estimate),
                     );
                 }
-                Said::Measuring { .. } | Said::Saving { .. } => {
+                Said::Measuring { .. } | Said::Counting { .. } | Said::Saving { .. } => {
                     self.tasks.set_progress(task, None, said.task_line());
                 }
                 _ => {}
             }
         }
-        let error = matches!(said, Said::Failed { .. } | Said::Unmeasured { .. });
+        let error = matches!(
+            said,
+            Said::Failed { .. } | Said::Unmeasured { .. } | Said::Changed { .. }
+        );
         let words = said.words();
         self.log.wrote(entry, said.lines());
         self.log.settle(
@@ -1008,12 +1151,15 @@ impl Workbench {
     }
 
     /// An export's peak (`peak::Build::Export`): a Parquet file's row
-    /// group as wide as the columns it writes.
+    /// group as wide as the columns it writes, a JSONL file's lines as wide
+    /// as its size has them (`measured`, or its estimate), or as its columns
+    /// are where none is known.
     fn export_build(
         &self,
         view: ViewId,
         format: Format,
         controller: &crate::view::Controller,
+        measured: Option<Estimate>,
         cx: &App,
     ) -> crate::peak::Build {
         use crate::view_rows::RowSource as _;
@@ -1024,6 +1170,18 @@ impl Workbench {
         });
         let parquet_row = (format == Format::Parquet)
             .then(|| crate::peak::row_bytes(&controller.sql_columns(), bytes));
+        let jsonl = (format == Format::Jsonl).then(|| {
+            let key = self.export_key(view, cx).ok();
+            let estimate = measured.or_else(|| self.exports.estimating.known(&key?)?.of(format));
+            let rows = self
+                .view_parts(view)
+                .map_or(0, |(table, _)| table.read(cx).rows());
+            let bytes = estimate.map_or_else(
+                || crate::peak::row_bytes(&controller.sql_columns(), bytes),
+                |estimate| estimate.judged() / rows.max(1),
+            );
+            crate::peak::Lines { rows, bytes }
+        });
         // "Show all rows"' condition holds every row it reads once more,
         // each its whole row.
         let condition = matches!(controller.of(), Some(crate::view::Of::AllRows { .. }))
@@ -1031,6 +1189,7 @@ impl Workbench {
         let row_bytes = crate::peak::row_bytes(controller.columns(), bytes);
         crate::peak::Build::Export {
             parquet_row,
+            jsonl,
             row_bytes,
             condition,
         }

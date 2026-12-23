@@ -426,6 +426,17 @@ impl Workbench {
         self.recovering.kept = Some(kept);
     }
 
+    /// Whether the bytes of the open file, one from the device, are no
+    /// longer those opened: its name, and the read that says so. None where
+    /// nothing can tell (a URL, or its first hash not read yet).
+    pub(super) fn kept_changed(&self) -> Option<(String, impl Future<Output = bool> + 'static)> {
+        let kept = self.recovering.kept.as_ref()?;
+        let (before, file) = (kept.fingerprint?, kept.file()?.clone());
+        Some((kept.name.to_string(), async move {
+            !fingerprint(&file).await.is_ok_and(|now| now == before)
+        }))
+    }
+
     /// The file kept is the sample.
     pub(super) fn kept_is_sample(&mut self) {
         if let Some(kept) = &mut self.recovering.kept {

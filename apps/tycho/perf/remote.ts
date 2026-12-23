@@ -134,12 +134,14 @@
 // - `sorted`: on x3, an export queued behind a sort asked and not pressed,
 //   the sort's ask closed: the export asks at its turn, nothing read, its
 //   press held to its figure; an export once the sort's copy is in, nothing
-//   asked or read; a sorted, filtered view's profile and question asking by
+//   asked or read, as JSONL too, its values counted from the copy; a
+//   sorted, filtered view's profile and question asking by
 //   what they read (the file, not the copy).
 // - `held`: on x27, `e > 0.95`'s pages held for the ask in the table's
 //   place: Share's Parquet item says its size from the footer, nothing
 //   read; an export as CSV asks as its task is, and its press measures it
-//   at its turn (its first rows read under the same ask), then saves it.
+//   at its turn (its first rows read under the same ask), then saves it;
+//   as JSONL alike, its values written as text said uncounted.
 // - `pivot`: on x27, the group editor's Pivot field past the line: its
 //   values unread, in its words; Pivot's task asks.
 // - `queued`: on x27, a view's filter and a grouping each queued behind
@@ -1870,6 +1872,14 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       const asking = await page.locator('[data-fetch]').count();
       file = await download.catch(() => null);
       say('an export of a sorted view whose copy is in: saved, nothing asked, nothing read', asking === 0 && !!file && bytesAsked() - from < 2e6, { asking, file: file?.suggestedFilename(), fetched: bytesAsked() - from });
+      // As JSONL: its values written as text counted from the copy.
+      const counted = sent.length;
+      from = bytesAsked();
+      download = page.waitForEvent('download', { timeout: 5 * TIMEOUT });
+      await command(page, 'export jsonl');
+      file = await download.catch(() => null);
+      const counts = sent.slice(counted).filter((q) => / AS n0_0\b/.test(q.sql)).length;
+      say('…as JSONL, counted from the copy, nothing read', !!file && /\.jsonl$/.test(file.suggestedFilename()) && counts === 1 && bytesAsked() - from < 2e6, { file: file?.suggestedFilename(), counts, fetched: bytesAsked() - from });
       await bound.settled(page);
       // A profile and a question of a sorted view (filtered, so the
       // condition's column counts too) ask by what they read: the file.
@@ -1947,6 +1957,20 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       const file = await download.catch(() => null);
       clearInterval(watching);
       say('…measured at its turn under its ask, then saved', !!file && /\.csv$/.test(file.suggestedFilename()) && lines.some((l) => /^Measuring its size first/.test(l)), { file: file?.suggestedFilename(), lines });
+      await bound.settled(page);
+      // As JSONL: asked alike, its values never counted, since the count
+      // would read the file a second time.
+      bound.begin('an export as JSONL, asked', null);
+      const counted = sent.length;
+      await command(page, 'export jsonl');
+      const askedLines = await until("the export's ask", () => notice(page), (t) => !!t?.startsWith('This export reads'), 15_000).catch(() => notice(page));
+      bound.begin('the JSONL export, pressed', figure(await text(page, '[data-fetch]')));
+      const saving = page.waitForEvent('download', { timeout: 5 * TIMEOUT });
+      await pressWhenPressable(page, '[data-fetch]');
+      const jsonl = await saving.catch(() => null);
+      const saidLines = await until('its end in the notice', () => notice(page), (t) => !!t?.startsWith('Sent '), 15_000).catch(() => notice(page));
+      const counts = sent.slice(counted).filter((q) => / AS n0_0\b/.test(q.sql)).length;
+      say('its JSONL export asks, is saved, and says its values were not counted', !!askedLines?.startsWith('This export reads') && !!jsonl && counts === 0 && !!saidLines?.includes("Any NaN or infinity was written as text. They weren't counted."), { askedLines, file: jsonl?.suggestedFilename(), saidLines, counts });
       await bound.settled(page);
     },
   },

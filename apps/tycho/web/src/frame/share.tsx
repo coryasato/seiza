@@ -1,17 +1,18 @@
 /**
- * Share, in the top bar at the right (Export 1 to 3, 5, 8, and 9; "Share ·
+ * Share, in the top bar at the right (Export 1 to 3, 5, 8, 9, and 13 to 15; "Share ·
  * in the top bar" on the Views page; Context 3; Share 2 and 3): its items
  * act on the view in front, each with a line saying what it does. "Copy
  * link" is first, then "Copy as SQL" and the two "Copy context" items: each
  * writes the clipboard in the press's own task (`App.copy_link`,
  * `App.view_sql`, `App.context`) and says what became of it in its own
  * line; a refused context is kept nowhere. A view too large for a link
- * says so in Copy link's line before the press, and the item takes none. "Export as CSV" and "Export as
- * Parquet" run the command a click runs (`export csv`), the one path the
- * bar's command takes. An item refused for its size (no room in the
+ * says so in Copy link's line before the press, and the item takes none.
+ * "Export as CSV", "Export as Parquet", and "Export as JSONL" run the
+ * command a click runs (`export csv`), the one path the bar's command
+ * takes. An item refused for its size (no room in the
  * browser's storage, or over a private window's 100 MB) says so in its
  * line and opens the panel: the file's facts, why, and the ways around it
- * as presses (the other format, "Copy as SQL"). At a phone, Share is the
+ * as presses (another format, "Copy as SQL"). At a phone, Share is the
  * top bar's icon and its menu a sheet. Every word of an item is the app's
  * (`crate/src/export.rs`, `Item`); what the export does then is the task's
  * (`tasks.tsx`) and the log's (`log.tsx`).
@@ -205,7 +206,7 @@ function Item({ icon, label, line, error, said, disabled, onPress, data }: { ico
 }
 
 /** The menu's items: "Copy link", "Copy as SQL", the two "Copy context"
- *  items, then the two formats. */
+ *  items, then the formats. */
 function Items({ state, panel, done }: { state: FrameState; panel: (format: ExportFormat) => void; done: () => void }) {
   const said = useCopied();
   // What "Copy as SQL" said since the menu opened, in its line.

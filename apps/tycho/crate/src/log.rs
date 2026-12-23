@@ -991,9 +991,9 @@ impl Log {
     }
 
     /// A sort's step taken in view `view`, shown or not, whose controller
-    /// has it already (a sort's Stop that is the visitor's own step,
-    /// `crate::rows::Machine::sort_step`): "Clear the sort", or "Sort by
-    /// *column*". Its id.
+    /// has it already (a header arrow's press, or a sort's Stop that is
+    /// the visitor's own step, `crate::rows::Machine::sort_step`): "Clear
+    /// the sort", or "Sort by *column*". Its id.
     pub fn sorted(&mut self, view: ViewId, controller: &Controller, at: f64) -> u32 {
         let (command, words) = sort_words(controller, controller.sort());
         let showing = std::mem::replace(&mut self.showing, view);
@@ -1007,6 +1007,15 @@ impl Log {
         );
         self.showing = showing;
         id
+    }
+
+    /// A header arrow's press refused whole, before any build: its words
+    /// and `why`, from view `view`, no way back. `next` holds its sort.
+    pub fn sort_refused(&mut self, view: ViewId, next: &Controller, why: String, at: f64) {
+        let (command, words) = sort_words(next, next.sort());
+        let showing = std::mem::replace(&mut self.showing, view);
+        self.note(Some(command), words, Reply::Error(why), Origin::Click, at);
+        self.showing = showing;
     }
 
     /// The id the next entry gets: a view's rows are told it with each
@@ -1056,12 +1065,12 @@ impl Log {
                 rows,
                 count,
             } => {
-                let (command, words) = self.added_words(step, with.controller);
+                let words = self.added_words(step);
                 let mut state = with.controller.view();
                 state.filters.clone_from(&rows.filters);
                 state.sort.clone_from(&rows.sort);
                 let reply = Reply::shown(with.controller, *count);
-                self.add(*id, *again, *from, command, words, reply, state, with);
+                self.add(*id, *again, *from, words, reply, state, with);
             }
             _ => return false,
         }
@@ -1080,7 +1089,6 @@ impl Log {
         id: u32,
         again: bool,
         from: crate::rows::From,
-        command: Option<String>,
         words: String,
         reply: Reply,
         state: ViewState,
@@ -1108,7 +1116,7 @@ impl Log {
         let taken =
             named.map(|entry| (entry.from, entry.came_from.filter(|_| entry.from.is_none())));
         let showing = std::mem::replace(&mut self.showing, with.view);
-        self.push(command, words, reply, Origin::Click, with.at, Some(state));
+        self.push(None, words, reply, Origin::Click, with.at, Some(state));
         if let (Some((from, came_from)), Some(last)) = (taken, self.entries.last_mut()) {
             last.from = from;
             last.came_from = came_from;
@@ -1116,16 +1124,12 @@ impl Log {
         self.showing = showing;
     }
 
-    /// The command and the words of a step a view's rows added.
-    fn added_words(
-        &self,
-        step: &crate::rows::Added,
-        controller: &Controller,
-    ) -> (Option<String>, String) {
+    /// The words of a step a view's rows added, which no command writes.
+    fn added_words(&self, step: &crate::rows::Added) -> String {
         use crate::rows::Added;
 
         match step {
-            Added::StoppedBack => (None, STOPPED_BACK.to_owned()),
+            Added::StoppedBack => STOPPED_BACK.to_owned(),
             Added::CouldntGoBack { to, why } => {
                 let named = self
                     .entries
@@ -1133,29 +1137,12 @@ impl Log {
                     .find(|entry| entry.id == *to)
                     .map(|entry| lowercase_first(&entry.words.replace('\n', ", ")))
                     .unwrap_or_default();
-                (
-                    None,
-                    format!("Couldn't go back to {named}: {why}. The rows stayed as they were"),
-                )
+                format!("Couldn't go back to {named}: {why}. The rows stayed as they were")
             }
-            Added::CouldntKeepSort { sort, why } => (
-                None,
-                format!(
-                    "Couldn't keep the sort by {}: {why}. The rows are unsorted",
-                    crate::command::said(&sort.column)
-                ),
+            Added::CouldntKeepSort { sort, why } => format!(
+                "Couldn't keep the sort by {}: {why}. The rows are unsorted",
+                crate::command::said(&sort.column)
             ),
-            Added::Sorted { sort } => {
-                let sort = sort.as_ref().and_then(|sort| {
-                    let index = controller
-                        .columns()
-                        .iter()
-                        .position(|column| column.name == sort.column)?;
-                    Some((index, sort.direction))
-                });
-                let (command, words) = sort_words(controller, sort);
-                (Some(command), words)
-            }
         }
     }
 
@@ -1908,10 +1895,8 @@ mod tests {
             let showing = self.log.shown();
             self.log.show(self.view);
             assert_eq!(self.log.current_id(), self.machine.current());
-            if !self.machine.arrow() {
-                let state = self.log.current().unwrap().view.clone().unwrap();
-                assert_eq!(crate::rows::Rows::of(&state), self.rows());
-            }
+            let state = self.log.current().unwrap().view.clone().unwrap();
+            assert_eq!(crate::rows::Rows::of(&state), self.rows());
             self.log.show(showing);
         }
 

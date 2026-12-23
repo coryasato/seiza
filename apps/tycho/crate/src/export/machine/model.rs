@@ -25,8 +25,12 @@
 //! - **No turn ends while DuckDB is down, nor any other export's,** and an
 //!   export DuckDB's stop forgot ends none: no next task starts on a
 //!   stopped engine. Every other export given its turn ends it once.
-//! - **Nothing is sent after a Stop** (a measure, a make, a registration,
+//! - **Nothing is sent after a Stop** (a measure, a count, a make, a registration,
 //!   a `COPY`, a read out, a save), nor to DuckDB while it's down.
+//! - **What was counted is what's said:** an export saved or handed over
+//!   says its count's answer, that it wasn't counted where the count
+//!   failed or was left out, or nothing where nothing was to count, and
+//!   its kept copy's "no longer kept" says the same.
 //! - **A stop after DuckDB let go of the file leaves the save alone:**
 //!   nothing removed, settled, or ended until the save answers, and its
 //!   end is the save's.
@@ -130,6 +134,8 @@ enum Await {
     Pick,
     Admit,
     Measure,
+    Reserve,
+    Count,
     Make,
     Register,
     Copy,
@@ -191,9 +197,11 @@ struct Seen {
     /// DuckDB holds a name of its file: registered, or written in its
     /// memory, and not let go.
     duckdb: bool,
-    /// Stopped with a measuring read or a `COPY` in flight: a cancel is
-    /// due.
+    /// Stopped with a measuring read, a count, or a `COPY` in flight: a
+    /// cancel is due.
     cancel_due: bool,
+    /// What it must say of its values written as text.
+    texts: Texts,
 }
 
 impl Seen {
@@ -477,7 +485,8 @@ impl Model {
             .collect();
         for id in ids {
             let in_flight = self.awaiting.iter().any(|awaited| {
-                awaited.id == id && matches!(awaited.what, Await::Measure | Await::Copy)
+                awaited.id == id
+                    && matches!(awaited.what, Await::Measure | Await::Count | Await::Copy)
             });
             if let Some(seen) = self.seen.get_mut(&id) {
                 seen.stopped = true;
@@ -508,6 +517,8 @@ impl Model {
                 Failure::Down
             } else if how == 6 && seen.canceled {
                 Failure::Canceled
+            } else if how == 7 && matches!(awaited.what, Await::Measure | Await::Copy) {
+                Failure::Changed("gcat.parquet".into())
             } else {
                 Failure::Error("it failed".into())
             }
@@ -529,6 +540,15 @@ impl Model {
                 _ => Pick::Canceled,
             }),
             Await::Admit if ok => Event::Admitted(Ok(Admission {
+                count: {
+                    let count = [Count::Read, Count::None, Count::LeftOut][(id.0 as usize) % 3];
+                    if count == Count::LeftOut
+                        && let Some(seen) = self.seen.get_mut(&id)
+                    {
+                        seen.texts = Texts::Uncounted;
+                    }
+                    count
+                },
                 estimate: match how % 3 {
                     0 => Some(Estimate::Bytes(SMALL)),
                     1 => None,
@@ -543,6 +563,23 @@ impl Model {
                 SMALL
             }))),
             Await::Measure => Event::Measured(Err(failure())),
+            Await::Reserve if ok => Event::Reserved(Ok(())),
+            Await::Reserve => Event::Reserved(Err(failure())),
+            Await::Count => {
+                let counted = if ok {
+                    Ok(Texts::Counted(vec![super::super::texts::Written {
+                        column: "x".into(),
+                        values: u64::from(how) + 1,
+                        words: vec!["NaN"],
+                    }]))
+                } else {
+                    Err(failure())
+                };
+                if let Some(seen) = self.seen.get_mut(&id) {
+                    seen.texts = counted.clone().unwrap_or(Texts::Uncounted);
+                }
+                Event::Counted(counted)
+            }
             Await::Make if how < 7 => Event::Made(Ok(())),
             Await::Make => Event::Made(Err("no room".into())),
             Await::Register if ok => {
@@ -663,6 +700,14 @@ impl Model {
             }
             Effect::Admit => self.wait(id, Await::Admit),
             Effect::Measure => self.wait(id, Await::Measure),
+            Effect::Reserve(_) => self.wait(id, Await::Reserve),
+            Effect::Count => {
+                assert!(
+                    self.seen(id).stored.is_empty() && !self.seen(id).duckdb,
+                    "{id:?} counts with its file made"
+                );
+                self.wait(id, Await::Count);
+            }
             Effect::Make(stored) => {
                 assert!(
                     !self.stored.values().any(|life| *life == Life::Kept),
@@ -758,14 +803,17 @@ impl Model {
                         | Said::Stopped
                         | Said::Failed { .. }
                         | Said::Unmeasured { .. }
+                        | Said::Changed { .. }
                 );
+                if let Said::Saved { texts, .. } | Said::Sent { texts, .. } = &said {
+                    assert_eq!(*texts, seen.texts, "{owner:?} says what wasn't counted");
+                }
                 if seen.finals > 0 {
                     assert!(
                         matches!(
                             said,
                             Said::Sent {
                                 copy: Copy::Gone,
-                                texts: Texts::None,
                                 ..
                             }
                         ) && !seen.gone,
@@ -966,6 +1014,8 @@ fn down(what: Await) -> Event {
     match what {
         Await::Admit => Event::Admitted(Err(Failure::Down)),
         Await::Measure => Event::Measured(Err(Failure::Down)),
+        Await::Reserve => Event::Reserved(Err(Failure::Down)),
+        Await::Count => Event::Counted(Err(Failure::Down)),
         Await::Register => Event::Registered(Err(Failure::Down)),
         Await::Copy => Event::Copied(Err(Failure::Down)),
         Await::ReadOut => Event::ReadOut(Err(Failure::Down)),

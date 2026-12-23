@@ -81,7 +81,8 @@ enum Do {
     /// An action clearing a filter and setting the sort.
     ClearSort(usize, &'static str, &'static str),
     /// A header arrow's sort.
-    Arrow(usize, Option<&'static str>),
+    /// The table cleared a sort it refused.
+    Unsorted(usize),
     Undo(usize),
     /// The way back on the view's n-th entry that has one.
     Back(usize, usize),
@@ -188,7 +189,7 @@ impl Do {
             Do::FilterSort(..) => "filter_sort",
             Do::Swap(..) => "swap",
             Do::ClearSort(..) => "clear_sort",
-            Do::Arrow(..) => "arrow",
+            Do::Unsorted(..) => "unsorted",
             Do::Undo(..) => "undo",
             Do::Back(..) => "back",
             Do::Land(..) => "land",
@@ -367,7 +368,6 @@ struct Tally {
     couldnt_keep_sort: u64,
     /// Rows that landed under a refusal's line, which stayed.
     refusal_kept: u64,
-    arrows_landed: u64,
     closed_itself: u64,
     parked_compared: u64,
     undone: u64,
@@ -399,7 +399,7 @@ struct Tally {
 const KINDS: [&str; 23] = [
     "opened",
     "a step",
-    "an arrow",
+    "unsorted",
     "back",
     "index in",
     "copy in",
@@ -438,7 +438,6 @@ impl Tally {
         self.rewritten += other.rewritten;
         self.couldnt_keep_sort += other.couldnt_keep_sort;
         self.refusal_kept += other.refusal_kept;
-        self.arrows_landed += other.arrows_landed;
         self.closed_itself += other.closed_itself;
         self.parked_compared += other.parked_compared;
         self.undone += other.undone;
@@ -458,7 +457,7 @@ impl Tally {
         let mut said = format!(
             "{} events, {} jobs; a copy joined {} times, two tables on one copy after {} events; \
              steps added: {} stopped going back, {} couldn't go back ({} rewritten), {} couldn't \
-             keep the sort, {} an arrow's; rows landed under a refusal's line {} times; {} views \
+             keep the sort; rows landed under a refusal's line {} times; {} views \
              closed themselves; parked compared {} times, undo chains {}; filters as sets: {} \
              asked in another order at rest, {} views opened on several, {} with one named \
              twice, {} switched to ({} in another order); a task's table: {} views opened on \
@@ -473,7 +472,6 @@ impl Tally {
             self.rewritten,
             self.couldnt_keep_sort,
             self.refusal_kept,
-            self.arrows_landed,
             self.closed_itself,
             self.parked_compared,
             self.undone,
@@ -926,14 +924,17 @@ impl Model {
                 rows.filters.retain(|kept| kept.column != out);
                 rows.sort = Some(by(sort));
             }),
-            Do::Arrow(view, sort) => {
-                if self.open(view) && !self.refused_down(view) {
-                    self.send(
+            Do::Unsorted(view) => {
+                // Told only where the table had a sort to clear
+                // (`Workbench::arrow_pressed`).
+                let sorted = self.views.get(view).is_some_and(|view| {
+                    view.machine.asked().sort.is_some() && !view.machine.is_unmade()
+                });
+                if sorted {
+                    self.asks(
                         view,
-                        Event::Arrow {
-                            sort: sort.map(by),
-                            pressed: true,
-                        },
+                        |rows| rows.sort = None,
+                        |entry, rows| Event::Unsorted { entry, rows },
                     );
                 }
             }
@@ -1145,6 +1146,16 @@ impl Model {
 
     /// A step of the visitor's: its entry, the controller, then the event.
     fn step(&mut self, view: usize, change: impl FnOnce(&mut Rows)) {
+        self.asks(view, change, |entry, rows| Event::Step { entry, rows });
+    }
+
+    /// A step's entry, and `event` of it to the view's machine.
+    fn asks(
+        &mut self,
+        view: usize,
+        change: impl FnOnce(&mut Rows),
+        event: impl FnOnce(EntryId, Rows) -> Event,
+    ) {
         if !self.open(view) || self.refused_down(view) {
             return;
         }
@@ -1161,7 +1172,7 @@ impl Model {
         self.landed.push(false);
         self.views[view].current = Some(entry);
         self.views[view].controller = rows.clone();
-        self.send(view, Event::Step { entry, rows });
+        self.send(view, event(entry, rows));
     }
 
     fn go_back(&mut self, view: usize, entry: EntryId) {
@@ -1614,7 +1625,6 @@ impl Model {
     /// A Stop of the visitor's, with what's held of every one.
     fn stop(&mut self, view: usize, event: Event, stopped: Stopped) -> Vec<Effect> {
         let before = self.before_stop(view);
-        let arrow = self.views[view].machine.arrow();
         // Rows with no table since the engine stopped, and nothing asked
         // beyond them: the log holds nothing a Stop could answer in.
         let bare = Self::bare(&self.views[view].machine);
@@ -1623,7 +1633,7 @@ impl Model {
             self.stopped_bare(view, &before, &stopped);
             return effects;
         }
-        self.answered(view, &before, arrow, &stopped, &effects);
+        self.answered(view, &before, &stopped, &effects);
         self.after_stop(view, before, stopped);
         effects
     }
@@ -1663,7 +1673,6 @@ impl Model {
         &self,
         view: usize,
         before: &(Rows, Rows, Stage),
-        arrow: bool,
         stopped: &Stopped,
         effects: &[Effect],
     ) {
@@ -1676,11 +1685,7 @@ impl Model {
                 matches!(stage, Stage::RowsCopy | Stage::SortCopy) && asked.sort.is_some()
             }
         };
-        // An arrow's sort stopped says nothing: no step asked it. Over
-        // rows with no table since the engine stopped, the build's Stop
-        // meets it too (they wait as rows to come).
-        let exempt = arrow && (matches!(stopped, Stopped::Sort) || self.again);
-        if !met || exempt || self.views[view].machine.is_closed() {
+        if !met || self.views[view].machine.is_closed() {
             return;
         }
         let said = effects.iter().any(|effect| {
@@ -1792,7 +1797,7 @@ impl Model {
         let kind = match event {
             Event::Opened { .. } => 0,
             Event::Step { .. } => 1,
-            Event::Arrow { .. } => 2,
+            Event::Unsorted { .. } => 2,
             Event::Back { .. } => 3,
             Event::IndexIn { job, .. } if own(job) => 4,
             Event::CopyIn { job } if own(job) => 5,
@@ -1827,7 +1832,6 @@ impl Model {
             event,
             Event::Step { .. }
                 | Event::Back { .. }
-                | Event::Arrow { .. }
                 | Event::StopBuild { .. }
                 | Event::StopSort { .. }
                 | Event::StopFilter { .. }
@@ -1838,7 +1842,7 @@ impl Model {
         // refuses first.
         let asks = matches!(
             event,
-            Event::Step { .. } | Event::Back { .. } | Event::Arrow { .. } | Event::TryAgain
+            Event::Step { .. } | Event::Unsorted { .. } | Event::Back { .. } | Event::TryAgain
         );
         assert!(
             !self.views[view].machine.down()
@@ -2040,7 +2044,6 @@ impl Model {
                         Added::StoppedBack => self.tally.stopped_back += 1,
                         Added::CouldntGoBack { .. } => self.tally.couldnt_go_back += 1,
                         Added::CouldntKeepSort { .. } => self.tally.couldnt_keep_sort += 1,
-                        Added::Sorted { .. } => self.tally.arrows_landed += 1,
                     }
                 }
                 write(&mut self.log, &mut self.views[at].current, effect);
@@ -2315,10 +2318,10 @@ impl Model {
                 view.current
             );
             assert!(
-                !machine.arrow() || machine.asked != machine.logged,
-                "view {at} has an arrow's sort asked that its entry asks too"
+                machine.asked == machine.logged,
+                "view {at} asks what its current entry doesn't"
             );
-            if !machine.arrow() && !self.gone {
+            if !self.gone {
                 let state = view
                     .current
                     .and_then(|id| self.log[id as usize].state.as_ref());
@@ -2366,10 +2369,6 @@ impl Model {
                 assert!(
                     machine.job().is_none() && machine.in_hand().is_none(),
                     "at rest, view {at} holds a build"
-                );
-                assert!(
-                    !machine.arrow(),
-                    "at rest, view {at} has an arrow's sort asked"
                 );
             } else if machine.stage() != Stage::AtRest
                 && !machine.parked
@@ -2609,7 +2608,8 @@ impl Rng {
             25..=26 => Do::FilterSort(view, self.pick(&FILTERS), self.pick(&SORTS)),
             27 => Do::ClearSort(view, self.pick(&FILTERS), self.pick(&SORTS)),
             28..=29 => Do::Swap(view, self.pick(&FILTERS), self.pick(&FILTERS)),
-            30..=33 => Do::Arrow(view, self.sort()),
+            30 => Do::Unsorted(view),
+            31..=33 => Do::Sort(view, self.sort()),
             34..=41 => Do::Undo(view),
             42..=45 => Do::Back(view, self.below(8) as usize),
             46..=59 => Do::Land(view),
@@ -2810,7 +2810,8 @@ impl Rng {
                 86 => Do::Reorder(view),
                 87..=91 => Do::Undo(view),
                 92..=93 => Do::Back(view, self.below(8) as usize),
-                94..=95 => Do::Arrow(view, self.sort()),
+                94 => Do::Unsorted(view),
+                95 => Do::Sort(view, self.sort()),
                 96..=97 => Do::Park(view),
                 _ => Do::Late(view, self.below(4) as usize, !self.one_in(3)),
             }
@@ -2824,7 +2825,8 @@ impl Rng {
                 50..=52 => Do::FilterSort(view, self.pick(&FILTERS), self.pick(&SORTS)),
                 53 => Do::ClearSort(view, one_asked(self), self.pick(&SORTS)),
                 54..=56 => Do::Swap(view, one_asked(self), self.pick(&FILTERS)),
-                57..=62 => Do::Arrow(view, self.sort()),
+                57 => Do::Unsorted(view),
+                58..=62 => Do::Sort(view, self.sort()),
                 63..=76 => Do::Undo(view),
                 77..=82 => Do::Back(view, self.below(8) as usize),
                 83..=86 => Do::Park(view),
@@ -3043,7 +3045,6 @@ fn random_sequences_hold_what_must_always_hold() {
                 && tally.rewritten > 0
                 && tally.couldnt_keep_sort > 0
                 && tally.refusal_kept > 0
-                && tally.arrows_landed > 0
                 && tally.closed_itself > 0,
             "a step the machine adds was never added"
         );

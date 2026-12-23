@@ -27,7 +27,8 @@
 //     your downloads · …" with "Save again", the live region saying it; "Save
 //     again" downloads it again, alike.
 //     Then JSONL from Share: no mark, a line a row, each an object of the
-//     view's columns in order.
+//     view's columns in order; its values written as text counted in its
+//     entry as native DuckDB counts them, above "Save again".
 //  3. `export parquet` typed: the bar's preview ("Saves … · 71,431 rows ·
 //     about …"), Enter, downloaded: the copied SQL's rows in order, its
 //     types, zstd; the CSV's kept copy gone ("Save again" off its entry,
@@ -54,13 +55,20 @@
 //     open tab holds under its lock.
 // odd (files the check writes): the odd values' CSV byte for byte what
 //     native DuckDB writes (`=1+1` as it is, NULL beside ""), a view with no
-//     rows (a header alone; a Parquet file with its schema), a pivot's spread
+//     rows (a header alone; a Parquet file with its schema), five lines of
+//     160 kB as JSONL (their memory reserved by their own text), a pivot's spread
 //     names (an empty value, one that reads as the key's name), a CSV read
 //     with a correction (its column text in the Parquet file) whose Parquet
 //     item has no size ("smaller than the CSV"), a CSV still loading refused,
-//     and a source changed on disk failing the export; with the log closed,
-//     a save said in the notice (plain) and that failure (the error's tone),
-//     each with the file's name.
+//     and a source changed on disk failing the export, as CSV and as JSONL,
+//     its file and views kept; with the log closed, a save said in the
+//     notice (plain) and that failure (the error's tone), each with the
+//     file's name; and three columns of NaN and infinity as JSONL: a line
+//     each in the entry (Export 17), the notice whole over the table's
+//     foot, at 1440 px and at a phone's width.
+// order (`data/drop/asteroids-x3.parquet`): a sort by a header's arrow,
+//     then an export at once: the sort's entry above the export's from its
+//     press, both in their places as each ends.
 // long (`data/drop/asteroids-x3.parquet`, 4.7 M rows, its CSV ~630 MB):
 //     "More rows than a spreadsheet opens"; a CSV written with its bar in
 //     bytes, the leaving prompt armed (a `beforeunload` read, not pressed);
@@ -88,7 +96,9 @@
 //     estimate failed, measured at its turn on the storage route (Export
 //     11's line and entry), and its measuring read failing too (Export
 //     12's words); a view closed while its dialog is open, answered when
-//     the dialog answers.
+//     the dialog answers. A JSONL's count held back: its words in the
+//     entry and on its task's line, its Stop leaving no file; one that
+//     fails, the file saved and said uncounted (Export 18).
 // stops (×3): DuckDB stopped under an export with a second behind it (both
 //     failed, the second never started); a save to the picked file, its
 //     writes slowed: its row with no Stop (Export 10), its view's close
@@ -102,7 +112,8 @@
 //     stopped read, kept, its notice and button back.
 // nostore also: the menu's estimate failed, measured first (its line), the
 //     download throwing (`URL.createObjectURL` refused) failing it, and ×3
-//     measured at its turn and refused past the cap.
+//     measured at its turn and refused past the cap, as JSONL too, whose
+//     small file is built and counted as CSV's is.
 // Every scenario: no request leaves the origin, no console error, and at
 // its end nothing held (the storage's `tycho-export/` and DuckDB's
 // `tycho/export*` names) but a kept copy.
@@ -113,7 +124,7 @@
 // fixtures/asteroids.csv`); `data/`'s native DuckDB (`just tycho data-deps`). Against
 // the dev server by default (`just tycho dev`); pass the preview's URL for
 // the release build.
-// Usage: node apps/tycho/perf/export.ts [url] [--only shapes,odd,long,nostore,phone,ends,stops,correct] [--browsers chromium,firefox,webkit]
+// Usage: node apps/tycho/perf/export.ts [url] [--only shapes,odd,order,long,nostore,phone,ends,stops,correct] [--browsers chromium,firefox,webkit]
 
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -121,7 +132,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { chromium, firefox, webkit, type BrowserContext, type BrowserType, type Page } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
-import { read as readDuckDB } from './duckdb-side.ts';
+import { arrows, read as readDuckDB } from './duckdb-side.ts';
 import { panel } from './panels.ts';
 
 const require = createRequire(join(import.meta.dirname, '../data/package.json'));
@@ -139,7 +150,7 @@ const flag = (name: string) => {
   const at = args.indexOf(name);
   return at >= 0 ? args[at + 1]!.split(',') : null;
 };
-const SCENARIOS = flag('--only') ?? ['shapes', 'odd', 'long', 'nostore', 'phone', 'ends', 'stops', 'correct'];
+const SCENARIOS = flag('--only') ?? ['shapes', 'odd', 'order', 'long', 'nostore', 'phone', 'ends', 'stops', 'correct'];
 const BROWSERS = flag('--browsers') ?? ['chromium', 'firefox', 'webkit'];
 const TIMEOUT = 60_000;
 const STEP = 15_000;
@@ -203,6 +214,9 @@ type G = {
   __xEstimateSeen?: number;
   /** A `COPY`'s answer held back while set (DuckDB has written it all). */
   __xSlowCopy?: boolean;
+  /** A JSONL's count of its values written as text, held back while set,
+   *  or failed. */
+  __xCount?: 'hold' | 'fail' | null;
   /** Each CSV chunk's `CREATE` waits this many ms first, while set. */
   __xSlowChunks?: number;
   __xClip?: string[];
@@ -276,6 +290,7 @@ function stubs(noStorage: boolean): void {
   g.__xEstimateSeen = 0;
   g.__xSlowCopy = false;
   g.__xSlowChunks = 0;
+  g.__xCount = null;
   type Bridge = { query(sql: string, ...rest: unknown[]): Promise<unknown> };
   let bridge: Bridge | undefined;
   // wait: fixed, the fixture's held-back delay
@@ -294,7 +309,10 @@ function stubs(noStorage: boolean): void {
           }
         }
         if (g.__xSlowChunks && /^CREATE TABLE tycho_csv\./.test(sql)) await wait(g.__xSlowChunks);
+        const counts = / AS n0_0\b/.test(sql);
+        if (counts && g.__xCount === 'fail') throw new Error('The check refused this read.');
         const answer = await query.call(given, sql, ...rest);
+        if (counts) while (g.__xCount === 'hold') await wait(50);
         if (/^COPY /.test(sql)) while (g.__xSlowCopy) await wait(50);
         return answer;
       };
@@ -341,6 +359,8 @@ interface Entry {
   replyKind: string;
   current: boolean;
   saveAgain: string | null;
+  /** The lines of its values written as text, those above "Save again". */
+  wrote: string[];
 }
 const log = (page: Page): Promise<Entry[]> =>
   page.$$eval('#log li[data-entry]', (items) =>
@@ -353,11 +373,12 @@ const log = (page: Page): Promise<Entry[]> =>
         replyKind: el.dataset.reply ?? '',
         current: el.hasAttribute('data-current'),
         saveAgain: el.querySelector('[data-save-again]')?.textContent ?? null,
+        wrote: [...el.querySelectorAll('[data-wrote-line]')].filter((line) => !el.querySelector('[data-save-again]') || !!(line.compareDocumentPosition(el.querySelector('[data-save-again]')!) & Node.DOCUMENT_POSITION_FOLLOWING)).map((line) => line.textContent ?? ''),
       };
     }),
   );
 const exportEntries = async (page: Page) => (await log(page)).filter((entry) => /^export /.test(entry.command ?? ''));
-const ENDED = /^(Saved |Sent |Stopped\.|Couldn't write |Couldn't measure )/;
+const ENDED = /^(Saved |Sent |Stopped\.|Couldn't write |Couldn't measure |"[^"]+" changed since )/;
 /** The newest export entry once it has ended (saved, stopped, failed). */
 async function ended(page: Page, count: number, timeout = LONG): Promise<Entry> {
   const entries = await until(`an export's entry ending (the ${count}th)`, () => exportEntries(page), (e) => e.length >= count && ENDED.test(e[count - 1]!.reply), timeout);
@@ -384,7 +405,7 @@ const noticeNow = (page: Page) =>
     return el ? { tone: el.getAttribute('data-notice') ?? '', text: el.querySelector('[data-notice-text]')?.textContent ?? '' } : null;
   });
 /** An export's end as the notice says it. */
-const EXPORT_NOTICE = /^(Saved |Sent |Couldn't write |Couldn't measure )/;
+const EXPORT_NOTICE = /^(Saved |Sent |Couldn't write |Couldn't measure |"[^"]+" changed since )/;
 
 async function openBar(page: Page): Promise<void> {
   for (let tries = 0; ; tries++) {
@@ -743,6 +764,8 @@ async function shapes(ctx: Ctx): Promise<void> {
     }
   });
   check('JSONL from Share: a line a row, each an object of the columns', lined.name === 'gcat-all-rows.jsonl' && objects.length === 71431 && last === '' && wrong < 0 && /^Sent "gcat-all-rows\.jsonl" to your downloads/.test(linedEntry.reply), `${lined.name}, ${objects.length} lines${wrong < 0 ? '' : `, line ${wrong + 1} wrong: ${objects[wrong]?.slice(0, 120)}`}; "${linedEntry.reply}"`);
+  const infinite = Number(await one(`SELECT count(*) FROM read_parquet(${lit(GCAT)}) WHERE isinf(apogee_km)`));
+  check('its values written as text, counted above "Save again" (Export 16)', infinite > 0 && linedEntry.wrote.join() === `"apogee_km": ${infinite} values written as text (Infinity)` && !!linedEntry.saveAgain, `${JSON.stringify(linedEntry.wrote)}, ${infinite} natively`);
 
   // 3. `export parquet` typed, its preview first.
   let preview = '';
@@ -973,6 +996,19 @@ leave', -2.00, NULL, '1999-12-31'::DATE, -0.5),
   }
   await saved(ctx, 'a view with no rows as Parquet', 'parquet', () => command(page, 'export parquet'), { [name]: oddFile }, 'total');
 
+  // A few very wide lines: a file under 1 MB, admitted by its own rows'
+  // text and never by a whole vector's.
+  const wideFile = join(dir, 'wide-lines.parquet');
+  await native.run(`COPY (SELECT i AS id, CASE WHEN i <= 5 THEN repeat(md5(i::VARCHAR), 5000) ELSE 'short' END AS transcript FROM range(1, 2501) t(i)) TO ${lit(wideFile)} (FORMAT parquet)`);
+  await open(page, wideFile);
+  await command(page, 'filter id <= 5');
+  await noTasks(page);
+  const wideCount = (await exportEntries(page)).length;
+  const wideLines = await download(page, dir, () => command(page, 'export jsonl')).catch(() => null);
+  const wideEnd = await ended(page, wideCount + 1);
+  const wideRows = wideLines ? readFileSync(wideLines.path, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line) as { id: number; transcript: string }) : [];
+  check('five lines of 160 kB as JSONL, not refused for memory', wideRows.length === 5 && wideRows.every((row) => row.transcript.length === 160_000), `${wideRows.length} lines; "${wideEnd.reply}"`);
+
   // A pivot's spread names.
   await open(page, pivotFile);
   name = await g(page, (x) => x.__tychoView!.source.name);
@@ -1033,12 +1069,67 @@ leave', -2.00, NULL, '1999-12-31'::DATE, -0.5),
   const count = (await exportEntries(page)).length + 1;
   await closeLog(page);
   await command(page, 'export csv');
-  const failNotice = await until('the failure in the notice', () => noticeNow(page), (n) => /^Couldn't write /.test(n?.text ?? ''), LONG).catch(() => noticeNow(page));
-  check('a failure said in the notice, the log closed', failNotice?.tone === 'error' && /^Couldn't write "changing-[\w-]+\.csv": .+ Nothing was saved\.$/.test(failNotice.text), `${failNotice?.tone}: "${(failNotice?.text ?? '').slice(0, 160)}"`);
+  const changed = `"changing.parquet" changed since it was opened, so it can't be exported: open it as it is now.`;
+  const failNotice = await until('the failure in the notice', () => noticeNow(page), (n) => /^Couldn't write | changed since /.test(n?.text ?? ''), LONG).catch(() => noticeNow(page));
+  check('a failure said in the notice, the log closed', failNotice?.tone === 'error' && failNotice.text === changed, `${failNotice?.tone}: "${(failNotice?.text ?? '').slice(0, 160)}"`);
   await ensureLog(page);
   const failed = await ended(page, count).catch((error: Error) => ({ reply: error.message }) as Entry);
-  check('a source changed on disk fails the export', /^Couldn't write [^:]+: .+ Nothing was saved\.$/.test(failed.reply), failed.reply.slice(0, 160));
+  check('a source changed on disk fails the export, said so', failed.reply === changed, failed.reply.slice(0, 160));
+  const viewsBefore = (await views(page)).length;
+  await command(page, 'export jsonl');
+  const lined = await ended(page, count + 1).catch((error: Error) => ({ reply: error.message }) as Entry);
+  const still = await g(page, (x) => x.__tychoView?.source.name);
+  check('as JSONL too, the file and its views kept', lined.reply === changed && still === 'changing.parquet' && (await views(page)).length === viewsBefore, `"${lined.reply.slice(0, 160)}"; ${still} open`);
   await nothingHeld(page, check, 'after a failed write');
+
+  // Three columns of NaN and infinity: a line each, and a notice that
+  // wraps rather than cut its end.
+  const runs = join(dir, 'train-runs-2026-q4-sweep-07.parquet');
+  await native.run(`COPY (SELECT i AS step, CASE WHEN i % 5 = 0 THEN 'nan'::DOUBLE WHEN i % 7 = 0 THEN '-inf'::DOUBLE ELSE i / 3 END AS grad_norm, CASE WHEN i % 4 = 0 THEN 'nan'::DOUBLE ELSE i / 9 END AS loss, CASE WHEN i = 8 THEN 'inf'::DOUBLE ELSE i END AS perplexity FROM range(4000) t(i)) TO ${lit(runs)} (FORMAT parquet)`);
+  const [norm, loss] = (await rows(`SELECT count(*) FILTER (NOT isfinite(grad_norm)), count(*) FILTER (NOT isfinite(loss)) FROM read_parquet(${lit(runs)})`))[0]!.map((n) => Number(n).toLocaleString('en-US'));
+  await open(page, runs);
+  await ensureLog(page);
+  await download(page, dir, () => command(page, 'export jsonl'));
+  const several = (await until('its entry', () => exportEntries(page), (e) => /^Sent /.test(e.at(-1)?.reply ?? ''))).at(-1)!;
+  check('several columns: a line each in the entry (Export 17)', several.wrote.join('|') === `"grad_norm": ${norm} values written as text (NaN, -Infinity)|"loss": ${loss} values written as text (NaN)|"perplexity": 1 value written as text (Infinity)`, JSON.stringify(several.wrote));
+  await closeLog(page);
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: width === 390 ? 760 : 900 });
+    // wait: to convert (the notice laid out at the new width)
+    await page.waitForTimeout(500);
+    const said = await noticeNow(page);
+    const drawn = await page.$eval('[data-notice-text]', (el) => ({ cut: el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1, lines: Math.round(el.clientHeight / 18) }));
+    check(`the notice names the first and counts the rest, whole at ${width} px`, /^Sent "train-runs-2026-q4-sweep-07-all-rows\.jsonl" to your downloads · [\d.]+ kB\. "grad_norm" and 2 more columns have values written as text\.$/.test(said?.text ?? '') && !drawn.cut && drawn.lines <= 3, `${drawn.lines} lines${drawn.cut ? ', CUT' : ''}: "${said?.text}"`);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+}
+
+/** A header's arrow, then an export at once: the log keeps their order. */
+async function order(ctx: Ctx): Promise<void> {
+  const { page, check, dir } = ctx;
+  await open(page, X3);
+  await ensureLog(page);
+  // The first arrow, clear of the log's panel.
+  const arrow = (await until("a header's arrow", () => arrows(page), (all) => all.length > 0))[0]!;
+  await page.mouse.move(arrow.x, arrow.y);
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const said = async () => (await log(page)).map((entry) => `${entry.id} ${entry.command}`).join(', ');
+  const opened = await said();
+  const saving = download(page, dir, async () => {
+    await page.mouse.click(arrow.x, arrow.y);
+    await command(page, 'export parquet');
+  }).catch(() => null);
+  const asked = await until('both entries', said, (s) => /export parquet$/.test(s)).catch(said);
+  const waits = (await tasks(page)).some((task) => task.kind === 'export' && !task.running);
+  const want = new RegExp(`^${opened.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}, \\d+ sort ${arrow.name} \\w+, \\d+ export parquet$`);
+  check("an arrow's sort, then an export: the sort's entry first, from its press", want.test(asked) && waits, `${asked}${waits ? '' : '; the export already running'}`);
+  const seen = new Set([asked]);
+  const watching = setInterval(() => void said().then((s) => seen.add(s)).catch(() => {}), 100);
+  const file = await saving;
+  await noTasks(page);
+  clearInterval(watching);
+  const end = await log(page);
+  check('both stay where they were asked as each ends', !!file && seen.size === 1 && /^4,702,569 rows/.test(end.at(-2)?.reply ?? '') && /^Sent /.test(end.at(-1)?.reply ?? ''), `${[...seen].join(' → ')}; "${end.at(-2)?.reply}", "${end.at(-1)?.reply}"`);
 }
 
 async function long(ctx: Ctx): Promise<void> {
@@ -1270,6 +1361,11 @@ async function nostore(ctx: Ctx): Promise<void> {
   const threw = await ended(page, count, TIMEOUT);
   check('its download throwing fails the export', /^Couldn't write "gcat-all-rows\.parquet": .+ Nothing was saved\.$/.test(threw.reply) && (await noTasks(page, STEP).then(() => true, () => false)) && !(await prompts(page)), threw.reply);
   await set(page, { __xBlobThrow: false });
+  // JSONL: built in memory as CSV is, its values counted.
+  count = (await exportEntries(page)).length + 1;
+  const built = await download(page, ctx.dir, () => command(page, 'export jsonl')).catch(() => null);
+  const counted = await ended(page, count, TIMEOUT);
+  check('as JSONL: built, and its values written as text counted', !!built && statSync(built.path).size > 1e6 && /^Sent "gcat-all-rows\.jsonl"/.test(counted.reply) && counted.wrote.length === 1, `"${counted.reply}"; ${JSON.stringify(counted.wrote)}`);
   // ×3 with no estimate known: measured at its turn, refused past the cap.
   await failEstimates(page, () => open(page, X3));
   count = (await exportEntries(page)).length + 1;
@@ -1285,8 +1381,11 @@ async function nostore(ctx: Ctx): Promise<void> {
   const refusal = await page.textContent('#share [data-export-refusal]').catch(() => '');
   check('its panel', /^Too large to save from a private window/.test(refusal ?? ''), (refusal ?? '').slice(0, 120));
   await shareClose(page);
-  const said = await command(page, 'export csv');
-  check('`export csv` refused for the cap', /Can't export: A private window keeps no files/.test(said), said.trim().slice(0, 140));
+  check('over 100 MB: the JSONL item says so', /over the 100 MB a private window can save/.test(lines.jsonl), lines.jsonl);
+  for (const format of ['csv', 'jsonl']) {
+    const said = await command(page, `export ${format}`);
+    check(`\`export ${format}\` refused for the cap`, /Can't export: A private window keeps no files/.test(said), said.trim().slice(0, 140));
+  }
   check('no storage held', (await held(page)).duckdb === 0, '');
 }
 
@@ -1454,6 +1553,34 @@ async function ends(ctx: Ctx): Promise<void> {
   check('a measuring read that fails fails the export', /^Couldn't measure the size of "gcat-all-rows\.csv": .+ Nothing was saved\.$/.test(unmeasured.reply), unmeasured.reply);
   await set(page, { __xEstimate: null, __xEstimateFails: 0 });
   await nothingHeld(page, check, 'after the measuring step', 1);
+
+  // A JSONL's count, held back: said while it runs, its Stop leaving no
+  // file; failed, the file saved and said uncounted.
+  await set(page, { __xCount: 'hold' });
+  count = (await exportEntries(page)).length + 1;
+  const counting = watch(page);
+  await command(page, 'export jsonl');
+  const held = await until('the count', () => exportEntries(page), (e) => /^Counting /.test(e[count - 1]?.reply ?? '')).then((e) => e[count - 1]!.reply).catch(async () => (await exportEntries(page))[count - 1]?.reply ?? '');
+  await until("the count's line", async () => counting.lines, (l) => l.some((line) => /^Counting /.test(line))).catch(() => null);
+  counting.stop();
+  check('counting is said in the entry and on the task', held === `Counting any NaN and infinity in "gcat-all-rows.jsonl" before it's written` && counting.lines.includes("Counting any NaN and infinity first: they're written as text"), `"${held}"; ${JSON.stringify(counting.lines)}`);
+  await stopTask(page, (await exportTasks(page))[0]!.id);
+  await set(page, { __xCount: null });
+  const uncountedStop = await ended(page, count, TIMEOUT);
+  check('stopped as it counts: nothing saved', uncountedStop.reply === 'Stopped. Nothing was saved.' && uncountedStop.wrote.length === 0, uncountedStop.reply);
+  await noTasks(page, TIMEOUT);
+  await page.keyboard.press('Escape');
+  await set(page, { __xCount: 'fail' });
+  count = (await exportEntries(page)).length + 1;
+  await download(page, dir, () => command(page, 'export jsonl'));
+  const uncounted = await ended(page, count, TIMEOUT);
+  const words = "Any NaN or infinity was written as text. They weren't counted.";
+  await closeLog(page);
+  const uncountedNotice = await noticeNow(page);
+  check('a count that fails: the file saved, said uncounted (Export 18)', /^Sent /.test(uncounted.reply) && uncounted.wrote.join() === words && !!uncountedNotice?.text.endsWith(` MB. ${words}`), `"${uncounted.reply}"; ${JSON.stringify(uncounted.wrote)}; notice "${uncountedNotice?.text}"`);
+  await set(page, { __xCount: null });
+  await ensureLog(page);
+  await nothingHeld(page, check, 'after the counts', 1);
 
   // A view closed while its dialog is open: its command answered, nothing
   // logged or queued.
@@ -1667,6 +1794,7 @@ async function correct(ctx: Ctx): Promise<void> {
 const RUNS: Record<string, { run: (ctx: Ctx) => Promise<void>; noStorage?: boolean; needs?: string }> = {
   shapes: { run: shapes },
   odd: { run: odd },
+  order: { run: order, needs: X3 },
   long: { run: long, needs: X3 },
   nostore: { run: nostore, noStorage: true, needs: X3 },
   phone: { run: phone },

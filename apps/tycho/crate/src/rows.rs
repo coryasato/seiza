@@ -37,8 +37,9 @@
 //!
 //! - **A step** (a command, a click, a drag) makes `asked` its rows: pending
 //!   as own if it changed them, as later if it didn't while a job is out,
-//!   else answered at once. An arrow's sort is `asked`'s with no entry
-//!   until it lands; a step taken after it carries it.
+//!   else answered at once. A header arrow's press is one, its entry
+//!   where it was pressed (`docs/DECISIONS.md`, "Scope", 2026-12-22).
+//!   So is the table's own clear of a sort it refused (`Unsorted`).
 //! - **`undo`, the way back** make `asked` the entry's rows: a pending entry
 //!   keeps how it came, any other comes back, unless its rows are on screen.
 //! - **A job's index or copy is in:** an index is held in hand; a copy
@@ -71,7 +72,7 @@
 //!   it never keep a filter it brought, nor lose one it cleared. Where no waiting step set it, the
 //!   workbench sends "Clear the sort" (or the sort on screen) as a step in
 //!   its place ([`Machine::sort_step`]): every Stop that meets something
-//!   leaves an answer in the log. An arrow's says nothing.
+//!   leaves an answer in the log.
 //! - **Stop of one filter:** the step that added it is said stopped, the
 //!   entries after it lose it, and the rest are built again (no filter over
 //!   rows that keep one: every row, through its sort's copy where sorted).
@@ -89,16 +90,14 @@
 //!   refusal is said as a way back refused.
 //! - **The rows a task makes are in** (`Made`): their count is the rows on
 //!   screen's from then. Until then no step is answered, the first make
-//!   or one again after a stop: a step that changes no rows waits, and so
-//!   does an arrow pressed back to the order on screen, as a step during a
-//!   build does, saying "Counting the rows…" (made again, the count it
-//!   had); `Made` answers them with its count, the arrow's entry added
-//!   then (`docs/DECISIONS.md`, "Scope", 2026-12-06).
+//!   or one again after a stop: a step that changes no rows waits, as a
+//!   step during a build does, saying "Counting the rows…" (made again,
+//!   the count it had); `Made` answers them with its count
+//!   (`docs/DECISIONS.md`, "Scope", 2026-12-06).
 //! - **The task making them failed** (`Unmade`): the view has no rows, and
-//!   never will. Its opening's reply is the task's, as `Made`'s is; an
-//!   arrow pressed meanwhile goes, its sort never had; a step taken
-//!   meanwhile is said not counted ("this view's rows couldn't be made"),
-//!   never a count. From then nothing is built: an arrow does nothing,
+//!   never will. Its opening's reply is the task's, as `Made`'s is; a
+//!   step taken meanwhile is said not counted ("this view's rows couldn't be made"),
+//!   never a count. From then nothing is built:
 //!   whatever a step asks is said not counted at once, and `undo` and the
 //!   way back answer nothing, so every entry keeps its reply, the opening
 //!   its task's error. A task answers once: whichever comes first is its
@@ -120,8 +119,8 @@
 //!   failed before has nothing to lose. The steps waiting wait on, their
 //!   replies unchanged, unless the view's build was the one running
 //!   (`blamed`, in the words it fails with): then it fails as it would
-//!   have (the steps that asked it end, a view it opened closes, an
-//!   arrow's sort goes, a task's view is `Unmade`), but nothing lands
+//!   have (the steps that asked it end, a view it opened closes,
+//!   a task's view is `Unmade`), but nothing lands
 //!   until `Restored`, and where a refused sort would bring the rows
 //!   without it, the steps that asked the rows end in its place: the view
 //!   is what it was, less the step that was running. Where the build
@@ -132,8 +131,8 @@
 //!   counts: the page is never told the rows are being counted
 //!   ([`Machine::counting`]) until the engine is back and their build is
 //!   asked; rows forgotten say they aren't rebuilt
-//!   ([`Machine::unbuilt_down`]). A step, an
-//!   arrow, `undo`, the way back, and "Try again" are refused whole by the
+//!   ([`Machine::unbuilt_down`]). A step,
+//!   `undo`, the way back, and "Try again" are refused whole by the
 //!   holder first; here each is defined as nothing. So are `Made` and
 //!   `Unmade` (the old engine's task was forgotten), `Lost` again, and
 //!   `Restored` with no `Lost` before it. A task's answer names no job,
@@ -212,8 +211,8 @@
 //!
 //! **The notice's lines:** a refusal's (a filter's, a sort's, a way back's)
 //! stays until the visitor's next action on the view shown: each of their
-//! events that meets something (a step, `undo` and the way back, an
-//! arrow's press, a Stop of what builds) clears it first, before any
+//! events that meets something (a step, `undo` and the way back, a
+//! Stop of what builds) clears it first, before any
 //! refusal it says itself. What the machine hears of its jobs never clears
 //! it, nor does the table's own clear of a sort it refused, so rows that
 //! land after a refusal (its fallback's) leave it said. The frame has one
@@ -397,8 +396,6 @@ pub enum Added {
     /// Rows that came without the sort an earlier step set: "Couldn't keep
     /// the sort by *column*: *why*. The rows are unsorted".
     CouldntKeepSort { sort: SortView, why: String },
-    /// A header arrow's sort, in: "Sort by *column*", or "Clear the sort".
-    Sorted { sort: Option<SortView> },
 }
 
 /// A line for the frame's notice.
@@ -426,15 +423,12 @@ pub enum Notice {
 pub enum Event {
     /// The view opened with `rows`, `entry` its first.
     Opened { entry: EntryId, rows: Rows },
-    /// A step (a command, a click, a drag): its entry, the rows after it.
+    /// A step (a command, a click, a header arrow's press, a drag): its
+    /// entry, the rows after it.
     Step { entry: EntryId, rows: Rows },
-    /// A header arrow's sort, the table's own: no entry until it lands.
-    /// `pressed`: the visitor's press; else the table cleared a sort it
-    /// refused, which clears no refusal's line.
-    Arrow {
-        sort: Option<SortView>,
-        pressed: bool,
-    },
+    /// The table cleared a sort it refused: a step as any, but not the
+    /// visitor's, so it clears no refusal's line.
+    Unsorted { entry: EntryId, rows: Rows },
     /// `undo` or the way back made `entry` current, its state `rows`.
     Back { entry: EntryId, rows: Rows },
     /// A job's index is built, keeping `count` rows.
@@ -671,11 +665,10 @@ pub struct Machine {
     job: Option<Job>,
     in_hand: Option<InHand>,
     pending: Vec<Pending>,
-    /// The log's current entry for this view, and its rows: `asked`, but
-    /// for a header arrow's sort, which has no entry until it lands.
+    /// The log's current entry for this view, and its rows: `asked`,
+    /// once an event is heard.
     current: Option<EntryId>,
     logged: Rows,
-    arrow: bool,
     refusal: Option<Refusal>,
     /// Every row is an index too (every group's rows keep a condition).
     conditioned: bool,
@@ -753,7 +746,6 @@ impl Machine {
             pending: Vec::new(),
             current: None,
             logged: Rows::default(),
-            arrow: false,
             refusal: None,
             conditioned: false,
             making: false,
@@ -867,12 +859,6 @@ impl Machine {
     /// The log's current entry for this view.
     pub fn current(&self) -> Option<EntryId> {
         self.current
-    }
-
-    /// A header arrow's sort is asked, with no entry yet: the one case
-    /// where `asked` isn't the current entry's rows.
-    pub fn arrow(&self) -> bool {
-        self.arrow
     }
 
     /// The entries not answered yet, oldest first.
@@ -1023,11 +1009,9 @@ impl Machine {
     /// sort this names where the rows on screen keep another. The holder
     /// asks before it sends [`Event::StopSort`], and sends that step in
     /// its place, so every Stop leaves an answer in the log. None: the
-    /// Stop says a step stopped or adds one itself (or it's an arrow's,
-    /// which says nothing), and is sent as it is.
+    /// Stop says a step stopped or adds one itself, and is sent as it is.
     pub fn sort_step(&self) -> Option<Option<SortView>> {
         if self.closed
-            || self.arrow
             || (self.forgot && self.asked == self.shown)
             || self.asked.sort.is_none()
             || !matches!(self.stage(), Stage::RowsCopy | Stage::SortCopy)
@@ -1083,7 +1067,7 @@ impl Machine {
             && matches!(
                 event,
                 Event::Step { .. }
-                    | Event::Arrow { .. }
+                    | Event::Unsorted { .. }
                     | Event::Back { .. }
                     | Event::Made { .. }
                     | Event::Unmade
@@ -1118,7 +1102,6 @@ impl Machine {
         // line already seen goes.
         let acted = match &event {
             Event::Step { .. } | Event::Back { .. } => true,
-            Event::Arrow { sort, pressed } => *pressed && *sort != self.asked.sort && !self.unmade,
             Event::StopBuild { .. } => matches!(self.stage(), Stage::Index | Stage::RowsCopy),
             Event::StopSort { .. } => matches!(self.stage(), Stage::RowsCopy | Stage::SortCopy),
             Event::StopFilter { filter, .. } => self.filter_waits(filter),
@@ -1130,8 +1113,9 @@ impl Machine {
         }
         match event {
             Event::Opened { entry, rows } => self.opened(entry, rows, &mut out),
-            Event::Step { entry, rows } => self.step(entry, rows, &mut out),
-            Event::Arrow { sort, .. } => self.arrow_pressed(sort, &mut out),
+            Event::Step { entry, rows } | Event::Unsorted { entry, rows } => {
+                self.step(entry, rows, &mut out);
+            }
             Event::Back { entry, rows } => self.back(entry, rows, &mut out),
             Event::IndexIn { job, count } => self.index_in(job, count, &mut out),
             Event::CopyIn { job } => self.copy_in(job, &mut out),
@@ -1242,12 +1226,7 @@ impl Machine {
 
     fn step(&mut self, entry: EntryId, rows: Rows, out: &mut Vec<Effect>) {
         self.refusal = None;
-        self.arrow = false;
-        // What it changed is read against the controller's rows, an
-        // arrow's sort among them; where it goes back to if it ends is the
-        // entry it was taken from, which never had that sort.
         let before = self.asked.clone();
-        let taken_from = self.logged.clone();
         let came = if rows == before {
             Came::Later
         } else {
@@ -1285,29 +1264,12 @@ impl Machine {
                 .iter()
                 .any(|filter| !rows.filters.contains(filter)),
             sorts: rows.sort != before.sort,
-            before: taken_from,
+            before,
             rows: rows.clone(),
             said: None,
             quiet: false,
         });
         self.asked = rows;
-        self.rest = None;
-        self.plan(out);
-    }
-
-    fn arrow_pressed(&mut self, sort: Option<SortView>, out: &mut Vec<Effect>) {
-        // No rows to sort.
-        if sort == self.asked.sort || self.unmade {
-            return;
-        }
-        self.refusal = None;
-        self.asked.sort = sort;
-        // Pressed back to the sort the steps asked: no arrow's left.
-        self.arrow = self.asked != self.logged;
-        out.push(Effect::Controller {
-            rows: self.asked.clone(),
-            back_to: None,
-        });
         self.rest = None;
         self.plan(out);
     }
@@ -1321,7 +1283,6 @@ impl Machine {
             }
             _ => self.refusal = None,
         }
-        self.arrow = false;
         // One gone back to before is left behind, unless the entry gone
         // to now was taken from it and waits on it still.
         self.current = Some(entry);
@@ -1391,9 +1352,8 @@ impl Machine {
     }
 
     /// The task making its rows failed: none are on screen, nor ever will
-    /// be. The opening's reply is the task's; an arrow pressed meanwhile
-    /// goes, its sort never had; the steps taken meanwhile are said not
-    /// counted.
+    /// be. The opening's reply is the task's; the steps taken meanwhile
+    /// are said not counted.
     fn unmade(&mut self, out: &mut Vec<Effect>) {
         self.unmade = true;
         self.unbuilt = false;
@@ -1401,13 +1361,6 @@ impl Machine {
         self.forgot = false;
         self.rest = None;
         self.pending.retain(|entry| !entry.quiet);
-        if std::mem::take(&mut self.arrow) {
-            self.asked = self.logged.clone();
-            out.push(Effect::Controller {
-                rows: self.asked.clone(),
-                back_to: None,
-            });
-        }
         self.plan(out);
     }
 
@@ -1458,7 +1411,7 @@ impl Machine {
     }
 
     /// The entry waits over the rows on screen: a later step by their
-    /// filters (it may carry an arrow's sort over them), any other by its
+    /// filters (it may carry an earlier step's sort over them), any other by its
     /// rows. A going back to their filters under another sort waits for
     /// other rows, which nothing asks once a failure leaves only them.
     fn over_shown(&self, entry: &Pending) -> bool {
@@ -1623,12 +1576,6 @@ impl Machine {
             // At rest nothing waits: the pending are settled as a land
             // settles them.
             self.settle(out);
-            // An arrow pressed back to the order on screen over a sort a
-            // step asked: its entry, so the log says what's shown.
-            if std::mem::take(&mut self.arrow) && self.logged != self.shown {
-                let sort = self.shown.sort.clone();
-                self.add(Added::Sorted { sort }, From::Current, out);
-            }
             return;
         }
         if self.settled() || !self.in_hand_fits() {
@@ -1734,11 +1681,6 @@ impl Machine {
             out,
         );
         self.settle(out);
-        // An arrow's sort has its entry now.
-        if std::mem::take(&mut self.arrow) && self.logged != self.shown {
-            let sort = self.shown.sort.clone();
-            self.add(Added::Sorted { sort }, From::Current, out);
-        }
     }
 
     /// Every pending entry is answered for good and leaves, the rows on
@@ -1816,20 +1758,9 @@ impl Machine {
         // Rows being built again, nothing asked beyond them: where the
         // task was says why ([`Machine::rest`]), and a later step over
         // them keeps their count.
-        if self.rest.is_some() && waiting.iter().all(|(_, came)| *came == Came::Later) {
-            // An arrow's sort pressed over them goes with them, never had.
-            if std::mem::take(&mut self.arrow) {
-                self.asked = self.logged.clone();
-                out.push(Effect::Controller {
-                    rows: self.asked.clone(),
-                    back_to: None,
-                });
-            }
-            // A later step that carried an arrow's sort asks them under
-            // it: answered below, kept over the rows as they were.
-            if self.asked == self.shown {
-                return;
-            }
+        let later = waiting.iter().all(|(_, came)| *came == Came::Later);
+        if self.rest.is_some() && later && self.asked == self.shown {
+            return;
         }
         if !sort {
             self.notice(Notice::CouldntFilter(why.clone()), out);
@@ -1889,13 +1820,6 @@ impl Machine {
         let Some(sort) = self.asked.sort.clone() else {
             return self.plan(out);
         };
-        let filters = self.asked.filters.clone();
-        // An arrow's: no step asked it, so the sort the steps asked is
-        // asked in its place.
-        if std::mem::take(&mut self.arrow) {
-            self.follow(out);
-            return self.plan(out);
-        }
         let waiting = self.waiting();
         let own = waiting
             .iter()
@@ -1941,20 +1865,6 @@ impl Machine {
                 }
                 self.end(id, End::Failed(why.clone()), out);
                 self.follow(out);
-                // An earlier step asked the same copy (this one set the
-                // sort again over an arrow's): it is refused with it,
-                // never asked once more.
-                let same = self.asked.sort.as_ref() == Some(&sort)
-                    && self.asked.filters == filters
-                    && self.stage() != Stage::AtRest;
-                if same {
-                    let over = if self.settled() {
-                        Over::OnScreen
-                    } else {
-                        Over::ToCome
-                    };
-                    return self.sort_gone(over, why, out);
-                }
                 self.plan(out);
             }
             // The rows on screen keep a sort of their own, which stays;
@@ -2143,7 +2053,6 @@ impl Machine {
         // nowhere, and they rest saying they were stopped.
         let stayed =
             (!own && !waiting.is_empty() && !self.over_again()) || self.logged != self.shown;
-        self.arrow = false;
         self.logged = self.shown.clone();
         self.follow(out);
         if stayed {
@@ -2160,11 +2069,6 @@ impl Machine {
         let Some(sort) = self.asked.sort.clone() else {
             return;
         };
-        // An arrow's says nothing: the sort the steps asked is asked.
-        if std::mem::take(&mut self.arrow) {
-            self.follow(out);
-            return self.plan(out);
-        }
         // Oldest first.
         let mut waiting = self.waiting();
         waiting.reverse();
@@ -2286,7 +2190,6 @@ impl Machine {
             self.rebase(id, rows, out);
         }
         self.end(step.entry, End::Stopped, out);
-        self.arrow = false;
         self.follow(out);
         self.plan(out);
     }
@@ -2337,7 +2240,7 @@ impl Machine {
     /// elsewhere, so their build is this going back's. Its id.
     fn lone_later(&self) -> Option<EntryId> {
         // Over rows being built again a later step waits for those rows
-        // (under another sort, where it carries an arrow's): no going
+        // (under another sort, where a step before it set one): no going
         // back asked them.
         if self.forgot && self.asked.filters == self.shown.filters {
             return None;
@@ -2431,9 +2334,8 @@ impl Machine {
     }
 
     /// What's asked is the current entry's rows again, and the controller
-    /// follows. An arrow's sort goes with it: no entry asked it.
+    /// follows.
     fn follow(&mut self, out: &mut Vec<Effect>) {
-        self.arrow = false;
         let fell = std::mem::take(&mut self.fell);
         if self.asked != self.logged || fell {
             self.asked = self.logged.clone();

@@ -348,16 +348,14 @@ impl World {
             "asked is the controller's"
         );
         assert_eq!(self.machine.current(), self.current, "one current entry");
-        if !self.machine.arrow() {
-            let state = self
-                .current
-                .and_then(|id| self.log[id as usize].state.clone());
-            assert_eq!(
-                state,
-                Some(self.controller.clone()),
-                "the log says what's asked"
-            );
-        }
+        let state = self
+            .current
+            .and_then(|id| self.log[id as usize].state.clone());
+        assert_eq!(
+            state,
+            Some(self.controller.clone()),
+            "the log says what's asked"
+        );
         let job: BTreeSet<JobId> = self.machine.job().into_iter().collect();
         assert_eq!(self.running, job, "the job out is the one running");
         // No entry counts unless the machine holds it.
@@ -397,6 +395,11 @@ impl World {
 
     /// A step that leaves the view on `rows`: its entry.
     fn step(&mut self, rows: Rows) -> EntryId {
+        self.asks(rows, |entry, rows| Event::Step { entry, rows })
+    }
+
+    /// An entry that leaves the view on `rows`, and `event` of it.
+    fn asks(&mut self, rows: Rows, event: impl FnOnce(EntryId, Rows) -> Event) -> EntryId {
         let entry = self.log.len() as EntryId;
         self.log.push(Logged {
             reply: Reply::None,
@@ -406,7 +409,7 @@ impl World {
         });
         self.current = Some(entry);
         self.controller = rows.clone();
-        self.send(Event::Step { entry, rows });
+        self.send(event(entry, rows));
         entry
     }
 
@@ -456,6 +459,29 @@ impl World {
             refused: None,
         });
         self.send(Event::StopFilter { filter, refused });
+    }
+
+    /// A header arrow's press, as the workbench sends it: a step over the
+    /// same filters, none where nothing changes or nothing can be sorted.
+    /// Its entry.
+    fn arrow(&mut self, sort: Option<SortView>) -> Option<EntryId> {
+        if self.machine.is_unmade() || self.machine.down() || self.controller.sort == sort {
+            return None;
+        }
+        let filters = self.controller.filters.clone();
+        Some(self.step(Rows { filters, sort }))
+    }
+
+    /// The table cleared a sort it refused.
+    fn unsorted(&mut self) {
+        let filters = self.controller.filters.clone();
+        self.asks(
+            Rows {
+                filters,
+                sort: None,
+            },
+            |entry, rows| Event::Unsorted { entry, rows },
+        );
     }
 
     /// The sort's Stop, as the workbench sends it: asked of the machine
@@ -1285,10 +1311,7 @@ fn a_view_whose_task_fails_has_no_rows_and_builds_nothing() {
     assert_eq!(world.machine.pending().count(), 0);
 
     // An arrow does nothing: nothing to sort, nothing waits.
-    world.send(Event::Arrow {
-        sort: Some(by("s")),
-        pressed: true,
-    });
+    world.arrow(Some(by("s")));
     assert!(!world.machine.sort_waits());
     assert_eq!(world.controller, Rows::default());
     // A drag's step is answered at once, with no number: nothing was
@@ -1310,15 +1333,11 @@ fn a_step_taken_while_a_task_makes_the_rows_is_answered_when_it_fails() {
     let mut world = World::view(false, true, rows(&["count"], None));
     let drag = world.step(rows(&["count"], None));
     assert!(world.says(drag, Said::Counting));
-    // An arrow pressed meanwhile: its sort goes with the rows it waited for.
-    world.send(Event::Arrow {
-        sort: Some(by("s")),
-        pressed: true,
-    });
+    // So does an arrow pressed meanwhile.
+    let sort = world.arrow(Some(by("s"))).expect("an entry");
+    assert!(world.says(sort, Said::Counting));
     world.send(Event::Unmade);
-    assert!(world.says(drag, Said::Unmade));
-    assert_eq!(world.controller, rows(&["count"], None));
-    assert!(!world.machine.arrow());
+    assert!(world.says(drag, Said::Unmade) && world.says(sort, Said::Unmade));
     assert_eq!(world.machine.stage(), Stage::AtRest);
     assert!(world.started.is_empty());
     // A late `Made` changes nothing: the task's answer came once.
@@ -1335,30 +1354,17 @@ fn an_arrow_back_to_the_order_on_screen_while_a_task_makes_the_rows_counts_nothi
     // task's failure then said it not counted.
     let mut world = World::view(false, true, rows(&[], Some("t")));
     let hide = world.step(rows(&[], Some("t")));
-    world.send(Event::Arrow {
-        sort: None,
-        pressed: true,
-    });
-    assert!(world.says(hide, Said::Counting));
-    let entries = world.log.len();
+    let clear = world.arrow(None).expect("an entry");
+    assert!(world.says(hide, Said::Counting) && world.says(clear, Said::Counting));
     world.send(Event::Unmade);
-    assert!(world.says(hide, Said::Unmade));
-    // The arrow's sort goes, never had, with no entry of its own.
-    assert_eq!(world.controller, rows(&[], Some("t")));
-    assert_eq!(world.log.len(), entries);
+    assert!(world.says(hide, Said::Unmade) && world.says(clear, Said::Unmade));
 
-    // Made instead: the step is counted with the task's rows, and the
-    // arrow has its entry then.
+    // Made instead: both are counted with the task's rows.
     let mut world = World::view(false, true, rows(&[], Some("t")));
     let hide = world.step(rows(&[], Some("t")));
-    world.send(Event::Arrow {
-        sort: None,
-        pressed: true,
-    });
-    let entries = world.log.len();
+    let clear = world.arrow(None).expect("an entry");
     world.send(Event::Made { count: Some(40) });
-    assert!(world.counted(hide, Some(40)));
-    assert_eq!(world.log.len(), entries + 1);
+    assert!(world.counted(hide, Some(40)) && world.counted(clear, Some(40)));
     assert_eq!(world.controller, Rows::default());
     assert_eq!(world.machine.stage(), Stage::AtRest);
 }
@@ -1420,38 +1426,29 @@ fn a_duplicate_of_every_groups_rows_builds_their_index_with_no_filter() {
 }
 
 #[test]
-fn an_arrows_sort_has_its_entry_once_it_lands() {
+fn an_arrows_sort_has_its_entry_where_it_was_pressed() {
     let mut world = World::file();
     let entries = world.log.len();
 
-    world.send(Event::Arrow {
-        sort: Some(by("a")),
-        pressed: true,
-    });
-    // The controller has it from the press; the log, once it's in.
+    let sort = world.arrow(Some(by("a"))).expect("an entry");
     assert_eq!(world.controller, rows(&[], Some("a")));
-    assert_eq!(world.log.len(), entries);
+    // Above the step taken while its copy builds, and left there as it
+    // lands (an export asked then stood above it).
+    let hide = world.step(rows(&[], Some("a")));
+    assert_eq!((sort, hide), (entries as EntryId, entries as EntryId + 1));
     world.copy_in();
-    assert_eq!(
-        world.log.last().map(|entry| entry.reply.clone()),
-        Some(Reply::Added(Added::Sorted {
-            sort: Some(by("a"))
-        }))
-    );
+    assert_eq!(world.log.len(), entries + 2);
+    assert!(world.counted(sort, None) && world.counted(hide, None));
     assert_eq!(world.table, rows(&[], Some("a")));
 }
 
 #[test]
-fn an_arrows_sort_stopped_says_nothing() {
+fn an_arrows_sort_stopped_says_its_step_stopped() {
     let mut world = World::file();
-    let entries = world.log.len();
-    world.send(Event::Arrow {
-        sort: Some(by("a")),
-        pressed: true,
-    });
+    let sort = world.arrow(Some(by("a"))).expect("an entry");
 
     world.stop_sort();
-    assert_eq!(world.log.len(), entries);
+    assert!(world.stopped(sort));
     assert_eq!(world.controller, Rows::default());
     assert!(world.running.is_empty());
 }
@@ -1462,10 +1459,7 @@ fn an_arrow_pressed_while_an_index_builds_goes_with_its_rows() {
     let a = world.step(rows(&["A"], None));
     let index = world.job();
 
-    world.send(Event::Arrow {
-        sort: Some(by("a")),
-        pressed: true,
-    });
+    world.arrow(Some(by("a")));
     // The index builds on; the copy is asked over it once it's in.
     assert_eq!(world.job(), index);
     world.index_in(6);
@@ -1613,10 +1607,7 @@ fn a_view_closed_while_it_counts_says_so() {
 #[test]
 fn a_filter_stopped_under_an_arrows_sort_says_no_going_back() {
     let mut world = World::file();
-    world.send(Event::Arrow {
-        sort: Some(by("x")),
-        pressed: true,
-    });
+    world.arrow(Some(by("x")));
     // Typed while the arrow's copy builds: its state carries the sort.
     let a = world.step(rows(&["A"], Some("x")));
 
@@ -1749,15 +1740,11 @@ fn an_arrows_sort_goes_with_a_filter_that_fails() {
     let mut world = World::file();
     let s = world.step(rows(&[], Some("s")));
     world.step(rows(&["C"], Some("s")));
-    world.send(Event::Arrow {
-        sort: Some(by("t")),
-        pressed: true,
-    });
+    world.arrow(Some(by("t")));
 
     world.fail("it needs more memory than is free");
     // The filter's step failed; the sort's step is current, its copy
     // asked again, and no arrow's sort is left asked.
-    assert!(!world.machine.arrow());
     assert_eq!(world.controller, rows(&[], Some("s")));
     // So the sort's Stop stops that step, as it would have.
     world.stop_sort();
@@ -1924,17 +1911,11 @@ fn only_the_visitors_action_that_meets_something_clears_a_refusals_line() {
     let refused = Some(Notice::CouldntSort("no memory".into()));
     assert_eq!(world.line, refused);
     // The table's own clear of a sort it refused: no press.
-    world.send(Event::Arrow {
-        sort: None,
-        pressed: false,
-    });
+    world.unsorted();
     assert_eq!(world.table, Rows::default());
     assert_eq!(world.line, refused);
     // Presses and Stops that meet nothing.
-    world.send(Event::Arrow {
-        sort: None,
-        pressed: true,
-    });
+    world.arrow(None);
     world.send(Event::StopSort { refused: None });
     world.send(Event::StopBuild { refused: None });
     world.send(Event::StopFilter {
@@ -1942,10 +1923,7 @@ fn only_the_visitors_action_that_meets_something_clears_a_refusals_line() {
         refused: None,
     });
     assert_eq!(world.line, refused);
-    world.send(Event::Arrow {
-        sort: Some(by("c")),
-        pressed: true,
-    });
+    world.arrow(Some(by("c")));
     assert_eq!(world.line, None);
 }
 
@@ -2245,28 +2223,24 @@ fn a_refused_index_under_a_going_back_and_a_step_refuses_both_at_once() {
 }
 
 #[test]
-fn a_refused_copy_answers_every_waiting_step_that_asked_it() {
+fn a_refused_sort_goes_back_to_the_arrows_it_was_asked_over() {
     let mut world = World::file();
     let both = world.step(rows(&["Z"], Some("s")));
     let clear = world.step(rows(&[], Some("s")));
-    world.send(Event::Arrow {
-        sort: Some(by("t")),
-        pressed: true,
-    });
-    // Sets `s` again, over the arrow's: the same copy the first step's
-    // sort asks.
+    let arrow = world.arrow(Some(by("t"))).expect("an entry");
     let again = world.step(rows(&[], Some("s")));
-    let started = world.started.len();
     world.fail("no memory");
-    let failed = Reply::Ended(End::Failed("no memory".into()));
-    assert_eq!(*world.reply(again), failed);
-    assert_eq!(*world.reply(both), failed);
-    // Not asked once more by the step under the one it ended.
-    assert_eq!(world.started.len(), started);
-    assert!(world.running.is_empty());
-    assert_eq!(world.controller, Rows::default());
-    assert_eq!(world.machine.stage(), Stage::AtRest);
-    assert!(world.counted(clear, None));
+    assert_eq!(
+        *world.reply(again),
+        Reply::Ended(End::Failed("no memory".into()))
+    );
+    // The arrow's is a step too: its copy is what's asked now.
+    assert_eq!(world.controller, rows(&[], Some("t")));
+    assert_eq!(world.current, Some(arrow));
+    world.copy_in();
+    assert_eq!(world.table, rows(&[], Some("t")));
+    assert!(world.says(both, Said::NotCounted));
+    assert!(world.counted(clear, None) && world.counted(arrow, None));
 }
 
 #[test]

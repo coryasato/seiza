@@ -437,9 +437,13 @@ impl Workbench {
                 .map(str::to_owned)
                 .or_else(|| next.no_order_said(next.sort()?.0))
                 .or_else(|| source.busy())
-                // The rows it would copy are known only where they stay.
+                // The rows it would copy are known only where they stay: a
+                // filter still building has others, judged at its copy.
                 .or_else(|| {
-                    (next.filters() == now.filters())
+                    let stay = self
+                        .machine(view)
+                        .is_some_and(|machine| machine.shown().filters == *next.filters());
+                    (stay && next.filters() == now.filters())
                         .then(|| source.refuse_sort(rows.rows_in_view()))
                         .flatten()
                 });
@@ -633,8 +637,9 @@ impl Workbench {
         self.rows_event(view, event, cx);
     }
 
-    /// A header arrow's press on `table` (`table::Rows::on_arrow`): the
-    /// table's own sort, an event for its view's rows.
+    /// A header arrow's press on `table` (`table::Rows::on_arrow`): a step
+    /// as a typed sort is, its entry in the log where it was pressed. Not
+    /// `pressed`: the table's own clear of a sort it refused.
     pub(super) fn arrow_pressed(
         &mut self,
         table: &Entity<RowTable>,
@@ -654,7 +659,28 @@ impl Workbench {
             return;
         };
         let sort = key.and_then(|key| sort_view(controller, key));
-        self.rows_event(view, Event::Arrow { sort, pressed }, cx);
+        // Nothing to sort, nothing changed, or nothing to hear it.
+        if self.machine(view).is_none_or(|machine| {
+            machine.is_unmade() || machine.down() || machine.asked().sort == sort
+        }) {
+            return;
+        }
+        if !pressed {
+            let clear = |entry, rows| Event::Unsorted { entry, rows };
+            return self.sort_own(view, sort.as_ref(), clear, cx);
+        }
+        // Refused whole before any build is asked, as a typed sort is.
+        let mut next = controller.clone();
+        next.set_sort(sort_index(controller, sort.as_ref()));
+        if let Some(why) = self.rows_refusal(view, &next, cx) {
+            self.log
+                .sort_refused(view, &next, why.clone(), crate::log::now());
+            self.rows_notice(why, Some(view));
+            cx.notify();
+            return;
+        }
+        let step = |entry, rows| Event::Step { entry, rows };
+        self.sort_own(view, sort.as_ref(), step, cx);
     }
 
     /// View `view`'s controller takes `rows`; with `back_to`, the whole
@@ -759,17 +785,31 @@ impl Workbench {
             let refused = self.falls_back_refused(view, &Event::StopSort { refused: None });
             return self.rows_event(view, Event::StopSort { refused }, cx);
         };
+        let step = |entry, rows| Event::Step { entry, rows };
+        self.sort_own(view, sort.as_ref(), step, cx);
+    }
+
+    /// A sort's step with no command behind it (an arrow's press, a Stop
+    /// that is a step): the controller takes `sort`, the log its entry,
+    /// and the view's rows `event` of both.
+    fn sort_own(
+        &mut self,
+        view: ViewId,
+        sort: Option<&SortView>,
+        event: impl FnOnce(u32, Rows) -> Event,
+        cx: &mut Context<Self>,
+    ) {
         let Some((_, controller)) = self.view_parts_mut(view) else {
             return;
         };
-        let sort = sort_index(controller, sort.as_ref());
+        let sort = sort_index(controller, sort);
         controller.set_sort(sort);
         let rows = Rows::of(&controller.view());
         let Some((_, controller)) = parts(&self.load, view) else {
             return;
         };
         let entry = self.log.sorted(view, controller, crate::log::now());
-        self.rows_event(view, Event::Step { entry, rows }, cx);
+        self.rows_event(view, event(entry, rows), cx);
     }
 
     /// A chip's × while its step builds (`frame::stop_chip`): `sort` stops
