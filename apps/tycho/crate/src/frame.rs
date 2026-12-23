@@ -193,7 +193,6 @@ pub struct Footing {
     pub left: f32,
     /// The cells area's width, less the vertical scrollbar.
     pub cells_width: f32,
-    pub row_height: f32,
     /// A cell's padding each side, and its text's size, at the density in
     /// effect (`crate::table::Density`): the page draws the row with them.
     pub pad: f32,
@@ -227,7 +226,6 @@ impl Footing {
         Self {
             left: layout.left,
             cells_width: layout.cells_width,
-            row_height: layout.row_height,
             pad: density.cell_padding() / 2.0,
             text_size: density.text_px(),
             // The pin counts places, a hidden column's among them; the

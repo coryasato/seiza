@@ -1106,7 +1106,6 @@ export interface Footing {
   left: number;
   /** The cells area's width, less the vertical scrollbar. */
   cellsWidth: number;
-  rowHeight: number;
   /** A cell's padding each side and its text's size, at the density in
    *  effect (`crate/src/table.rs`, `Density`). */
   pad: number;

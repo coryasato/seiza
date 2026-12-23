@@ -17,7 +17,7 @@
 import { Drawer } from '@base-ui/react/drawer';
 import { Tabs } from '@base-ui/react/tabs';
 import { type KeyboardEvent, type ReactNode, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
-import { ColumnList } from './columns.tsx';
+import { ColumnList, menuTakes } from './columns.tsx';
 import { EngineTab } from './engine.tsx';
 import { backTo, canvasKeys, exportCalls, getPanelTab, getSheetTab, isLogOpen, type PanelTab, setLogOpen, setPanelTab, setSheetTab, type SheetTab, subscribeLog, subscribePanelTab, subscribeSheetTab } from './core.ts';
 import { Icon, type IconName } from './icons.tsx';
@@ -200,6 +200,7 @@ function panelKeys(event: KeyboardEvent<HTMLElement>): void {
   // show-and-hide list) is that popup's: React passes a portal's events up.
   if (!event.currentTarget.contains(event.target as Node)) return;
   if (event.key === 'Escape') {
+    if (menuTakes(event)) return;
     event.preventDefault();
     canvasKeys()?.focus({ preventScroll: true });
   } else if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'a') {

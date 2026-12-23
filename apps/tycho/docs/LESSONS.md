@@ -2244,6 +2244,17 @@ Results: no results note (Tycho records no measurements); the evidence is D1 and
 
 Results: no results note (Tycho records no measurements); the evidence is E1 to E3's lines in `docs/milestones.md`.
 
+## Bugs: focus and Retry races (2026-12-22)
+
+Four of "Bugs", in a session beside M40: three checks that failed now and then, and a field nothing read.
+
+- **Two of the three unsteady checks had found the app's fault, not their own.** Each looked like a wait missing from a script. Traced, `profile`'s was an Escape that closed the profile under its open menu, and `trust`'s a Retry that started React and never the engine; only `read`'s was the check reading focus too soon.
+- **A Base UI popup is drawn before it has focus, by 3 to 21 ms.** A key in that gap goes to whatever opened it. The profile's row took the Escape as its own and stopped it, so the menu never heard it, then took focus over a profile that was gone. Letting the key by was enough for a popup at a desk and not for a phone's sheet, which hears nothing before it has focus; the code review found the phone's own handler missed, and its check found the sheet deaf. The panel closes what is open over it itself now.
+- **One cut of the network fails each load in its own time.** React's chunk failed 3 to 48 ms before the engine's, and its failure draws the Retry, so the press could come before there was an engine to retry. Retry now waits for the load under way.
+- **A race is a check once its order is forced.** The menu's Escape failed 7 times of 20 and the Retry once in 13 runs; sent as the menu mounts, and with the engine's chunk held past the press, both fail every time on the build before.
+
+Results: no results note (Tycho records no measurements).
+
 ## M40, part A: the writer tried, and what it writes decided (2026-12-22)
 
 - **DuckDB's `FORMAT json` isn't a JSON writer for every file:** an infinity goes out bare, so the sample's own export would have been refused by `JSON.parse` at 9 of its first 3,682 lines, and every float is respelled.

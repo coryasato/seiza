@@ -768,6 +768,10 @@ async function dates(page: Page, check: Check): Promise<void> {
   check('a date both orders read is said at the opening', JSON.stringify(lines) === JSON.stringify([{ action: 'dates', text: 'issued was read day first: "03/10/2026" is 3 October. Every date in the first rows also reads month first. Read it differently…' }]), JSON.stringify(lines));
   check('read day first', (await column(page, 'issued', 2)).join(' ') === '2026-10-03 2026-02-01', (await column(page, 'issued', 2)).join(' '));
   await page.locator('#log [data-read=dates]').click();
+  // The editor takes focus a moment after it is drawn.
+  await page.waitForFunction(() => document.activeElement?.closest('[data-read-popup]')?.querySelector('[data-read-editor]') && document.activeElement.hasAttribute('data-choice'), undefined, { timeout: STEP }).catch(() => {
+    throw new Error("the read editor opened and its dates' field never took focus");
+  });
   let drawn = await editor(page);
   check("its button opens the editor on the dates' choice in effect", drawn.dates === 'Day first' && drawn.focus === 'day first', JSON.stringify(drawn));
   await choose(page, 'Dates', 'month first');

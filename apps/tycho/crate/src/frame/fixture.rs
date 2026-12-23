@@ -698,7 +698,6 @@ fn others() -> Vec<(&'static str, &'static str, Value)> {
             json(&Footing {
                 left: 48.0,
                 cells_width: 900.0,
-                row_height: 30.0,
                 pad: 8.0,
                 text_size: 13.0,
                 pinned: 1,

@@ -23,7 +23,8 @@
 //    opens it; Tab reaches Filter, Sort, Hide, and More (Option+Tab in
 //    WebKit, where Tab skips buttons); Enter on More opens the column's
 //    menu, Escape gives focus back to More, a second Escape closes the
-//    profile.
+//    profile; and an Escape sent as More's, Sort's, or Filter's menu is
+//    drawn, before it takes focus, closes that menu alone.
 // 5. `nulls apogee_km`, `distinct owner`, and `top orbit 3` typed, `top`
 //    and `distinct` pasted as JSON: each answered in the log (top's values
 //    a table under it), the view unchanged; then `undo` passes over them to
@@ -33,7 +34,8 @@
 //    in view"; `orbit`'s `is any of` Filter 2's checklist (6 of 9 values),
 //    two checked writing `in`'s list, Apply filtering the view by it.
 // At 390×760 with touch: the panels' sheet's Columns tab opens
-// `launch_date`'s profile, read to exact, its range and median.
+// `launch_date`'s profile, read to exact, its range and median; the early
+// Escape again, over More's, Sort's, and Filter's sheets.
 // In Chromium, if `data/drop/asteroids-x3.parquet` is built (`just tycho
 // drop-files x3.parquet`; 4.7 M rows, sampled): `H`'s profile through the
 // footer, a sample (muted bars, "from a …% sample"), and every row; then
@@ -84,6 +86,7 @@ type CheckGlobal = {
   __tychoProfile?: { profiles: ProbeProfile[] } | null;
   __stages?: string[];
   __said?: string[];
+  __early?: string | null;
 };
 
 /** What the panel drew of the open profile: its stage, bars, line, and
@@ -210,6 +213,12 @@ const focus = (page: Page) =>
   });
 const focusIs = (page: Page, want: string) => until(page, focus, (now) => now === want);
 
+/** The menu open now closed, or the step fails here, in its own words. */
+const menuGone = (page: Page, what: string) =>
+  page.waitForSelector('[data-menu]', { state: 'detached', timeout: STEP }).catch(() => {
+    throw new Error(`${what} still open after Escape`);
+  });
+
 /** A paste as the browser delivers one: the event, then the text as one
  *  input (not `keyboard.insertText`, which Firefox's Playwright composes). */
 const paste = (page: Page, text: string) =>
@@ -286,6 +295,39 @@ const preview = (page: Page) =>
       foot: menu?.querySelector('[data-line]')?.textContent ?? '',
     };
   });
+
+/** An Escape in the moment between a menu drawn and its taking focus, sent
+ *  as it is drawn: the menu's own, `column`'s profile left open in `scope`
+ *  and focus on the button that opened it (or `back`). */
+async function earlyEscape(page: Page, check: Check, column: string, buttons: [button: string, back: string][], scope = '#columns'): Promise<void> {
+  const profile = `${scope} [data-profile="${column}"]`;
+  for (const [button, back] of buttons) {
+    if (!(await page.$(profile))) {
+      await page.focus(row(column, scope));
+      await page.keyboard.press('Enter');
+      await page.waitForSelector(profile, { timeout: STEP });
+    }
+    await page.locator(profile).getByRole('button', { name: button, exact: true }).focus();
+    await page.evaluate(() => {
+      const g = globalThis as CheckGlobal;
+      g.__early = null;
+      const drawn = new MutationObserver(() => {
+        if (!document.querySelector('[data-menu]')) return;
+        drawn.disconnect();
+        const at = document.activeElement!;
+        g.__early = at.closest('[data-menu]') ? 'in the menu' : 'before its focus';
+        at.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
+      });
+      drawn.observe(document.body, { subtree: true, childList: true });
+    });
+    await page.keyboard.press('Enter');
+    const early = await until(page, (p) => p.evaluate(() => (globalThis as CheckGlobal).__early ?? null), (sent) => sent !== null);
+    await menuGone(page, `${button}'s menu`);
+    const at = await until(page, focus, (now) => now === back || now === `foot ${button}`);
+    const still = (await page.$(profile)) !== null;
+    check(`Escape as ${button}'s menu is drawn closes the menu alone`, early === 'before its focus' && still && (at === back || at === `foot ${button}`), `sent ${early}; profile open ${still}; focus on ${at}`);
+  }
+}
 
 async function wide(page: Page, browser: string, check: Check): Promise<void> {
   await waitMark(page, 'tycho:engine-locked', 0, TIMEOUT);
@@ -387,7 +429,7 @@ async function wide(page: Page, browser: string, check: Check): Promise<void> {
   await page.keyboard.press('Enter');
   const menu = await page.waitForSelector('[data-menu]', { timeout: STEP }).then((el) => el.textContent(), () => null);
   await page.keyboard.press('Escape');
-  await page.waitForSelector('[data-menu]', { state: 'detached', timeout: STEP }).catch(() => {});
+  await menuGone(page, "More's menu");
   const backOnMore = await focusIs(page, 'foot More');
   await page.keyboard.press('Escape');
   const closedAgain = await until(page, (p) => p.$('#columns [data-profile]').then((el) => el === null), (gone) => gone);
@@ -397,6 +439,10 @@ async function wide(page: Page, browser: string, check: Check): Promise<void> {
     !!menu && menu.includes('Hide') && menu.includes('Pin') && backOnMore === 'foot More' && closedAgain && onRowAgain === 'row inclination_deg',
     `menu ${JSON.stringify(menu?.slice(0, 60))}; focus ${backOnMore}, then ${onRowAgain}; closed ${closedAgain}`,
   );
+  await earlyEscape(page, check, 'inclination_deg', [['More', 'foot More'], ['Sort', 'foot Sort'], ['Filter', 'row inclination_deg']]);
+  await page.focus(row('inclination_deg'));
+  await page.keyboard.press('Escape');
+  await until(page, (p) => p.$('#columns [data-profile]').then((el) => el === null), (gone) => gone);
 
   // 5. The catalog's questions, typed and as JSON, and `undo` over them.
   await page.click('#table-slot canvas', { position: { x: 200, y: 200 } });
@@ -484,6 +530,8 @@ async function phone(page: Page, browser: string, check: Check): Promise<void> {
     launch?.range.join(' … ') === '1957-10-04 … 2026-11-22' && launch.figures.Median === '1999-05-10',
     `range ${JSON.stringify(launch?.range)}; ${showDrawn(launch)}`,
   );
+  // The menus are sheets here, deaf to a key until they take focus.
+  await earlyEscape(page, check, 'launch_date', [['More', 'foot More'], ['Sort', 'foot Sort'], ['Filter', 'row launch_date']], '#log-sheet');
   void browser;
 }
 

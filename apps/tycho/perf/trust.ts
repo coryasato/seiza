@@ -72,8 +72,9 @@
 //   before a restart that fails at the extension and closes the file.
 // - `load`: the network cut before the engine loads (its failure, Retry);
 //   cut right after the first frame (the failed state's words and Retry
-//   before React, its press loading React's chunk and the engine); a
-//   stalled load's size said.
+//   before React, its press loading React's chunk and the engine); the
+//   same press made before the engine's failure is heard; a stalled load's
+//   size said.
 //
 // Leaving a page in WebKit while DuckDB reads a file may print "Cannot load
 // blob:… due to access control checks" and DuckDB's "NotReadableError":
@@ -1641,6 +1642,40 @@ async function loadCuts(browser: string): Promise<void> {
   } finally {
     restore();
     await after.close();
+  }
+  // The same Retry pressed before the engine's own failure is heard: its
+  // chunk held past the press, then refused.
+  resetGate();
+  const early = await open(browser);
+  try {
+    await step(early, "Retry pressed before the engine's failure", async () => {
+      // The first ask alone held: the app's own next one goes through.
+      let refuseEngine: (() => Promise<void>) | null = null;
+      let askedAgain = false;
+      await early.page.route(/\/assets\/engine-/, async (route) => {
+        if (refuseEngine) {
+          askedAgain = true;
+          return route.continue();
+        }
+        refuseEngine = () => route.abort('connectionfailed');
+      });
+      gate.refuse = /\/assets\/hydrate-/;
+      await early.page.goto(`${APP}/?bench`);
+      await early.page.waitForFunction(() => document.documentElement.hasAttribute('data-unloaded'), null, { timeout: TIMEOUT });
+      await until("the engine's chunk held", async () => refuseEngine !== null, (held) => held, TIMEOUT);
+      const pressed = await frame(early.page);
+      gate.refuse = null;
+      await early.page.click('footer [data-action=retry-load]');
+      await until('React in', () => reactIn(early.page), (is) => is, TIMEOUT);
+      check(browser, 'the engine still loading at the press', pressed?.engine.state === 'loading' && !pressed.engine.retry, `${pressed?.engine.state}: ${pressed?.engine.text}`);
+      await refuseEngine!();
+      const end = await until('DuckDB ready with no second press', () => frame(early.page), (f) => f?.engine.state === 'ready', STEP).catch(() => frame(early.page));
+      check(browser, "Retry starts the engine once its late failure lands", askedAgain && end?.engine.state === 'ready', `asked again ${askedAgain}; ${end?.engine.state}: ${end?.engine.text}`);
+    });
+    consoleClean(early, [REFUSAL, /hydrate|engine|duckdb|woff2|font|Failed to fetch|dynamically imported|NetworkError|network|Importing a module|module script/i]);
+  } finally {
+    resetGate();
+    await early.close();
   }
   // A stalled load: DuckDB's wasm slowed, its size said as it comes.
   resetGate();

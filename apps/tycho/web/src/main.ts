@@ -424,8 +424,8 @@ const hydrate = () => {
  * `Unloaded`) with a Retry that asks for the chunk again, under a new
  * query since Chromium remembers a failed import (as the engine's own
  * chunk is: `engines/duckdb/web/src/bridge.ts`), and starts the engine
- * again where it failed too (`core.ts`, `retry-load`). The chunk imports
- * nothing but the entry, which is in.
+ * again where it failed too, or fails yet (`core.ts`, `retryEngine`). The
+ * chunk imports nothing but the entry, which is in.
  */
 let failedReact: string | null = null;
 let reactTries = 0;

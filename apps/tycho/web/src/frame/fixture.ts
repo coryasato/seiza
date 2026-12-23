@@ -814,7 +814,6 @@ export const press = {
 export const footing = {
   "left": 48.0,
   "cellsWidth": 900.0,
-  "rowHeight": 30.0,
   "pad": 8.0,
   "textSize": 13.0,
   "pinned": 1,

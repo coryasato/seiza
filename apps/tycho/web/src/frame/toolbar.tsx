@@ -101,6 +101,12 @@ export function openFilterEditor(column: number, back: HTMLElement | null): void
   setOpen({ kind: 'filter', column, back });
 }
 
+/** The editor open, closed with nothing applied: an Escape before it took
+ *  focus (`columns.tsx`, `menuTakes`). */
+export function closeEditor(): void {
+  if (getOpen()) setOpen(null);
+}
+
 const count = (n: number) => n.toLocaleString('en-US');
 
 /** "29,118 of 71,431 rows", or with nothing filtered "71,431 rows"; at a

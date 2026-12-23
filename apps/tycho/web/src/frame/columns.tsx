@@ -41,9 +41,9 @@ import {
 } from './core.ts';
 import { usePressable } from './hold.ts';
 import { Badge, Icon, type IconName } from './icons.tsx';
-import { openColumnMenu, openSortMenu } from './menus.tsx';
+import { closeMenu, openColumnMenu, openSortMenu } from './menus.tsx';
 import type { ColumnFacts, ColumnType, FrameState, PanelProfile } from './state.ts';
-import { openFilterEditor } from './toolbar.tsx';
+import { closeEditor, openFilterEditor } from './toolbar.tsx';
 import { ViewsSection } from './views.tsx';
 
 export const useColumnsOpen = (): boolean => useSyncExternalStore(subscribeColumns, isColumnsOpen, () => false);
@@ -365,6 +365,19 @@ function Profile({ id, column, profile, unsortable, row }: { id: string; column:
   );
 }
 
+/** Whether an Escape heard in the panel was a menu's or an editor's opened
+ *  over it, now closed. One takes focus a moment after it is drawn, and a
+ *  phone's sheet hears no key before that, so in that moment the panel
+ *  closes it, focus where it is. */
+export function menuTakes(event: KeyboardEvent<HTMLElement>): boolean {
+  if (!document.querySelector('[data-menu]')) return false;
+  event.preventDefault();
+  event.stopPropagation();
+  closeMenu();
+  closeEditor();
+  return true;
+}
+
 /** A column's row and, while it's open, its profile under it. */
 function ColumnRow({ column, open, file, share, profile, unsortable, focusAsk }: { column: ColumnFacts; open: boolean; file: number; share: string | undefined; profile: PanelProfile | undefined; unsortable: string | null; focusAsk: number | null }) {
   const rowRef = useRef<HTMLButtonElement>(null);
@@ -389,7 +402,7 @@ function ColumnRow({ column, open, file, share, profile, unsortable, focusAsk }:
       onKeyDown={(event) => {
         // Escape in the open profile (not in a menu it opened: React
         // passes a portal's keys up to it) closes it, focus on its row.
-        if (event.key !== 'Escape' || !open || !event.currentTarget.contains(event.target as Node)) return;
+        if (event.key !== 'Escape' || !open || !event.currentTarget.contains(event.target as Node) || menuTakes(event)) return;
         event.preventDefault();
         event.stopPropagation();
         setOpenProfile(null, file);
@@ -504,7 +517,7 @@ export function ColumnList({ state }: { state: FrameState }) {
  *  a key from a popup it opened (the show-and-hide list): React passes a
  *  portal's events up to it, and the popup's Escape is its own. */
 function panelKeys(event: KeyboardEvent<HTMLElement>): void {
-  if (event.key !== 'Escape' || !event.currentTarget.contains(event.target as Node)) return;
+  if (event.key !== 'Escape' || !event.currentTarget.contains(event.target as Node) || menuTakes(event)) return;
   event.preventDefault();
   focusTable();
 }

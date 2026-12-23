@@ -436,6 +436,23 @@ let retryLoad: (() => void) | null = null;
 export function onRetryLoad(load: () => void): void {
   retryLoad = load;
 }
+/** Retry pressed while the engine still loaded: its failure can land after
+ *  the press, since the network's cut fails each load in its own time. */
+let retryWaits = false;
+/** The engine started again where it failed, or once, if the load under
+ *  way fails: the press asked for the page whole. */
+function retryEngine(): void {
+  if (getState().engine.retry) return call((app) => app.retry_engine());
+  if (retryWaits || getState().engine.state !== 'loading') return;
+  retryWaits = true;
+  const stop = subscribe(() => {
+    const { state, retry } = getState().engine;
+    if (state === 'loading') return;
+    stop();
+    retryWaits = false;
+    if (retry) call((app) => app.retry_engine());
+  });
+}
 
 const ACTIONS: Record<string, () => void> = {
   // A row pressed in the bar closes it and gives the table the keys: the
@@ -454,10 +471,10 @@ const ACTIONS: Record<string, () => void> = {
   },
   retry: () => call((app) => app.retry_engine()),
   // The page didn't finish loading (`data-unloaded`): React's chunk asked
-  // for again, and the engine started again if it failed too.
+  // for again, and the engine started again if it failed too, or fails yet.
   'retry-load': () => {
     retryLoad?.();
-    if (getState().engine.retry) call((app) => app.retry_engine());
+    retryEngine();
   },
   // When DuckDB stops (`crate/src/recovery.rs`): the offer's two presses,
   // the Engine tab's restart once confirmed, and rows that couldn't be

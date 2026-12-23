@@ -112,6 +112,12 @@ export function useFieldMenu(): { index: number; row: number } | null {
   return current?.kind === 'field' ? { index: current.index, row: current.row } : null;
 }
 
+/** The menu open, closed at once: an Escape before it took focus
+ *  (`columns.tsx`, `menuTakes`). */
+export function closeMenu(): void {
+  if (open) setOpen(null);
+}
+
 /** A column's menu, opened from the column list's row `row`. */
 export function openColumnMenu(index: number, row: HTMLElement): void {
   setOpen({ kind: 'column', index, anchor: row, fromTable: false });
