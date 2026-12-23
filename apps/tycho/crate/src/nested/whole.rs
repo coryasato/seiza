@@ -683,11 +683,11 @@ mod tests {
                 ),
             ]
         );
-        // One that would round to none says so in words.
+        // A small one is said in kB, never as none.
         whole.settle(State::NotAllowed(30_000));
         let small = format!("{:?}", shown(&mut whole)[0]);
-        assert!(small.contains("whole fetches under 0.1 MB."), "{small}");
-        assert!(small.contains("\"Read under 0.1 MB\""), "{small}");
+        assert!(small.contains("whole fetches about 30 kB."), "{small}");
+        assert!(small.contains("\"Read about 30 kB\""), "{small}");
     }
 
     #[test]

@@ -208,26 +208,20 @@ Built locally; production stays as deployed until its last item. The order is de
 
 Found outside a milestone's diff and left for a session of their own: each is confirmed, fixed, and checked there, then leaves this list (its fix in `docs/LESSONS.md` if it surprised). Grouped by session, the most important first (ordered 2026-12-22); a new one joins the group it fits, or its own by its importance.
 
-### 1. Remote files
-
-Small, and seen by anyone who tries a second address after one that was refused.
-
-- **A refusal comes back when the next address is given up** (found 2026-12-23 by `just tycho remote --only open` with three browsers at once, then in every run traced). With a file open, an address refused ("… has no file at that address. x3.parquet is still open.") stays in the workbench's notice; the next address's "Asking … for gcat.parquet" is drawn over it (`Probing::notice`), and its × draws the old refusal again, about an address the visitor has left. The check's step waits for no notice (`perf/remote.ts`, "the probe given up") and passes only when it looks in the moment before the frame is published again, so it fails on a busy machine (Firefox and WebKit, 5 runs of 6 beside other browsers; both pass alone). Proposed: an address asked of its host over the file clears the last address's refusal as it starts, and no other notice, since `About::Host` is also what's said when the open file's own host refuses it; so the refusal of an address (`Workbench::say_kept`) gets an `About` of its own. The step then holds "no notice" for half a second.
-
-### 2. A stopped load's words
+### 1. A stopped load's words
 
 A false reason, seen only when DuckDB stops after such a load.
 
 - **A load stopped at a line DuckDB can't read is called too large when DuckDB stops after it** (found 2026-12-22 by M41 part C, reading the code; not reproduced): the recovery closes every load that ended before its file did, but one stopped where a compressed file is cut, and the first screen's line for all of them is the memory budget's, "It is too large to read whole" (`recovery/words.rs`, `closed_partial`). For a bad line or a line past 64 MiB that is false. (The visitor's own Stop has words of its own.)
 - **A CSV whose first line is longer than DuckDB reads fills the first screen with it** (found 2026-12-23 by M41 part D; older than it): a header over 2 MB gives "Couldn't open long-field.csv: Invalid Input Error: CSV Error on Line: 1 Original Line: …", some 10,700 characters of the file and DuckDB's options. The sniff's error is passed on as it is (`csv.rs`, `first_chunk`), where a later chunk's goes through `csv::error_summary`. To do: the first chunk's too, and words for a line over the most DuckDB reads.
 
-### 3. The first screen's shift
+### 2. The first screen's shift
 
 Last: "The first screen drawn again" (the roadmap) may settle it.
 
 - **A remote file's link shifts the first screen as its ask arrives** (found 2026-12-18 by M37 part A's bench; left 2026-12-19 by the owner, to see before deciding). On the strict page the ask (`ask.tsx`, React's) is drawn 400 to 530 ms after the first paint, cold and unthrottled, in the box's rows' place; it is taller than the three rows and the first screen's group is centered, so the heading and the box move up 25 px (a layout shift of 0.004 in Chromium; the same 25 px in Firefox and WebKit). The owner's rule is no layout shift for a message. **By hand:** `just tycho build`, then `just tycho preview`, and open the page with an address after its `#` in a tab that hasn't turned the switch on, for instance `http://localhost:4173/#https://huggingface.co/datasets/northwind/support/resolve/main/support-replies.parquet` (nothing is asked of the host before the press, so the address needn't exist); watch the heading as "Let this page read files from other sites?" takes the rows' place. It is easier to see slowed: the browser's tools, Performance, CPU 4× slowdown and "Slow 4G", then reload; Chrome's Rendering tab, "Layout Shift Regions", flashes what moved. A link's view adds a line to the same ask (Link 4), so it moves a little more once that is built. Proposed at A7 and not taken yet: the group laid out from a fixed top, where the plain state sits centered today, so a taller ask grows downward and only the link under the box moves. It may be settled instead by the first screen drawn again (the roadmap, "The first screen drawn again").
 
-### 4. A sort near the memory line
+### 3. A sort near the memory line
 
 Rare, and it gives an answer that works when asked again.
 

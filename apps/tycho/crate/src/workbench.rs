@@ -313,8 +313,9 @@ struct Probing {
     sql_name: String,
     /// Its line, drawn in the notice's place while it's out, over
     /// whatever the notice holds (an ask waiting on a press stays under
-    /// it, and is drawn again if the address reads nothing): no other
-    /// notice takes its × away.
+    /// it, and is drawn again if the address reads nothing or is given
+    /// up; the last address's refusal is cleared as this one starts): no
+    /// other notice takes its × away.
     notice: Notice,
 }
 
@@ -1142,6 +1143,10 @@ enum About {
     /// again (a 403, a 404), or the date it doesn't give: cleared by the
     /// next notice.
     Host,
+    /// An address refused over the file shown, the file kept
+    /// (`Workbench::say_kept`): cleared as the next address is asked of
+    /// its host, so giving that one up doesn't bring this one's back.
+    Address,
     /// Find refused on a remote file past the line (URL 11): cleared when
     /// find's term goes or is searched.
     Find,
@@ -1884,6 +1889,8 @@ impl Workbench {
             cx.notify();
             return;
         }
+        // The last address's refusal is about one the visitor has left.
+        self.clear_notice_about(&[About::Address]);
         let open = self.opens.chosen();
         let sql_name = crate::engine::path(&format!("url-{}.parquet", open.get()));
         let give_up = GiveUp::new();
@@ -2015,7 +2022,7 @@ impl Workbench {
             .notice
             .as_ref()
             .is_some_and(|notice| notice.text.as_ref() == line.as_str());
-        let noticed = self.say_host(line.clone(), true, About::Host);
+        let noticed = self.say_host(line.clone(), true, About::Address);
         if !noticed || asked.is_some() {
             self.say_for(asked.unwrap_or(self.asking), "refused", line, true, cx);
             if noticed
@@ -6786,10 +6793,12 @@ impl Workbench {
             .notice
             .as_ref()
             .is_some_and(|notice| notice.about == About::Find);
-        let held = self
-            .notice
-            .as_ref()
-            .is_some_and(|notice| matches!(notice.about, About::Unanswered | About::Host));
+        let held = self.notice.as_ref().is_some_and(|notice| {
+            matches!(
+                notice.about,
+                About::Unanswered | About::Host | About::Address
+            )
+        });
         match refused {
             Some(_) if said => self.find.refusal_said = true,
             Some(why) => {

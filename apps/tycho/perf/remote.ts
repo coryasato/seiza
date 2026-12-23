@@ -54,8 +54,9 @@
 //   the bar asking first (Context 7: its words, its yes primary and
 //   focused, its foot's keys, nothing asked of the host), Escape keeping
 //   x3, a 404 pressed refused in the notice with x3 kept, a host that
-//   waits said in the notice and given up by its ×, then Enter replacing
-//   it, one remote file left registered; a drop while such a host waits
+//   waits said in the notice and given up by its ×, the 404's refusal not
+//   back in its place, then Enter replacing it, one remote file left
+//   registered; a drop while such a host waits
 //   opening and giving the address up; the sample
 //   after it, none; a dropped file's words, and gcat's credit shown on
 //   neither it nor the remote copy; the status bar's spot empty with no
@@ -967,7 +968,10 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       const probing = await until('the probe said', () => text(page, '[data-notice=plain] [data-notice-text]'), (t) => !!t?.startsWith(`Asking ${HOST} for gcat.parquet`), 10_000).catch(() => text(page, '[data-notice]'));
       say('…a host that waits: said in the notice, x3.parquet stays open meanwhile', probing === `Asking ${HOST} for gcat.parquet: x3.parquet stays open until it answers.` && (await workbench(page))?.name === 'x3.parquet', probing);
       await page.getByRole('button', { name: 'Stop', exact: true }).click();
-      await until('the probe given up', () => page.$('[data-notice]'), (notice) => notice === null, 5000);
+      // None comes back in its place, the last address's refusal least of
+      // all: the read waits a second for a notice before it says none.
+      const after = await until('the probe given up', () => text(page, '[data-notice]'), (notice) => !notice?.startsWith('Asking'), 5000);
+      say('…given up, no notice for a second: the refusal of the address before it stays gone', after === null, after);
       await page.waitForTimeout(500); // wait: fixed, nothing may open in this span
       say('…its × gives it up: x3.parquet open, one remote file held', (await workbench(page))?.name === 'x3.parquet' && (await heldRemote(page)) === 1, { name: (await workbench(page))?.name, held: await heldRemote(page) });
       // Enter on the ask opens it in the file's place.

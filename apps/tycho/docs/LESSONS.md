@@ -2392,6 +2392,6 @@ Results: no results note (Tycho records no measurements).
 - **The large footer was not what was slow.** The bug named the two longest queries, 150 s each; alone, the footer's takes 2.4 s. DuckDB runs its queries in turns, so each was as long as the reads of rows beside it, and one page of 1,024 rows takes 38.7 s by itself. Timed alone, each query says what it costs; timed together, only that they shared.
 - **DuckDB sets up a row group's columns once for each column.** A profile of native DuckDB showed it in one run (`PrepareRowGroupBuffer`), and its source confirmed it; five columns of the same file take 49 ms where 600 take 6 s.
 - **A probe's `count(*)` around a query measures another query.** DuckDB drops the columns nothing reads: 0.6 s for the page that takes 38.7.
-- **A check passed by looking early.** The wait for a notice to go was met in the moment between the press and the next frame, and the notice it waited out came back each time ("Bugs").
+- **A check passed by looking early.** The wait for a notice to go was met in the moment between the press and the next frame, and the notice it waited out came back each time: the refusal of the address before, uncovered as the next was given up. The next address asked clears it now, and the check holds that no notice comes for a second.
 
 Results: no results note (Tycho records no measurements).
