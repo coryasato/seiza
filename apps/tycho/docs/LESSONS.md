@@ -2395,3 +2395,11 @@ Results: no results note (Tycho records no measurements).
 - **A check passed by looking early.** The wait for a notice to go was met in the moment between the press and the next frame, and the notice it waited out came back each time: the refusal of the address before, uncovered as the next was given up. The next address asked clears it now, and the check holds that no notice comes for a second.
 
 Results: no results note (Tycho records no measurements).
+
+## Bugs: a stopped load's words (2026-12-23)
+
+- **The reason was known and dropped.** A load kept that it had stopped, and its note's words, but not which kind of stop it was, so the first screen's line had one reason for all of them. The kind is kept beside the words now (`chunked::Early`).
+- **DuckDB's advice was taken for its reason.** Out of memory, DuckDB writes the reason first and advice on its settings after; a CSV's note skips the first line, which for a bad line is only a line number, and would have said "Database is launched in in-memory mode". Found by asking native DuckDB for the error; the test had a message of one line.
+- **DuckDB runs out of memory in more than one class of error.** Of 166 native failures, 9 were a checkpoint's (`FATAL Error: Failed to create checkpoint because of error: could not allocate block`), after which every statement says only that the database "has been invalidated", the reason on a second line. The first fix knew "Out of Memory Error" alone; the code review found it.
+
+Results: no results note (Tycho records no measurements).

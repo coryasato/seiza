@@ -8,6 +8,7 @@
 //! stopped DuckDB.
 
 use super::Why;
+use crate::chunked::Early;
 
 /// What a build that was running when DuckDB stopped fails with: a
 /// step's reply reads "Couldn't sort: DuckDB stopped while it was built."
@@ -371,17 +372,27 @@ pub fn closed(why: &Why, file: &str, read: Option<u8>) -> Option<String> {
     })
 }
 
-/// The first screen's line for a CSV too large to read whole (its read
-/// had stopped at the memory budget, `read` percent in) when DuckDB
-/// stopped: reading it again would stop at another row, so it isn't
-/// offered.
-pub fn closed_partial(file: &str, read: Option<u8>) -> String {
-    let had = read
-        .map(|read| format!(" and Tycho had read {read}% of it,"))
-        .unwrap_or_default();
+/// The first screen's line for a file whose read had ended before the file
+/// did (`early`, `read` percent and `rows` rows in) when DuckDB stopped:
+/// reading it again would stop at another row, so it isn't offered. Too
+/// large only where its rows filled the memory; anything else is the row
+/// its note named.
+pub fn closed_early(file: &str, early: Early, read: Option<u8>, rows: u64) -> String {
+    let why = match early {
+        Early::Full => {
+            let had = read
+                .map(|read| format!(" and Tycho had read {read}% of it,"))
+                .unwrap_or_default();
+            format!("It is too large to read whole,{had}")
+        }
+        Early::Cut | Early::Unread => format!(
+            "Tycho couldn't read past row {} of it,",
+            crate::dataset::format_count(rows)
+        ),
+    };
     format!(
-        "DuckDB stopped, and {file} closed with it. It is too large to read whole,{had} so it \
-         can't be read again as it was. Retry starts DuckDB again."
+        "DuckDB stopped, and {file} closed with it. {why} so it can't be read again as it was. \
+         Retry starts DuckDB again."
     )
 }
 
@@ -513,15 +524,24 @@ mod tests {
     #[test]
     fn a_file_too_large_to_read_whole_says_so_and_offers_no_reread() {
         assert_eq!(
-            closed_partial("big.csv", Some(46)),
+            closed_early("big.csv", Early::Full, Some(46), 1_204),
             "DuckDB stopped, and big.csv closed with it. It is too large to read whole, and \
              Tycho had read 46% of it, so it can't be read again as it was. Retry starts DuckDB \
              again."
         );
         assert_eq!(
-            closed_partial("big.csv", None),
+            closed_early("big.csv", Early::Full, None, 1_204),
             "DuckDB stopped, and big.csv closed with it. It is too large to read whole, so it \
              can't be read again as it was. Retry starts DuckDB again."
+        );
+    }
+
+    #[test]
+    fn a_file_with_a_line_that_cant_be_read_is_never_called_too_large() {
+        assert_eq!(
+            closed_early("log.jsonl", Early::Unread, Some(46), 27_953),
+            "DuckDB stopped, and log.jsonl closed with it. Tycho couldn't read past row 27,953 of \
+             it, so it can't be read again as it was. Retry starts DuckDB again."
         );
     }
 

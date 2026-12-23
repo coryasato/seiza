@@ -139,6 +139,37 @@ fn a_files_columns_never_share_a_name_of_tychos_own() {
     );
 }
 
+/// Each as DuckDB said it (native, its memory limit lowered), but the
+/// commit's, whose words are DuckDB-Wasm's.
+#[test]
+fn memory_running_out_is_told_in_each_way_duckdb_says_it() {
+    let advice =
+        "\nDatabase is launched in in-memory mode and no temporary directory is specified.";
+    let block = "could not allocate block of size 256.0 KiB (11.8 MiB/12.0 MiB used)";
+    for said in [
+        format!("Out of Memory Error: {block}{advice}"),
+        format!("TransactionContext Error: Failed to commit: {block}{advice}"),
+        format!("FATAL Error: Failed to create checkpoint because of error: {block}{advice}"),
+        format!(
+            "FATAL Error: Failed: database has been invalidated because of a previous fatal error. The database must be restarted prior to being used again.\nOriginal error: \"Failed to create checkpoint because of error: {block}{advice}\""
+        ),
+        format!("{STOPPED}9,000: Out of Memory Error: {block}. The rows before it are shown."),
+        NOT_HELD.to_owned(),
+    ] {
+        assert!(out_of_memory(&said), "{said}");
+    }
+    // The file's own words, and an error of those classes that isn't
+    // memory's.
+    for said in [
+        "Expected Number of Columns: 2 Found: 1, in the line \"Out of Memory Error: could not allocate block\"",
+        "Invalid Input Error: JSON transform error in line 1: Object {\"a\":\"could not allocate block\"} has duplicate key \"a\"",
+        "Stopped reading after row 9,000: a line after it holds the key \"Out of Memory Error\" twice. The rows before it are shown.",
+        "TransactionContext Error: Cannot CHECKPOINT: there are other write transactions active",
+    ] {
+        assert!(!out_of_memory(said), "{said}");
+    }
+}
+
 #[test]
 fn a_chunk_stops_the_load_when_memory_runs_out() {
     assert_eq!(check_chunk(8 << 20, 70_000, 1 << 30), Ok(()));

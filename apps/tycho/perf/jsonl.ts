@@ -86,9 +86,11 @@
 //     bar, as one member, as two, under a name that doesn't say so, and
 //     with zeros after its end, and the log itself named `.gz`, its late
 //     columns and counts the log's, and what "Copy as SQL" adds for each;
-//     an export's name; another file opened mid-load,
-//     a line that isn't JSON partway, DuckDB's memory answered as full
-//     partway, and DuckDB stopped mid-load (the file closes), each leaving no unzipped chunk with DuckDB; DuckDB
+//     an export's name; another file opened mid-load, a line that isn't
+//     JSON partway and DuckDB's memory answered as full partway (each then
+//     closed by DuckDB's stop, in its own reason's words), and DuckDB
+//     stopped mid-load (the file closes), each leaving no unzipped chunk
+//     with DuckDB; DuckDB
 //     stopped after the load, and after one that stopped where the file
 //     is cut: read again, with its rows and its words; its views kept, a
 //     link followed, and none of them there for the log unzipped.
@@ -1580,6 +1582,17 @@ async function noChunkHeld(page: Page, check: Check, when: string): Promise<void
   check(`${when}: no chunk's bytes held`, names.length === 0, names.slice(0, 5).join(', ') || 'none');
 }
 
+/** DuckDB stopped under a load that had stopped itself: the file closes in
+ *  `line`, and DuckDB is started again. */
+async function closedAfter(page: Page, check: Check, when: string, line: RegExp): Promise<void> {
+  await page.evaluate(() => (globalThis as CheckGlobal).__tychoStopEngine!());
+  await waitProbe(page, "w.recovery === 'closed'", TIMEOUT);
+  const { status } = await probe(page);
+  check(`DuckDB stopped after ${when}: the file closes, saying why`, line.test(status ?? ''), String(status));
+  await page.click('#first [data-action=retry]');
+  await waitProbe(page, "w.recovery === 'running' && w.engine === 'ready'", LONG);
+}
+
 async function gzip(page: Page, check: Check): Promise<void> {
   const { path, counts } = logFile();
   const log = readFileSync(path);
@@ -1648,6 +1661,8 @@ async function gzip(page: Page, check: Check): Promise<void> {
   await open(page, bad, { way: 'drop' });
   check('a line that is not JSON stops it, the rows before it kept', (await probe(page)).ingest === 'stopped' && (await probe(page)).rows! > 0, `${(await probe(page)).ingest}, ${(await probe(page)).rows} rows`);
   await noChunkHeld(page, check, 'a chunk that failed');
+  const badRow = rowSaid((await probe(page)).rows!);
+  await closedAfter(page, check, 'a line that is not JSON', new RegExp(`^DuckDB stopped, and bad-line\\.jsonl\\.gz closed with it\\. Tycho couldn't read past row ${badRow} of it, so it can't be read again as it was\\. Retry starts DuckDB again\\.$`));
 
   // DuckDB's memory full partway.
   await slow(page, 300);
@@ -1667,6 +1682,7 @@ async function gzip(page: Page, check: Check): Promise<void> {
   const fullLogged = (await entries(page)).filter((entry) => entry.startsWith(fullHead));
   check('out of memory partway: said in the notice, and once in the log', fullNotice.startsWith(`${fullHead}: the rows so far take 2.0 GiB of DuckDB's memory`) && fullLogged.length === 1, `${fullNotice}; ${fullLogged.join(' | ') || 'not in the log'}`);
   await noChunkHeld(page, check, 'a load out of memory');
+  await closedAfter(page, check, 'a load out of memory', /^DuckDB stopped, and eval-log\.jsonl\.gz closed with it\. It is too large to read whole, and Tycho had read \d+% of it, so it can't be read again as it was\. Retry starts DuckDB again\.$/);
 
   // DuckDB stopped mid-load: the file closes.
   await slow(page, 700);

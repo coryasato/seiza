@@ -1036,7 +1036,7 @@ mod loaded {
     use super::column;
     use crate::chunked::testing::{Fake, created, ints, memory, nothing, now};
     use crate::chunked::{
-        ChunkEnd, Chunks, Ingest, MEMORY_BUDGET, MEMORY_SQL, OwnNames, Scan, Sizer,
+        ChunkEnd, Chunks, Early, Ingest, MEMORY_BUDGET, MEMORY_SQL, OwnNames, Scan, Sizer,
     };
     use crate::read::testing::{result, strings};
 
@@ -1501,7 +1501,8 @@ mod loaded {
         let before = reader.reading().clone();
         let mut ingest = Ingest::new(&host, reader, 1, first);
         now(ingest.next()).unwrap().unwrap();
-        assert!(now(ingest.next()).unwrap().is_err());
+        let error = now(ingest.next()).unwrap().unwrap_err();
+        assert_eq!(ingest.early(&error), Early::Unread);
         assert_eq!(ingest.reader().reading(), &before);
         assert_eq!(ingest.reader().reading().late_said(), None);
         // DuckDB's memory at the budget stops it, in the load's words.
@@ -1509,8 +1510,34 @@ mod loaded {
         let (reader, first) = now(start(&host, 1, "evals.jsonl")).unwrap();
         let mut ingest = Ingest::new(&host, reader, 1, first);
         held.borrow_mut().memory = MEMORY_BUDGET as i64;
-        let full = now(ingest.next()).unwrap().unwrap_err().to_string();
+        let full = now(ingest.next()).unwrap().unwrap_err();
+        assert_eq!(ingest.early(&full), Early::Full);
+        let full = full.to_string();
         assert!(full.contains("limit for a file it reads in"), "{full}");
+        // DuckDB's own words for it, the reader's note around them.
+        for class in [
+            "Out of Memory Error: ",
+            "TransactionContext Error: Failed to commit: ",
+        ] {
+            let (host, _) = loaded(Script {
+                creates: VecDeque::from([
+                    Ok(created(1_000)),
+                    refused(&format!(
+                        "{class}could not allocate block of size 256.0 KiB"
+                    )),
+                ]),
+                ..Script::default()
+            });
+            let (reader, first) = now(start(&host, 1, "evals.jsonl")).unwrap();
+            let mut ingest = Ingest::new(&host, reader, 1, first);
+            now(ingest.next()).unwrap().unwrap();
+            let error = now(ingest.next()).unwrap().unwrap_err();
+            assert!(
+                error.to_string().starts_with(crate::chunked::STOPPED),
+                "{error}"
+            );
+            assert_eq!(ingest.early(&error), Early::Full);
+        }
     }
 
     #[test]

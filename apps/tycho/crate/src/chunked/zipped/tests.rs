@@ -18,7 +18,7 @@ use serde_json::Value as Json;
 
 use super::*;
 use crate::chunked::testing::{Fake, Oracle, created, ints, memory, nothing, now};
-use crate::chunked::{Chunk, First, Ingest, MEMORY_SQL, Reader, Widening};
+use crate::chunked::{Chunk, Early, First, Ingest, MEMORY_SQL, Reader, Widening};
 use crate::gzip::testing::{lines, member, trailer};
 use crate::read::Corrections;
 use crate::read::testing::{result, sniffed, strings};
@@ -977,9 +977,10 @@ fn a_load_out_of_memory_did_not_stop_at_the_cut() {
     let host = Zipped::new(&*fake);
     let (reader, first) = now(jsonl::start(&host, 1, "evals.jsonl.gz")).unwrap();
     let mut ingest = Ingest::new(host, reader, 1, first);
-    assert!(now(ingest.next()).unwrap().is_err());
+    let error = now(ingest.next()).unwrap().unwrap_err();
     assert!(ingest.cut().is_some());
     assert_eq!(ingest.met_end(), None);
+    assert_eq!(ingest.early(&error), Early::Full);
     assert!(fake.names.borrow().is_empty());
 }
 

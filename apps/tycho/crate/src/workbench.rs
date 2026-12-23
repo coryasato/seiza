@@ -502,6 +502,9 @@ struct CsvLoad {
     /// The end the notice and the log last said, so a read again that
     /// meets the same one doesn't say it twice.
     said: Option<EndMet>,
+    /// Why its last read ended before the file did, by itself; none where
+    /// it didn't, or the visitor stopped it.
+    early: Option<crate::chunked::Early>,
     /// Which open it is: its tables are `tycho_csv.f<open>.*`.
     #[cfg(target_family = "wasm")]
     open: u64,
@@ -681,9 +684,13 @@ impl Loading {
                     let last = !matches!(next, Some(Ok(_)));
                     let lines = ingest.reader().lines();
                     let (unzipped, met) = (ingest.unzipped(), ingest.met_end());
+                    let early = match &next {
+                        Some(Err(error)) => Some(ingest.early(error)),
+                        _ => None,
+                    };
                     keep = this
                         .update(cx, |this, cx| {
-                            this.chunked_progress(next, lines, unzipped, met, cx);
+                            this.chunked_progress(next, lines, unzipped, met, early, cx);
                         })
                         .is_ok();
                     if last {
@@ -3079,6 +3086,7 @@ impl Workbench {
             halted: false,
             met: ingest.met_end(),
             said: None,
+            early: None,
             open,
             stop,
         };
@@ -3151,7 +3159,7 @@ impl Workbench {
     /// The load task's next step: another chunk, the end, or a failure;
     /// `lines`, a JSON Lines file's reading as its reader holds it now, and
     /// `unzipped` and `met`, what's known of a compressed file and of how
-    /// the file ended.
+    /// the file ended; `early`, why the load failed.
     #[cfg(target_family = "wasm")]
     fn chunked_progress(
         &mut self,
@@ -3159,6 +3167,7 @@ impl Workbench {
         lines: Option<crate::jsonl::Reading>,
         unzipped: Option<crate::chunked::Unzipped>,
         met: Option<crate::chunked::Ended>,
+        early: Option<crate::chunked::Early>,
         cx: &mut Context<Self>,
     ) {
         // The engine stopped under its read: the recovery's to say, never
@@ -3254,6 +3263,7 @@ impl Workbench {
             }
             Some(Err(error)) => {
                 load.state = IngestState::Stopped(error.to_string().into());
+                load.early = early;
                 ended = true;
             }
         }

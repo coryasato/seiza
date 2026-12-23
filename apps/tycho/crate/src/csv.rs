@@ -303,9 +303,15 @@ pub fn mark_len(bytes: &[u8]) -> usize {
 
 /// DuckDB's CSV error, cut to what a visitor can use. Its first line gives
 /// a line number within the chunk, which means nothing to them; the reason
-/// and the offending line follow it.
+/// and the offending line follow it. Out of memory is its first line: what
+/// follows is advice for DuckDB's own settings.
 pub fn error_summary(message: &str) -> String {
     let lines: Vec<&str> = message.lines().map(str::trim).collect();
+    if let Some(first) = lines.first()
+        && crate::chunked::out_of_memory(message)
+    {
+        return (*first).to_owned();
+    }
     let original = lines
         .iter()
         .find_map(|line| line.strip_prefix("Original Line: "));
@@ -1021,6 +1027,19 @@ mod tests {
         assert_eq!(
             error_summary("Out of Memory Error: failed"),
             "Out of Memory Error: failed"
+        );
+        let message = "Out of Memory Error: could not allocate block of size 256.0 KiB (3.0 GiB/3.1 GiB used)\n\
+                       Database is launched in in-memory mode and no temporary directory is specified.\n\
+                       Possible solutions:\n* Reducing the number of threads (SET threads=X)";
+        assert_eq!(
+            error_summary(message),
+            "Out of Memory Error: could not allocate block of size 256.0 KiB (3.0 GiB/3.1 GiB used)"
+        );
+        let message = "TransactionContext Error: Failed to commit: could not allocate block of size 256.0 KiB\n\
+                       Database is launched in in-memory mode and no temporary directory is specified.";
+        assert_eq!(
+            error_summary(message),
+            "TransactionContext Error: Failed to commit: could not allocate block of size 256.0 KiB"
         );
     }
 

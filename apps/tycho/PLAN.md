@@ -208,11 +208,10 @@ Built locally; production stays as deployed until its last item. The order is de
 
 Found outside a milestone's diff and left for a session of their own: each is confirmed, fixed, and checked there, then leaves this list (its fix in `docs/LESSONS.md` if it surprised). Grouped by session, the most important first (ordered 2026-12-22); a new one joins the group it fits, or its own by its importance.
 
-### 1. A stopped load's words
+### 1. A first line too long for DuckDB
 
-A false reason, seen only when DuckDB stops after such a load.
+What a refusal says, not whether the file opens.
 
-- **A load stopped at a line DuckDB can't read is called too large when DuckDB stops after it** (found 2026-12-22 by M41 part C, reading the code; not reproduced): the recovery closes every load that ended before its file did, but one stopped where a compressed file is cut, and the first screen's line for all of them is the memory budget's, "It is too large to read whole" (`recovery/words.rs`, `closed_partial`). For a bad line or a line past 64 MiB that is false. (The visitor's own Stop has words of its own.)
 - **A CSV whose first line is longer than DuckDB reads fills the first screen with it** (found 2026-12-23 by M41 part D; older than it): a header over 2 MB gives "Couldn't open long-field.csv: Invalid Input Error: CSV Error on Line: 1 Original Line: …", some 10,700 characters of the file and DuckDB's options. The sniff's error is passed on as it is (`csv.rs`, `first_chunk`), where a later chunk's goes through `csv::error_summary`. To do: the first chunk's too, and words for a line over the most DuckDB reads.
 
 ### 2. The first screen's shift
@@ -226,6 +225,12 @@ Last: "The first screen drawn again" (the roadmap) may settle it.
 Rare, and it gives an answer that works when asked again.
 
 - **A sort that fits can be refused for what a background read holds** (seen once in three runs, 2026-12-22, by `perf/peaks.ts`' `sort-x3-rows-many`: "Show all rows" of a grouping by `pdes` over ×3, then a sort). It reserves 2,857 MiB of a line of 2,918, and was refused with 101 MiB held where the runs admitted held 37 or fell to it. The likely cause, not confirmed: Share's estimates, which read such a view's rows at eight places for about 7 s in the background lane as it opens, their buffers counted at the sort's admission (`Workbench::admit`). Read which it is before changing either; an admission that waits for the background's reads to end, or doesn't count them, are the two ways to look at.
+
+### 4. A check that fails on a busy machine
+
+The check's fault, not the page's.
+
+- **`just tycho jsonl`'s "the next row's tree opens where the last one was left" fails when the row's nested values land late** (found 2026-12-23: 9 of 12 runs in Chromium with four at once, 0 of 4 alone). A tree that lands after "Reading…" was drawn is closed on purpose, so nothing moves (`DrawnRow.shut`, `web/src/frame/nested.tsx`), and the step wants it open (`perf/jsonl.ts`, `nested`), its wait's timeout swallowed. Proposed: where the tree landed closed, the step presses it open, then holds its inner levels to what was left open.
 
 ## Open questions
 

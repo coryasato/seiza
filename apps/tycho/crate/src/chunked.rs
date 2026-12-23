@@ -670,6 +670,46 @@ pub fn wrong_checksum_said(rows: u64) -> EndSaid {
     }
 }
 
+/// Why a load ended before its file did, the rows before it kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Early {
+    /// Every record before the file's own cut is in: a read again ends
+    /// there too.
+    Cut,
+    /// Its rows fill the memory they may have.
+    Full,
+    /// What comes next can't be read, or can't be shown.
+    Unread,
+}
+
+/// A part of a compressed file the browser had no memory to hand over.
+const NOT_HELD: &str = "the browser couldn't hold a part of it";
+
+/// Whether `message`, a load's error, says memory ran out: as DuckDB says
+/// it, as the reason of a note ([`STOPPED`]), or [`NOT_HELD`]. DuckDB says
+/// it as its own class of error, or inside one of two more: a commit's or a
+/// checkpoint's (`FATAL`), and then every statement's after it, the reason
+/// on a second line. Those classes quote none of the file's text, which any
+/// other may, so no other is looked into.
+pub fn out_of_memory(message: &str) -> bool {
+    const INSIDE: [&str; 2] = ["FATAL Error: ", "TransactionContext Error: "];
+    const SAID: [&str; 5] = [
+        "could not allocate block",
+        "failed to pin block",
+        "ailed to allocate",
+        "Allocation failure",
+        "Out of Memory",
+    ];
+    let why = message
+        .strip_prefix(STOPPED)
+        .and_then(|note| note.split_once(": "))
+        .map_or(message, |(_, why)| why);
+    why.starts_with("Out of Memory Error")
+        || why.starts_with(NOT_HELD)
+        || (INSIDE.iter().any(|class| why.starts_with(class))
+            && SAID.iter().any(|said| why.contains(said)))
+}
+
 /// How a stopped load's note starts, the rows it kept after it: a message
 /// that starts so is the note whole, any other its reason.
 pub const STOPPED: &str = "Stopped reading after row ";
@@ -911,6 +951,8 @@ pub struct Ingest<H, R> {
     end: Option<ChunkEnd>,
     /// The last chunk is made: only how the file ended is left to say.
     over: bool,
+    /// The memory budget stopped it ([`check_chunk`]).
+    full: bool,
     /// The next chunk's name, when it's registered already (chunk 0).
     registered: Option<String>,
     index: u64,
@@ -933,6 +975,7 @@ impl<H: Host, R: Reader> Ingest<H, R> {
             start: first.start,
             end: Some(first.end),
             over: false,
+            full: false,
             registered: Some(first.file),
             index: 0,
             rows: 0,
@@ -982,6 +1025,17 @@ impl<H: Host, R: Reader> Ingest<H, R> {
     pub fn met_end(&self) -> Option<Ended> {
         let ending = self.host.ending().filter(|_| self.over)?;
         Some(ending.how)
+    }
+
+    /// Why the load ended early, [`Ingest::next`] having answered `error`.
+    pub fn early(&self, error: &EngineError) -> Early {
+        if matches!(self.met_end(), Some(Ended::Cut(_))) {
+            Early::Cut
+        } else if self.full || out_of_memory(&error.to_string()) {
+            Early::Full
+        } else {
+            Early::Unread
+        }
     }
 
     /// Makes the next chunk's table. `None` once the whole file is in; a
@@ -1039,7 +1093,10 @@ impl<H: Host, R: Reader> Ingest<H, R> {
         self.host.let_go(end);
         let memory = self.host.query(MEMORY_SQL).await?;
         let memory = count(&memory, column(&memory, "bytes").map_err(failed)?).map_err(failed)?;
-        check_chunk((end - start) as u64, created.rows, memory).map_err(failed)?;
+        if let Err(why) = check_chunk((end - start) as u64, created.rows, memory) {
+            self.full = true;
+            return Err(failed(why));
+        }
         self.sizer.record((end - start) as u64, created.ms);
         self.start = end;
         self.end = next_end;
@@ -1285,7 +1342,7 @@ mod web {
             // Copied out of the wasm's memory: DuckDB's worker reads it.
             let bytes = js_sys::Uint8Array::from(bytes);
             web_sys::File::new_with_u8_array_sequence(&js_sys::Array::of1(&bytes), name)
-                .map_err(|_| EngineError::Engine("the browser couldn't hold a part of it".into()))
+                .map_err(|_| EngineError::Engine(NOT_HELD.into()))
         }
 
         async fn register_piece(
