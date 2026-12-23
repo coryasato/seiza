@@ -236,10 +236,11 @@ impl Workbench {
     /// back at one), that reading taken for the views' sizes, and whether
     /// what's held plus its `estimate` fits under the peak's line: if not,
     /// why, in Tycho's words. What runs beside it is waited for first, a
-    /// few readings apart. Once admitted, its memory is read every
-    /// [`POLL`] while it runs. A task stopped meanwhile (one whose future
-    /// is detached as it stops: "Show all rows") reads nothing more: the
-    /// next build may be running.
+    /// few readings apart, but Share's estimates: a chain of reads that can
+    /// outlast every one of them, so they give way. Once admitted, its
+    /// memory is read every [`POLL`] while it runs. A task stopped meanwhile
+    /// (one whose future is detached as it stops: "Show all rows") reads
+    /// nothing more: the next build may be running.
     pub(super) async fn admit(
         this: WeakEntity<Self>,
         engine: seiza_duckdb::Engine,
@@ -282,13 +283,17 @@ impl Workbench {
                     });
                     return Ok(());
                 }
-                Some(_)
-                    if tries < SETTLE_TRIES
-                        && reading.counted.saturating_sub(reading.tables) >= UNDER_WAY =>
-                {
+                Some(why) => {
+                    let gave_way = tries < SETTLE_TRIES
+                        && this
+                            .update(cx, |this, _| this.estimates_give_way(id))
+                            .unwrap_or(false);
+                    let under_way = reading.counted.saturating_sub(reading.tables) >= UNDER_WAY;
+                    if tries == SETTLE_TRIES || !(gave_way || under_way) {
+                        return Err(why);
+                    }
                     cx.background_executor().timer(POLL).await;
                 }
-                Some(why) => return Err(why),
             }
         }
         unreachable!("the loop returns")

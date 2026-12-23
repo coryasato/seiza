@@ -214,13 +214,7 @@ What a refusal says, not whether the file opens.
 
 - **A CSV whose first line is longer than DuckDB reads fills the first screen with it** (found 2026-12-23 by M41 part D; older than it): a header over 2 MB gives "Couldn't open long-field.csv: Invalid Input Error: CSV Error on Line: 1 Original Line: …", some 10,700 characters of the file and DuckDB's options. The sniff's error is passed on as it is (`csv.rs`, `first_chunk`), where a later chunk's goes through `csv::error_summary`. To do: the first chunk's too, and words for a line over the most DuckDB reads.
 
-### 2. A sort near the memory line
-
-Rare, and it gives an answer that works when asked again.
-
-- **A sort that fits can be refused for what a background read holds** (seen once in three runs, 2026-12-22, by `perf/peaks.ts`' `sort-x3-rows-many`: "Show all rows" of a grouping by `pdes` over ×3, then a sort). It reserves 2,857 MiB of a line of 2,918, and was refused with 101 MiB held where the runs admitted held 37 or fell to it. The likely cause, not confirmed: Share's estimates, which read such a view's rows at eight places for about 7 s in the background lane as it opens, their buffers counted at the sort's admission (`Workbench::admit`). Read which it is before changing either; an admission that waits for the background's reads to end, or doesn't count them, are the two ways to look at.
-
-### 3. Checks that fail on a busy machine
+### 2. Checks that fail on a busy machine
 
 The checks' fault, not the page's.
 

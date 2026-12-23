@@ -1041,6 +1041,20 @@ fn an_estimate_lands_only_for_the_key_being_read() {
     assert_eq!(estimating, Estimating::Unknown);
 }
 
+#[test]
+fn an_estimate_being_read_gives_way_and_one_known_stays() {
+    let mut estimating = Estimating::default();
+    assert!(!estimating.give_way());
+    assert!(estimating.ask("a"));
+    assert!(estimating.give_way());
+    assert!(!estimating.landed("a", Estimates::default()));
+    // Asked again for the same rows, it's read.
+    assert!(estimating.ask("a"));
+    assert!(estimating.landed("a", Estimates::default()));
+    assert!(!estimating.give_way());
+    assert_eq!(estimating.known(&"a"), Some(Estimates::default()));
+}
+
 // Found by the model test.
 
 /// DuckDB's `drop_file` failing because DuckDB went down ends nothing: a

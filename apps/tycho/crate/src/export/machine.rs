@@ -1403,6 +1403,17 @@ impl<K: PartialEq> Estimating<K> {
         *self = Estimating::Unknown;
     }
 
+    /// The read under way gives way to a build that has no room beside it:
+    /// whether there was one to drop, unknown until it's asked again. What
+    /// is known stays.
+    pub fn give_way(&mut self) -> bool {
+        let reading = matches!(self, Estimating::Reading(_));
+        if reading {
+            self.unread();
+        }
+        reading
+    }
+
     /// A read for `key` answered: kept only while `key` is the one read.
     pub fn landed(&mut self, key: K, estimates: Estimates) -> bool {
         match self {

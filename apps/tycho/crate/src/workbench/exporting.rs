@@ -82,6 +82,8 @@ pub(super) struct Exports {
     estimating: Estimating<Key>,
     /// The estimates' read under way.
     reading: Option<Task<()>>,
+    /// The task the estimates gave way to: none is read while it's listed.
+    gave_way_to: Option<TaskId>,
     /// What the shown view's estimates were last looked at for
     /// ([`Gate`]): a render with nothing new reads nothing.
     gate: Option<Gate>,
@@ -1547,9 +1549,30 @@ impl Workbench {
             self.exports.reading = None;
             return;
         };
+        // Given up for a task still listed: its end moves the gate again.
+        if let Some(task) = self.exports.gave_way_to {
+            if self.tasks.get(task).is_some() {
+                return;
+            }
+            self.exports.gave_way_to = None;
+        }
         if self.exports.estimating.ask(key.clone()) {
             self.estimate(key, cx);
         }
+    }
+
+    /// The shown view's estimates give way to `task`, which doesn't fit
+    /// beside what their read holds ([`Workbench::admit`]): whether one was
+    /// under way, canceled. None is asked again until `task` has left the
+    /// queue: an export writes in their lane, where nothing else would hold
+    /// them back.
+    pub(super) fn estimates_give_way(&mut self, task: TaskId) -> bool {
+        let reading = self.exports.estimating.give_way();
+        if reading {
+            self.exports.reading = None;
+            self.exports.gave_way_to = Some(task);
+        }
+        reading
     }
 
     /// Reads `key`'s estimates, the read under way for another dropped;

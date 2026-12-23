@@ -2411,3 +2411,11 @@ Results: no results note (Tycho records no measurements).
 - **The size of the shift was the address's.** 25 px for an address on one line, 34 for one that wraps, so no room held for "the ask's height" would have been right for every link.
 
 Results: no results note (Tycho records no measurements).
+
+## Bugs: a sort near the memory line (2026-12-23)
+
+- **A bounded wait is no wait for a chain.** The admission already read again for two seconds, written for one read that ends. Share's estimates had grown to ten in a row since, each ending as it should and the next starting at once.
+- **"Once in three runs" was once in three phases.** The same sort was let through with 57, 41, 25, and 8 MiB held, wherever its readings fell between two reads. The check's first form passed on the broken build two times in three; it holds each reading back until it meets a read now, and fails there every time.
+- **What was given up came back twice.** A render already due asked the estimates again 0 ms after their cancel; only the trace showed it, since the sort was admitted all the same. The fix for that, a note of what had changed since, held for a sort, whose build keeps their lane shut, and not for an export, whose progress changes the queue four times a second and whose write runs in that lane. The code review found it. They wait for the task itself now.
+
+Results: no results note (Tycho records no measurements).

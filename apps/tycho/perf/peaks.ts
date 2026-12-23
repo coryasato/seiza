@@ -90,6 +90,8 @@ type CheckGlobal = {
   __tychoView?: { source: { name: string } } | null;
   __tychoViews?: { views: { id: number; current: boolean; error?: boolean }[]; tasks: { kind: string; running: boolean; estimate?: number | null }[] };
   __totalsSql?: string;
+  /** Background reads started while an export's `COPY` was out. */
+  __besideCopy?: number;
   __tychoWorkbench?: { status?: string | null; ingest?: string | null; rows?: number | null };
 };
 
@@ -104,6 +106,12 @@ interface Case {
   refused?: true;
   /** Measures the totals' task its build queues, not the build. */
   totals?: true;
+  /** Asked as its setup's rows land, not once they've rested: Share's
+   *  estimates of them are still being read, one after another, and each
+   *  reading at its admission meets one of them ([`meetReads`]). */
+  soon?: true;
+  /** The peak's line lowered to this many MiB (`?peak_line_mib=`). */
+  line?: number;
 }
 const CASES: Case[] = [
   { name: 'sort-x3', file: 'asteroids-x3.parquet', setup: [], build: 'sort H' },
@@ -135,6 +143,10 @@ const CASES: Case[] = [
   { name: 'sort-x3-rows-narrow', file: 'asteroids-x3.parquet', setup: ['duplicates class', 'rows all', 'filter H > 18'], build: 'sort H' },
   // Its grouping over 1.57 M groups (every pdes three times on ×3).
   { name: 'sort-x3-rows-many',file: 'asteroids-x3.parquet', setup: ['duplicates pdes', 'rows all'], build: 'sort H' },
+  // The same beside Share's estimates, read one after another for 9 s and
+  // holding up to 100 MiB, which give way to it (`Workbench::admit`). The
+  // line leaves some 15 MiB past the sort, less than any of them holds.
+  { name: 'sort-x3-rows-many-soon', file: 'asteroids-x3.parquet', setup: ['duplicates pdes', 'rows all'], build: 'sort H', soon: true, line: 2880 },
   { name: 'index-x3-rows-many', file: 'asteroids-x3.parquet', setup: ['duplicates pdes', 'rows all'], build: 'filter H > 15' },
   { name: 'rows-all-x3', file: 'asteroids-x3.parquet', setup: ['duplicates class'], build: 'rows all' },
   { name: 'rows-all-x3-many', file: 'asteroids-x3.parquet', setup: ['duplicates pdes'], build: 'rows all' },
@@ -220,6 +232,9 @@ const CASES: Case[] = [
   { name: 'export-compresses-rows-all-sorted', file: 'compresses.parquet', setup: ['duplicates class', 'rows all', 'sort id desc'], build: 'export csv' },
   // Lines wider past the first rows, which its size is told from.
   { name: 'export-widens-jsonl', file: 'widens.jsonl', setup: [], build: 'export jsonl' },
+  // Beside Share's estimates, which give way to it and stay off until it
+  // ends: its write runs in their lane, so nothing else holds them back.
+  { name: 'export-x3-rows-many-soon', file: 'asteroids-x3.parquet', setup: ['duplicates pdes', 'rows all'], build: 'export parquet', soon: true, line: 966 },
   { name: 'export-x3-grouped', file: 'asteroids-x3.parquet', setup: ['group pdes count avg(H)'], build: 'export parquet' },
   { name: 'export-x27-csv', file: 'asteroids-x27.parquet', setup: [], build: 'export csv' },
   { name: 'export-x27-parquet', file: 'asteroids-x27.parquet', setup: [], build: 'export parquet' },
@@ -261,7 +276,7 @@ const busy = () => {
   const count = document.querySelector('[data-count]')?.textContent ?? '';
   return g.__tychoViews!.tasks.length > 0 || /Counting|Filtering|Reading/.test(count) || /Filtering|Sorting/.test(g.__tychoWorkbench?.status ?? '');
 };
-async function idle(page: Page): Promise<void> {
+async function idle(page: Page, soon = false): Promise<void> {
   // wait: to convert (the asked work under way: its task listed)
   await page.waitForTimeout(500);
   await page.waitForFunction(new Function(`return !(${busy.toString()})()`) as () => boolean, null, { timeout: LONG, polling: 100 }).catch(async (error: unknown) => {
@@ -272,6 +287,7 @@ async function idle(page: Page): Promise<void> {
     });
     throw new Error(`${error instanceof Error ? error.message.split('\n')[0] : String(error)}; still busy: ${state.slice(0, 400)}`);
   });
+  if (soon) return;
   // wait: to convert (what is read next: the table drawn at rest)
   await page.waitForTimeout(1500);
 }
@@ -291,6 +307,50 @@ function logTotalsSql(): void {
       given.query = (...args) => {
         if (!/^\s*CREATE/i.test(args[0]) && /\bAS t0\b/.test(args[0]) && !/\bAS total_of\b/.test(args[0])) (globalThis as CheckGlobal).__totalsSql = args[0];
         return query.apply(given, args);
+      };
+      bridge = given;
+    },
+  });
+}
+
+/** Holds each of the app's readings of DuckDB's memory back until the
+ *  background read under way, if any, has been out for 200 ms and holds its
+ *  buffers: a reading that fell between two of them would admit by luck.
+ *  And counts the background reads that start beside a `COPY`. */
+function meetReads(): void {
+  type Bridge = { query(sql: string, id: number, options?: { background?: boolean }): Promise<Uint8Array> };
+  let bridge: Bridge | undefined;
+  let copies = 0;
+  const out = new Set<{ since: number }>();
+  // wait: poll
+  const rest = (ms: number) => new Promise((done) => setTimeout(done, ms));
+  const met = async () => {
+    // None out twice, 50 ms apart: no chain of reads is under way.
+    for (let none = 0; none < 2; ) {
+      if ([...out].some(({ since }) => performance.now() - since >= 200)) return;
+      none = out.size ? 0 : none + 1;
+      await rest(50);
+    }
+  };
+  Object.defineProperty(globalThis, '__tychoBridge', {
+    configurable: true,
+    get: () => bridge,
+    set(given: Bridge) {
+      const { query } = given;
+      given.query = async (...args) => {
+        if (/^SELECT coalesce\(sum\(memory_usage_bytes\)/.test(args[0])) await met();
+        const read = { since: performance.now() };
+        const copy = /^COPY/.test(args[0]);
+        const g = globalThis as CheckGlobal;
+        if (args[2]?.background && !copy && copies) g.__besideCopy = (g.__besideCopy ?? 0) + 1;
+        if (copy) copies++;
+        if (args[2]?.background) out.add(read);
+        try {
+          return await query.apply(given, args);
+        } finally {
+          out.delete(read);
+          if (copy) copies--;
+        }
       };
       bridge = given;
     },
@@ -381,6 +441,7 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
   if (exports) profiles.push((profile = mkdtempSync(join(tmpdir(), `tycho-peaks-${test.name}-`))));
   const context = exports ? await chromium.launchPersistentContext(profile, options) : await browser.newContext(options);
   if (test.totals) await context.addInitScript(logTotalsSql);
+  if (test.soon) await context.addInitScript(meetReads);
   // An export saves by the download, with no dialog to press.
   await context.addInitScript(() => {
     delete (globalThis as { showSaveFilePicker?: unknown }).showSaveFilePicker;
@@ -389,7 +450,9 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
   const errors: string[] = [];
   page.on('console', (message) => message.type() === 'error' && errors.push(message.text()));
   try {
-    await page.goto(url.href);
+    const at = new URL(url);
+    if (test.line) at.searchParams.set('peak_line_mib', String(test.line));
+    await page.goto(at.href);
     await waitMark(page, 'tycho:engine-locked', 0, TIMEOUT);
     const worker = exports || test.build.startsWith('sort') ? await catchModule(page) : null;
     const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('#first [data-action=pick]')]);
@@ -397,9 +460,9 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
     await page.waitForFunction((name) => (globalThis as CheckGlobal).__tychoView?.source.name === name, basename(path), { timeout: TIMEOUT });
     await page.waitForFunction(() => (globalThis as CheckGlobal).__tychoWorkbench?.ingest !== 'loading', null, { timeout: LONG, polling: 500 });
     await idle(page);
-    for (const line of test.setup) {
+    for (const [at, line] of test.setup.entries()) {
       await command(page, line);
-      await idle(page);
+      await idle(page, test.soon && at === test.setup.length - 1);
       if (await page.evaluate(() => (globalThis as CheckGlobal).__tychoViews!.views.find((view) => view.current)?.error ?? false)) {
         throw new Error(`its setup's "${line}" failed, so its build isn't measured`);
       }
@@ -510,6 +573,8 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
     if (estimate && refused !== !!test.refused) {
       return refused ? `${test.name}: refused at its admission, so not measured` : `${test.name}: built, where its admission should refuse it`;
     }
+    const beside = await page.evaluate(() => (globalThis as CheckGlobal).__besideCopy ?? 0);
+    if (beside) return `${test.name}: ${beside} background read(s) started beside its COPY`;
     if (exports && !refused && !/^Sent /.test(notice)) return `${test.name}: not saved: ${notice.slice(0, 200)}`;
     if (!refused && notice.startsWith('the view failed')) return `${test.name}: ${notice.slice(0, 200)}`;
     if (estimate && !refused && estimated == null) return `${test.name}: no estimate read from its task`;
