@@ -2358,3 +2358,19 @@ Results: no results note (Tycho records no measurements); the evidence is C2's a
 - **One way of opening a file didn't clear the notice, and nothing showed it until loads spoke at their ends.** Every open cleared it first but a correction that opens the file anew. Harmless while a stop was said only in the file's menu; false once the notice said it (the code review's find).
 
 Results: no results note (Tycho records no measurements); the evidence is D1's line in `PLAN.md`.
+
+## Bugs: DuckDB's memory (2026-12-22)
+
+The first group of "Bugs": a Parquet export's reserve, wrong both ways, and a check's control that failed now and then.
+
+- **Two bugs of one reserve would each have hidden the other's fix.** Capped at the view's rows alone, the embeddings of a JSON Lines file would have reserved about 270 MiB for 887 taken, where the count of rows nobody had was covering for a width nobody measured (1,708).
+- **The file named in the bug was the mild case.** Embeddings took 278 MiB of 157; lists of small integers, which compress to almost nothing, took 1,035 of 45. A file made for each type found it, where the test files at hand were all floats.
+- **DuckDB's count is at times 0 beside a gigabyte.** One run of 100,000 embeddings counted nothing at any reading while the heap grew 1,809 MiB: no reading lands during the write of a row group. Only the heap can be judged.
+- **A heap's growth isn't what the export asked for.** ×27's grew 300 MiB of 126 reserved. 161 were DuckDB's cache of the file it read, which a CSV export of the same rows takes as well, and up to 60 were room nobody asked for: the heap grows by a fifth at a time (298 to 358 MiB). A trace of the heap's sizes told them apart; the reserve was right and the check wrong.
+- **Ten opens in a row were one coin toss.** The guard's control asked for an open past 2 GiB after the big table is dropped, and an open the guard fails frees its 24 bytes, which the next takes again: all ten land at one address, 2.89 GiB in four runs and 1.50 in a fifth. With the patch in, each file stays open and the next lands elsewhere. The control says that phase now and requires the held one alone.
+- **A better estimate refused more.** Measured by what rows hold, a reserve for a whole row group of 8 kB texts passes the line with nothing else held, where the wrong one by compressed bytes had let it through. The code review found it. The writer's own row group was the thing to change: smaller ones take less than half the memory and cost nothing.
+- **The first rows stood for all of them, and a blob for its text.** Both from the size's estimate, where they are right: it is the text that is written, and a wrong size costs a line's figure. The review found both; a file whose rows widen after the first 5,000 and one of blobs are what the test files lacked.
+- **DuckDB's row group can pass the size asked for** by up to a vector over a filter (4,090 rows for 2,048 asked). The native check of the cut files showed it.
+- **A sort's copy has the same fault,** found with the same files and left in "Bugs": 607 MiB for 7 reserved.
+
+Results: no results note (Tycho records no measurements).

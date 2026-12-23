@@ -128,7 +128,8 @@ fn the_copy_writes_what_the_view_built_and_never_the_row_number() {
             &columns,
             Format::Csv,
             "tycho/w1.csv",
-            Target::Storage
+            Target::Storage,
+            None
         ),
         "COPY (SELECT \"name\", \"c0\" AS \"LEO\" FROM (SELECT * FROM tycho_view.f1_v2)) \
          TO 'tycho/w1.csv' (FORMAT csv, USE_TMP_FILE false)"
@@ -139,11 +140,21 @@ fn the_copy_writes_what_the_view_built_and_never_the_row_number() {
             &columns,
             Format::Parquet,
             "tycho/w1.parquet",
-            Target::Memory
+            Target::Memory,
+            None
         ),
         "COPY (SELECT \"name\", \"c0\" AS \"LEO\" FROM (W)) TO 'tycho/w1.parquet' \
          (FORMAT parquet, COMPRESSION zstd)"
     );
+    // Rows too wide for a whole row group are written in smaller ones, a
+    // Parquet file's alone.
+    let cut = |format| copy_sql("W", &columns, format, "p", Target::Storage, Some(4_096));
+    assert!(
+        cut(Format::Parquet).ends_with(
+            "(FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 4096, USE_TMP_FILE false)"
+        )
+    );
+    assert!(!cut(Format::Csv).contains("ROW_GROUP"));
     // JSONL: each row's line, one column written as it is.
     let jsonl = copy_sql(
         "W",
@@ -151,6 +162,7 @@ fn the_copy_writes_what_the_view_built_and_never_the_row_number() {
         Format::Jsonl,
         "tycho/w1.jsonl",
         Target::Memory,
+        None,
     );
     assert_eq!(
         jsonl,
@@ -164,7 +176,14 @@ fn the_copy_writes_what_the_view_built_and_never_the_row_number() {
     // A name with a quote is quoted, the path a literal.
     let odd = vec![text_column("it\"s", "it\"s")];
     assert_eq!(
-        copy_sql("W", &odd, Format::Csv, "tycho/it's.csv", Target::Memory),
+        copy_sql(
+            "W",
+            &odd,
+            Format::Csv,
+            "tycho/it's.csv",
+            Target::Memory,
+            None
+        ),
         "COPY (SELECT \"it\"\"s\" FROM (W)) TO 'tycho/it''s.csv' (FORMAT csv)"
     );
 }
@@ -300,20 +319,28 @@ fn the_sample_reads_two_vectors_of_the_view_as_text() {
 
 #[test]
 fn a_parquet_files_estimate_is_its_kept_columns_by_the_share_of_rows() {
-    assert_eq!(
-        footer_sql("tycho/file-1.parquet"),
-        "SELECT path_in_schema AS name, sum(total_compressed_size)::BIGINT AS bytes \
-         FROM parquet_metadata('tycho/file-1.parquet') GROUP BY path_in_schema"
+    let sql = footer_sql("tycho/file-1.parquet");
+    assert!(
+        sql.starts_with(
+            "SELECT path_in_schema AS name, sum(total_compressed_size)::BIGINT AS bytes, "
+        ) && sql
+            .ends_with("FROM parquet_metadata('tycho/file-1.parquet')) GROUP BY path_in_schema"),
+        "{sql}"
     );
+    let leaf = |path: &str, bytes| Leaf {
+        path: path.into(),
+        bytes,
+        ..Leaf::default()
+    };
     let footer = Footer(vec![
-        ("name".into(), 600),
-        ("mass_kg".into(), 400),
-        ("orbit".into(), 1000),
-        ("pos, x".into(), 50),
-        ("pos, y".into(), 50),
-        ("position".into(), 7),
-        ("name.first".into(), 30),
-        ("pos, z".into(), 3),
+        leaf("name", 600),
+        leaf("mass_kg", 400),
+        leaf("orbit", 1000),
+        leaf("pos, x", 50),
+        leaf("pos, y", 50),
+        leaf("position", 7),
+        leaf("name.first", 30),
+        leaf("pos, z", 3),
     ]);
     // `pos, z` is a column of its own, named so, beside `pos`'s leaves.
     let names = [
@@ -334,6 +361,30 @@ fn a_parquet_files_estimate_is_its_kept_columns_by_the_share_of_rows() {
     assert_eq!(footer.parquet_bytes(&["pos, z"], &names, 100, 100), 3);
     assert_eq!(footer.parquet_bytes(&["name.first"], &names, 100, 100), 30);
     assert_eq!(footer.parquet_bytes(&["name"], &names, 0, 0), 0);
+}
+
+#[test]
+fn a_footers_row_is_its_kept_columns_values_a_lists_counted() {
+    let leaf = |path: &str, items, held| Leaf {
+        path: path.into(),
+        bytes: 1,
+        items,
+        held,
+    };
+    // `embeddings.parquet`'s: 768 floats a row, and a column left out.
+    let footer = Footer(vec![
+        leaf("id", 1, 8),
+        leaf("embedding, list, element", 768, 3_072),
+        leaf("note", 1, 450),
+    ]);
+    let names = ["id", "embedding", "note"];
+    assert_eq!(
+        footer.row(&["id", "embedding"], &names),
+        crate::peak::Row {
+            bytes: 3_080,
+            items: 768
+        }
+    );
 }
 
 #[test]
@@ -898,6 +949,7 @@ fn a_refusal_offers_the_smallest_other_format_that_fits() {
         parquet,
         jsonl,
         cut: false,
+        row: None,
     };
     let known = of(bytes(300), bytes(100), bytes(500));
     assert_eq!(

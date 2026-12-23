@@ -34,7 +34,7 @@ use seiza_duckdb::sql::{ColumnInfo, keep_case, quote_identifier, string_literal}
 
 use super::{
     Column, FileRead, Format, SAMPLE_ROWS, Target, ZEROS_NOTE, as_sql, columns, copy_sql,
-    csv_sample_sql, footer_sql, header_bytes, jsonl, rows_sql, texts,
+    csv_sample_sql, footer_sql, header_bytes, jsonl, rows_sql, texts, width,
 };
 use crate::chunked::Unzipped;
 use crate::csv::Dialect;
@@ -680,9 +680,15 @@ fn print_line_checks() {
             Format::Jsonl,
             "{OUT}",
             Target::Memory,
+            None,
         );
-        let texts = texts::count_sql(&format!("SELECT {value} AS v"), &columns);
-        println!("{}", json!({ "copy": copy, "texts": texts }));
+        let row = format!("SELECT {value} AS v");
+        let texts = texts::count_sql(&row, &columns);
+        let width = width::sample_sql(&row, &columns);
+        println!(
+            "{}",
+            json!({ "copy": copy, "texts": texts, "width": width })
+        );
     }
     println!("{}", json!({ "cases": values.len() }));
 }
@@ -769,7 +775,7 @@ fn print_export_checks() {
             .map(|format| {
                 (
                     format.as_str(),
-                    copy_sql(&whole, &columns, format, "{OUT}", Target::Memory),
+                    copy_sql(&whole, &columns, format, "{OUT}", Target::Memory, None),
                 )
             })
             .collect();
@@ -791,6 +797,8 @@ fn print_export_checks() {
                 "sample": csv_sample_sql(&whole, &columns),
                 "header": header_bytes(&columns),
                 "lines_sample": jsonl::sample_sql(&whole, &columns),
+                "width": width::sample_sql(&whole, &columns),
+                "cut": copy_sql(&whole, &columns, Format::Parquet, "{OUT}", Target::Memory, Some(2048)),
                 "text_types": columns.iter().map(|c| text_type(&c.data_type)).collect::<Vec<_>>(),
                 "page": page_sql(&whole, &columns),
                 "footer": footer,

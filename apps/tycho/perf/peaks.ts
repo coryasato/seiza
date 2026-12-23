@@ -35,9 +35,13 @@
 // Its page is on a profile on disk, since a context's own storage is kept
 // in memory and holds no large file; the profiles are listed at the end
 // and never deleted. Its `heap` is the growth of DuckDB's worker's heap
-// over the export, held against the estimate of a JSONL file alone, whose
-// lines DuckDB's own count misses; the others' is what reading their rows
-// grew it by, printed. One that isn't saved fails its case.
+// over the export, held against the estimate of a JSONL and a Parquet file,
+// whose lines and row groups DuckDB's own count misses; a CSV's is what
+// reading its rows grew it by, printed. What is judged is what the growth
+// shows the export `needed` (`heapNeeded`): less what DuckDB keeps of the
+// file it reads (`EXTERNAL_FILE_CACHE`, evicted at its limit), most of it
+// over ×27's 1 GB, and less a step's room nothing asked for, since the heap
+// grows by a fifth at a time. One that isn't saved fails its case.
 //
 // Usage: node apps/tycho/perf/peaks.ts [url] [--only cases] [--every ms] [--estimate]
 
@@ -72,6 +76,10 @@ const FREE_SOME = (() => {
   return words;
 })();
 const TABLES = "coalesce((SELECT sum(memory_usage_bytes) FROM duckdb_memory() WHERE tag = 'IN_MEMORY_TABLE'), 0)";
+
+// What DuckDB keeps of a file it reads, and evicts itself: in the heap, and
+// no build's (the budget counts none of it).
+const CACHE = "coalesce((SELECT sum(memory_usage_bytes) FROM duckdb_memory() WHERE tag = 'EXTERNAL_FILE_CACHE'), 0)";
 
 type CheckGlobal = {
   __tychoBridge?: { query(sql: string, id: number): Promise<Uint8Array> };
@@ -174,6 +182,16 @@ const CASES: Case[] = [
   { name: 'export-embeddings-jsonl', file: 'embeddings.parquet', setup: [], build: 'export jsonl' },
   { name: 'export-embeddings-random-jsonl', file: 'embeddings-random.parquet', setup: [], build: 'export jsonl' },
   { name: 'export-nested-wide-jsonl', file: 'nested-wide.parquet', setup: [], build: 'export jsonl' },
+  // The same as Parquet, whose writer holds a row group's lists, which
+  // DuckDB's own count misses most of: from a Parquet file's rows, and from
+  // the JSON text a JSON Lines file's lists are.
+  { name: 'export-embeddings-parquet', file: 'embeddings.parquet', setup: [], build: 'export parquet' },
+  { name: 'export-embeddings-random-parquet', file: 'embeddings-random.parquet', setup: [], build: 'export parquet' },
+  { name: 'export-embeddings-filtered', file: 'embeddings-random.parquet', setup: ['filter id < 5000'], build: 'export parquet' },
+  { name: 'export-embeddings-sorted', file: 'embeddings-random.parquet', setup: ['sort id desc'], build: 'export parquet' },
+  { name: 'export-nested-wide-parquet', file: 'nested-wide.parquet', setup: [], build: 'export parquet' },
+  { name: 'export-embeddings-lines-parquet', file: 'embeddings.jsonl', setup: [], build: 'export parquet' },
+  { name: 'export-nested-wide-lines-parquet', file: 'nested-wide.jsonl', setup: [], build: 'export parquet' },
   { name: 'export-x3-filtered', file: 'asteroids-x3.parquet', setup: ['filter class = MBA'], build: 'export parquet' },
   { name: 'export-x3-sorted', file: 'asteroids-x3.parquet', setup: ['sort H'], build: 'export parquet' },
   { name: 'export-x3-rows-all', file: 'asteroids-x3.parquet', setup: ['duplicates class', 'rows all'], build: 'export parquet' },
@@ -184,18 +202,18 @@ const CASES: Case[] = [
 ];
 
 let nextId = 700_000;
-async function both(page: Page): Promise<{ counted: number; tables: number }> {
+async function both(page: Page): Promise<{ counted: number; tables: number; cache: number }> {
   const message = await page.evaluate(
     ([sql, id]) =>
       (globalThis as CheckGlobal).__tychoBridge!.query(sql as string, id as number).then(
         () => null,
         (error: unknown) => (error instanceof Error ? error.message : String(error)),
       ),
-    [`SELECT error('tycho-read:' || (${COUNTED})::VARCHAR || ' ' || (${TABLES})::VARCHAR || ':')`, nextId++] as const,
+    [`SELECT error('tycho-read:' || (${COUNTED})::VARCHAR || ' ' || (${TABLES})::VARCHAR || ' ' || (${CACHE})::VARCHAR || ':')`, nextId++] as const,
   );
-  const match = message?.match(/tycho-read:(-?\d+) (-?\d+):/);
+  const match = message?.match(/tycho-read:(-?\d+) (-?\d+) (-?\d+):/);
   if (!match) throw new Error(`couldn't read the memory: ${message}`);
-  return { counted: Number(match[1]) / MIB, tables: Number(match[2]) / MIB };
+  return { counted: Number(match[1]) / MIB, tables: Number(match[2]) / MIB, cache: Number(match[3]) / MIB };
 }
 async function command(page: Page, line: string): Promise<void> {
   for (let tries = 0; ; tries++) {
@@ -277,6 +295,22 @@ async function catchModule(page: Page): Promise<Worker> {
   });
   return worker;
 }
+/** What an export needed of DuckDB's worker's heap past `before`, in MiB,
+ *  from readings of the heap (bytes) and the file's cache (MiB). The heap
+ *  grows by a fifth where less is asked for, so such a step says only that
+ *  the size before it was passed; a larger one is what was asked for. The
+ *  cache at each step is taken off: DuckDB evicts it itself. */
+function heapNeeded(before: number, readings: { heap: number | null; cache: number }[], cacheBefore: number): number {
+  let last = before;
+  let needed = 0;
+  for (const { heap, cache } of readings) {
+    if (heap == null || heap <= last) continue;
+    const passed = heap <= last * 1.2 + MIB ? last : heap;
+    needed = Math.max(needed, (passed - before) / MIB - Math.max(0, cache - cacheBefore));
+    last = heap;
+  }
+  return needed;
+}
 const heapBytes = (worker: Worker) => worker.evaluate(() => (globalThis as WorkerGlobal).__peaksModule?.HEAPU8.buffer.byteLength ?? null);
 
 /** How far DuckDB's worker's wasm heap grows, in MiB, over `sql` sent
@@ -350,7 +384,7 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
     if (await page.$('[data-notice] [aria-label=Dismiss]')) await page.click('[data-notice] [aria-label=Dismiss]');
     const before = await both(page);
     const heapBefore = worker ? await heapBytes(worker) : null;
-    const readings: { at: number; counted: number; tables: number; totals: boolean }[] = [];
+    const readings: { heap: number | null; at: number; counted: number; tables: number; cache: number; totals: boolean }[] = [];
     const totalsRunning = () =>
       page.evaluate(() => (globalThis as CheckGlobal).__tychoViews?.tasks.some((task) => task.kind === 'totals' && task.running) ?? false);
     let polling = true;
@@ -360,7 +394,7 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
         const sent = Date.now();
         const totals = test.totals ? await totalsRunning().catch(() => false) : false;
         const reading = await both(page).catch(() => null);
-        if (reading) readings.push({ at: (Date.now() - start) / 1000, ...reading, totals: totals && (!test.totals || (await totalsRunning().catch(() => false))) });
+        if (reading) readings.push({ heap: worker ? await heapBytes(worker).catch(() => null) : null, at: (Date.now() - start) / 1000, ...reading, totals: totals && (!test.totals || (await totalsRunning().catch(() => false))) });
         const wait = every - (Date.now() - sent);
         // wait: poll
         if (wait > 0) await new Promise((done) => setTimeout(done, wait));
@@ -403,10 +437,12 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
     let base = before;
     let measured = readings;
     let heap: number | null = null;
+    let needed: number | null = null;
     if (worker) {
       const now = await heapBytes(worker);
       if (heapBefore == null || now == null) throw new Error("DuckDB's module wasn't caught from a read");
       heap = (now - heapBefore) / MIB;
+      needed = heapNeeded(heapBefore, [...readings, { heap: now, cache: after.cache }], before.cache);
     }
     if (test.totals) {
       const first = readings.findIndex((reading) => reading.totals);
@@ -421,7 +457,7 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
       if (sql && !sql.includes('tycho_view.') && !sql.includes('tycho_csv.')) heap = await heapGrowth(browser, path, sql);
     }
     // An export's heap is judged where its writer is what grew it.
-    const judged = exports && test.build !== 'export jsonl' ? null : heap;
+    const judged = test.build === 'export csv' ? null : (needed ?? heap);
     const peak = Math.max(base.counted, ...measured.map((reading) => reading.counted));
     const peakTables = Math.max(base.tables, ...measured.map((reading) => reading.tables));
     const kept = test.totals ? 0 : after.tables - before.tables;
@@ -438,7 +474,7 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
     const line =
       `${test.name.padEnd(20)} ${rows.slice(0, 34).padEnd(34)} ${f(base.counted)} ${f(peak)} ${f(over)} ${f(peakTables - base.tables)} ${f(kept)} ${(over / Math.max(kept, 1)).toFixed(1).padStart(6)} ${String(measured.length).padStart(4)} ${took.toFixed(1).padStart(6)}` +
       (estimated != null ? ` ${f(estimated / MIB)}${Math.max(over, judged ?? 0) > estimated / MIB ? ' OVER' : ''}` : '') +
-      (heap != null ? `  heap +${heap.toFixed(0)} MiB` : '') +
+      (heap != null ? `  heap +${heap.toFixed(0)} MiB${needed != null ? `, ${needed.toFixed(0)} needed` : ''}` : '') +
       (notice ? `  notice: ${notice.slice(0, 120)}` : '') +
       (errors.length ? `  errors: ${errors[0]!.slice(0, 120)}` : '');
     console.log(line);

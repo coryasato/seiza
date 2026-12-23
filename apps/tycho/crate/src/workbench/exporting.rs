@@ -123,6 +123,12 @@ struct Run {
     counted: Cell<bool>,
     /// The view's rows as they stood at its turn: what it writes.
     rows: Option<Key>,
+    /// What one of them holds, as it was admitted by or measured with its
+    /// size at its turn.
+    row: Option<crate::peak::Row>,
+    /// A Parquet file's row groups' rows, where its rows are too wide for
+    /// DuckDB's own (`peak::Group::cut`): of the peak it's admitted by.
+    row_group: Option<u64>,
     /// Whether those rows are read from the opened file as it's written,
     /// not from a table DuckDB holds: a write that fails is then held
     /// against the file's bytes ([`Workbench::export_failed`]).
@@ -306,6 +312,8 @@ impl Workbench {
             task: None,
             counted: Cell::new(false),
             rows: None,
+            row: None,
+            row_group: None,
             reads: false,
             request: Rc::new(Cell::new(None)),
             canceled: Rc::new(Cell::new(false)),
@@ -623,7 +631,7 @@ impl Workbench {
                 return;
             };
             let rows = table.read(cx).rows();
-            let build = self.export_build(view, format, controller, None, cx);
+            let build = self.export_build(view, format, controller, None, None, cx);
             let waiting = Said::Waiting { name: name.clone() };
             let run = &self.exports.runs[&id];
             let entry = self.log.note(
@@ -711,39 +719,43 @@ impl Workbench {
         let mut estimate = self.export_peak(id, None, cx);
         self.tasks.set_estimate(task, estimate);
         cx.spawn(async move |this, cx| {
-            let admitted = loop {
+            loop {
                 let admitted =
                     Workbench::admit(this.clone(), engine.clone(), task, estimate, cx).await;
-                // Its size learned meanwhile may need more.
-                let needs = this
-                    .update(cx, |this, cx| this.export_peak(id, None, cx))
-                    .unwrap_or(0);
-                if admitted.is_err() || needs <= estimate {
-                    break admitted;
-                }
-                estimate = needs;
-                let _ = this.update(cx, |this, _| this.tasks.set_estimate(task, estimate));
-            };
-            let room = match admitted {
-                Ok(()) => page::room().await,
-                Err(_) => None,
-            };
-            let _ = this.update(cx, |this, cx| {
-                let event = Event::Admitted(match admitted {
-                    // DuckDB went down under it: its stop ends it.
-                    Err(_) if this.engine_went_down(cx) => Err(Failure::Down),
-                    Err(why) => Err(Failure::Error(why)),
-                    Ok(()) => this.admission(id, view, room, cx),
+                let room = match admitted {
+                    Ok(()) => page::room().await,
+                    Err(_) => None,
+                };
+                let more = this.update(cx, |this, cx| {
+                    // Its size learned meanwhile may need more. Asked in the
+                    // step that takes that size: one known goes on to the
+                    // write, with no peak asked after it.
+                    let needs = this.export_peak(id, None, cx);
+                    if admitted.is_ok() && needs > estimate {
+                        this.tasks.set_estimate(task, needs);
+                        return Some(needs);
+                    }
+                    let event = Event::Admitted(match admitted {
+                        // DuckDB went down under it: its stop ends it.
+                        Err(_) if this.engine_went_down(cx) => Err(Failure::Down),
+                        Err(why) => Err(Failure::Error(why)),
+                        Ok(()) => this.admission(id, view, room, cx),
+                    });
+                    this.export_event(id, event, cx);
+                    None
                 });
-                this.export_event(id, event, cx);
-            });
+                match more {
+                    Ok(Some(needs)) => estimate = needs,
+                    _ => break,
+                }
+            }
         })
         .detach();
     }
 
     /// Export `id`'s size is measured: admitted again where the peak it
-    /// gives is over the one it was admitted by (a JSONL file's, whose
-    /// lines were taken as wide as the file's own rows until then).
+    /// gives is over the one it was admitted by (a JSONL file's lines and a
+    /// Parquet file's rows were taken as wide as the file's own until then).
     fn reserve_export(&mut self, id: ExportId, measured: Estimate, cx: &mut Context<Self>) {
         let Some(task) = self.exports.runs.get(&id).and_then(|run| run.task) else {
             return;
@@ -769,18 +781,25 @@ impl Workbench {
     }
 
     /// Export `id`'s peak as its view stands, in bytes, its size `measured`
-    /// where it measured one ([`Workbench::export_build`]).
-    fn export_peak(&self, id: ExportId, measured: Option<Estimate>, cx: &App) -> u64 {
+    /// where it measured one ([`Workbench::export_build`]). Its row groups
+    /// are kept with it, so the file is written by the peak last asked.
+    fn export_peak(&mut self, id: ExportId, measured: Option<Estimate>, cx: &App) -> u64 {
         let (Some(machine), Some(run)) =
             (self.exports.machines.get(id), self.exports.runs.get(&id))
         else {
             return 0;
         };
-        self.view_parts(machine.view())
-            .map_or(0, |(_, controller)| {
-                self.export_build(machine.view(), run.format, controller, measured, cx)
-                    .estimate()
-            })
+        let Some((_, controller)) = self.view_parts(machine.view()) else {
+            return 0;
+        };
+        let (view, format, row) = (machine.view(), run.format, run.row);
+        let build = self.export_build(view, format, controller, measured, row, cx);
+        if let (crate::peak::Build::Export { parquet, .. }, Some(run)) =
+            (build, self.exports.runs.get_mut(&id))
+        {
+            run.row_group = parquet.and_then(crate::peak::Group::cut);
+        }
+        build.estimate()
     }
 
     /// What export `id`'s admission found: the rows it writes, kept for
@@ -804,11 +823,9 @@ impl Workbench {
             .runs
             .get_mut(&id)
             .ok_or_else(|| Failure::Error("its view was closed".into()))?;
-        let estimate = self
-            .exports
-            .estimating
-            .known(&key)
-            .and_then(|estimates| estimates.of(run.format));
+        let known = self.exports.estimating.known(&key);
+        let estimate = known.and_then(|estimates| estimates.of(run.format));
+        run.row = known.and_then(|estimates| estimates.row);
         let holds = run.format == Format::Jsonl && Texts::holding(&key.columns);
         run.rows = Some(key);
         run.reads = reads;
@@ -842,15 +859,20 @@ impl Workbench {
         cx.spawn(async move |this, cx| {
             let estimates = reads.await;
             request.set(None);
-            let _ = this.update(cx, |this, cx| match estimates.of(format) {
-                Some(estimate) => this.export_event(id, Event::Measured(Ok(estimate)), cx),
-                None => {
-                    // A sorted view's Parquet figure is the file's footer's.
-                    let reads = this
-                        .export_view_of(id)
-                        .is_some_and(|view| this.reads_file(view, cx));
-                    let failed = |failure| Event::Measured(Err(failure));
-                    this.export_failed(id, reads, UNREAD.into(), failed, cx);
+            let _ = this.update(cx, |this, cx| {
+                if let Some(run) = this.exports.runs.get_mut(&id) {
+                    run.row = estimates.row;
+                }
+                match estimates.of(format) {
+                    Some(estimate) => this.export_event(id, Event::Measured(Ok(estimate)), cx),
+                    None => {
+                        // A sorted view's Parquet figure is the file's footer's.
+                        let reads = this
+                            .export_view_of(id)
+                            .is_some_and(|view| this.reads_file(view, cx));
+                        let failed = |failure| Event::Measured(Err(failure));
+                        this.export_failed(id, reads, UNREAD.into(), failed, cx);
+                    }
                 }
             });
         })
@@ -982,7 +1004,7 @@ impl Workbench {
                 (Target::Memory, None)
             }
         };
-        let sql = export::copy_sql(whole, columns, run.format, &db, target);
+        let sql = export::copy_sql(whole, columns, run.format, &db, target, run.row_group);
         let engine = cx.global::<seiza_duckdb::Engine>().clone();
         let (sent, answer) = engine.query_background(&sql);
         let (request, reads) = (run.request.clone(), run.reads);
@@ -1151,15 +1173,18 @@ impl Workbench {
     }
 
     /// An export's peak (`peak::Build::Export`): a Parquet file's row
-    /// group as wide as the columns it writes, a JSONL file's lines as wide
-    /// as its size has them (`measured`, or its estimate), or as its columns
-    /// are where none is known.
+    /// group by what its rows hold (`row`, or as its estimates have it), a
+    /// JSONL file's lines as wide as its size has them (`measured`, or its
+    /// estimate), or either as its columns are where none is known. Both
+    /// count no more rows than the view has: a small file's tables are
+    /// whole blocks, so each of its few rows reads as thousands of bytes.
     fn export_build(
         &self,
         view: ViewId,
         format: Format,
         controller: &crate::view::Controller,
         measured: Option<Estimate>,
+        row: Option<crate::peak::Row>,
         cx: &App,
     ) -> crate::peak::Build {
         use crate::view_rows::RowSource as _;
@@ -1168,14 +1193,25 @@ impl Workbench {
             let query = table.read(cx).delegate().view().query();
             (query.bytes_per_row(), query.rows())
         });
-        let parquet_row = (format == Format::Parquet)
-            .then(|| crate::peak::row_bytes(&controller.sql_columns(), bytes));
+        let estimates = (format != Format::Csv)
+            .then(|| self.export_key(view, cx).ok())
+            .flatten()
+            .and_then(|key| self.exports.estimating.known(&key));
+        let written = self
+            .view_parts(view)
+            .map_or(0, |(table, _)| table.read(cx).rows());
+        let parquet = (format == Format::Parquet).then(|| crate::peak::Group {
+            rows: written,
+            row: row
+                .or_else(|| estimates?.row)
+                .unwrap_or_else(|| crate::peak::Row {
+                    bytes: crate::peak::row_bytes(&controller.sql_columns(), bytes),
+                    items: 0,
+                }),
+        });
         let jsonl = (format == Format::Jsonl).then(|| {
-            let key = self.export_key(view, cx).ok();
-            let estimate = measured.or_else(|| self.exports.estimating.known(&key?)?.of(format));
-            let rows = self
-                .view_parts(view)
-                .map_or(0, |(table, _)| table.read(cx).rows());
+            let estimate = measured.or_else(|| estimates?.of(format));
+            let rows = written;
             let bytes = estimate.map_or_else(
                 || crate::peak::row_bytes(&controller.sql_columns(), bytes),
                 |estimate| estimate.judged() / rows.max(1),
@@ -1188,7 +1224,7 @@ impl Workbench {
             .then_some(crate::peak::Condition { rows });
         let row_bytes = crate::peak::row_bytes(controller.columns(), bytes);
         crate::peak::Build::Export {
-            parquet_row,
+            parquet,
             jsonl,
             row_bytes,
             condition,
@@ -1585,6 +1621,20 @@ impl Workbench {
             Sample::None => Sampled::None,
             Sample::Read => Sampled::Read(rows.range_rows(0..export::SAMPLE_ROWS).ok()?),
         };
+        // Where no footer says how wide the rows past the first are, as
+        // many are read at places across the view (`width::places`).
+        let across: Vec<RangeRows> = if remote
+            || own
+            || !matches!(first, Sampled::Read(_))
+            || measuring.is_some_and(|format| format != Format::Parquet)
+        {
+            Vec::new()
+        } else {
+            export::width::places(key.rows)
+                .into_iter()
+                .filter_map(|place| rows.range_rows(place).ok())
+                .collect()
+        };
         // The footer's read, under the open's grant: what reads it held
         // until it's sent.
         let footer = match (rows.query(), controller.of()) {
@@ -1620,25 +1670,27 @@ impl Workbench {
                     }
                 }
             };
+            // A range's rows as a relation, a filter's after its bounds.
+            let relation = async |range: RangeRows| match range {
+                RangeRows::Ready(sql) => Some(sql),
+                RangeRows::Filtered(filtered) => ask(filtered.slice_sql().to_owned())
+                    .await
+                    .ok()
+                    .map(|bounds| filtered.rows_sql(&bounds)),
+            };
             let header = export::header_bytes(&asked.columns);
             // Each read alone: one that fails leaves the other's figure. An
             // export measuring reads the one it's judged by.
-            let (csv, lines, cut) = match first {
-                Sampled::Held(sample, lines) => (Some(sample), lines, lines.is_none()),
-                Sampled::None => (None, None, false),
+            let (csv, lines, cut, row) = match first {
+                Sampled::Held(sample, lines) => (Some(sample), lines, lines.is_none(), None),
+                Sampled::None => (None, None, false, None),
                 Sampled::Read(first) => {
-                    let relation = match first {
-                        RangeRows::Ready(sql) => Some(sql),
-                        RangeRows::Filtered(filtered) => ask(filtered.slice_sql().to_owned())
-                            .await
-                            .ok()
-                            .map(|bounds| filtered.rows_sql(&bounds)),
-                    };
-                    let csv = relation
+                    let first = relation(first).await;
+                    let csv = first
                         .as_ref()
                         .filter(|_| measuring != Some(Format::Jsonl))
                         .map(|first| export::csv_sample_sql(first, &asked.columns));
-                    let lines = relation
+                    let lines = first
                         .as_ref()
                         .filter(|_| measuring.is_none_or(|format| format == Format::Jsonl))
                         .map(|first| export::jsonl::sample_sql(first, &asked.columns));
@@ -1651,11 +1703,26 @@ impl Workbench {
                                 .and_then(|read| export::Sample::read(&read).ok());
                         }
                     }
+                    // A remote file's is the footer's alone: this would
+                    // fetch its rows once more.
+                    let width = async |rows: Option<String>| {
+                        let sql = export::width::sample_sql(&rows?, &asked.columns);
+                        export::width::read(&ask(sql).await.ok()?)
+                    };
+                    let wide = !remote && measuring.is_none_or(|format| format == Format::Parquet);
+                    let mut row = if wide { width(first).await } else { None };
+                    // The widest place's: a row group is rows side by side.
+                    for place in across {
+                        if let Some(read) = width(relation(place).await).await {
+                            row = Some(row.map_or(read, |row| row.most(read)));
+                        }
+                    }
                     let [csv, lines] = samples;
-                    (csv, lines, false)
+                    (csv, lines, false, row)
                 }
             };
             let csv = csv.map(|sample| sample.csv_bytes(header, asked.rows));
+            let mut row = row;
             let parquet = match (footer, csv) {
                 (Some(((sql, _granted), source_rows, names)), _) => ask(sql)
                     .await
@@ -1665,6 +1732,9 @@ impl Workbench {
                         let kept: Vec<&str> =
                             asked.columns.iter().map(|c| c.sql.as_str()).collect();
                         let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                        // Its widest row group's, beside its first rows'.
+                        let widest = footer.row(&kept, &names);
+                        row = Some(row.map_or(widest, |row| row.most(widest)));
                         Estimate::Bytes(footer.parquet_bytes(
                             &kept,
                             &names,
@@ -1680,6 +1750,7 @@ impl Workbench {
                 parquet,
                 jsonl: lines.map(|sample| Estimate::Bytes(sample.lines_bytes(asked.rows))),
                 cut,
+                row,
             }
         }))
     }

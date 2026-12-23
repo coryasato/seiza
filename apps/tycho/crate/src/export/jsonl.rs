@@ -122,7 +122,7 @@ fn value_sql(value: &str, kind: &Type, depth: usize) -> String {
         // The zero isn't looked for: no float is written without one, and
         // the look takes half again as long as the write.
         Type::Number(Number::Float) => float_sql(value, &text),
-        Type::Text(Text::Other) => string_sql(value),
+        Type::Text(Text::Bytes | Text::Other) => string_sql(value),
         // `2024-03-05 12:34:56`; `0044-03-15 (BC) 10:00:00` as it is.
         Type::Text(time @ (Text::Time | Text::Zoned)) => {
             let iso = format!("replace({text}, ' ', 'T')");

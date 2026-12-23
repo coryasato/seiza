@@ -186,7 +186,7 @@ fn writes() -> Vec<Json> {
     [("gcat.jsonl", rows), ("gcat-sorted-whole.jsonl", sorted)]
         .into_iter()
         .map(|(file, rows)| {
-            let sql = copy_sql(&rows, &columns, Format::Jsonl, file, Target::Memory);
+            let sql = copy_sql(&rows, &columns, Format::Jsonl, file, Target::Memory, None);
             json!({ "file": file, "sql": sql })
         })
         .collect()

@@ -26,7 +26,11 @@
 // engine as DuckDB-Wasm ships it): it passes when a read past 2 GiB counts
 // short or fails as an empty file would, the fault shown. `--without patch`
 // keeps the guard alone: it passes when every read past 2 GiB is a failed
-// open in the guard's words and none counts short. Each run first reads the
+// open in the guard's words and none counts short. There the dropped phase
+// is said, not required, in Chromium too: an open the guard fails frees its
+// 24 bytes and the next takes them again, so its ten opens land at one
+// address, past 2 GiB or not (2.89 GiB in four runs, 1.50 in a fifth,
+// 2026-12-22), and the held phase is what shows the guard. Each run first reads the
 // mark the wrapper sets on the runtime (`OPEN_FILE_MARK`), so a control
 // that didn't take fails as such, not as the fault. Run after a DuckDB-Wasm bump
 // (`.claude/rules/toolchain.md`); WebKit or Firefox may not hold the table,
@@ -288,9 +292,11 @@ for (const name of only) {
           // Firefox's and WebKit's allocators can hand the dropped table's
           // memory back to the next opens, low: there the dropped phase is
           // said, not required.
-          if (past === 0 && phase === 'dropped' && name !== 'chromium') {
+          // With the guard alone every open lands where the last one failed,
+          // one place for the ten, so the phase is a coin toss in any browser.
+          if (past === 0 && phase === 'dropped' && (name !== 'chromium' || without === 'patch')) {
             console.log(
-              `${name.padEnd(9)}note  ${phase}: ${kind} opened past 2 GiB: none (the freed table's memory reused); these reads show nothing of the patch`,
+              `${name.padEnd(9)}note  ${phase}: ${kind} opened past 2 GiB: none (the freed table's memory reused); these reads show nothing of the ${without === 'patch' ? 'guard' : 'patch'}`,
             );
             continue;
           }

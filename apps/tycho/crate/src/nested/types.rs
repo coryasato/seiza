@@ -53,6 +53,8 @@ pub enum Text {
     Time,
     /// A `TIMESTAMPTZ`: the same, and an offset.
     Zoned,
+    /// A `BLOB` or a `BIT`, whose text is longer than it is.
+    Bytes,
     Other,
 }
 
@@ -79,6 +81,8 @@ fn text(name: &str) -> Text {
         Text::Zoned
     } else if name.starts_with("TIMESTAMP") {
         Text::Time
+    } else if matches!(name, "BLOB" | "BIT") {
+        Text::Bytes
     } else {
         Text::Other
     }
@@ -321,7 +325,7 @@ mod tests {
             ("TIMESTAMP[]", Type::Text(Text::Time)),
             ("TIMESTAMP_NS[]", Type::Text(Text::Time)),
             ("TIMESTAMP WITH TIME ZONE[]", Type::Text(Text::Zoned)),
-            ("BLOB[]", Type::Text(Text::Other)),
+            ("BLOB[]", Type::Text(Text::Bytes)),
             ("UUID[]", Type::Text(Text::Other)),
             ("INTERVAL[]", Type::Text(Text::Other)),
             ("ENUM('1', '2')[]", Type::Text(Text::Other)),

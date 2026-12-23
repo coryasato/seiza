@@ -60,7 +60,8 @@
 //     native DuckDB writes (`=1+1` as it is, NULL beside ""), a view with no
 //     rows (a header alone; a Parquet file with its schema; a JSONL file of
 //     0 bytes), five lines of
-//     160 kB as JSONL (their memory reserved by their own text), a pivot's spread
+//     160 kB as JSONL (their memory reserved by their own text), four rows
+//     of a JSON Lines and of a CSV file as Parquet, a pivot's spread
 //     names (an empty value, one that reads as the key's name), a CSV read
 //     with a correction (its column text in the Parquet file) whose Parquet
 //     item has no size ("smaller than the CSV"), a CSV still loading refused,
@@ -1136,6 +1137,19 @@ leave', -2.00, NULL, '1999-12-31'::DATE, -0.5),
   const wideEnd = await ended(page, wideCount + 1);
   const wideRows = wideLines ? readFileSync(wideLines.path, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line) as { id: number; transcript: string }) : [];
   check('five lines of 160 kB as JSONL, not refused for memory', wideRows.length === 5 && wideRows.every((row) => row.transcript.length === 160_000), `${wideRows.length} lines; "${wideEnd.reply}"`);
+
+  // A file of a few rows as Parquet, whose tables in DuckDB are whole blocks:
+  // once refused for thousands of MiB, each row taken as wide as its blocks.
+  const few = Array.from({ length: 4 }, (_, i) => ({ id: i, name: `row ${i}`, value: i / 4, tags: ['a', 'b'] }));
+  const fewLines = join(dir, 'few.jsonl');
+  writeFileSync(fewLines, few.map((row) => JSON.stringify(row)).join('\n') + '\n');
+  const fewCsv = join(dir, 'few.csv');
+  writeFileSync(fewCsv, 'id,name,value\n' + few.map((row) => `${row.id},${row.name},${row.value}`).join('\n') + '\n');
+  for (const [what, file] of [['JSON Lines', fewLines], ['CSV', fewCsv]] as const) {
+    await open(page, file);
+    name = await g(page, (x) => x.__tychoView!.source.name);
+    await saved(ctx, `four rows of a ${what} file as Parquet, not refused for memory`, 'parquet', () => command(page, 'export parquet'), { [name]: file }, 'total');
+  }
 
   // A pivot's spread names.
   await open(page, pivotFile);

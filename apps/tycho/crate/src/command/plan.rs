@@ -2145,6 +2145,7 @@ mod tests {
                 parquet: Some(Estimate::Unknown { csv: 8_100_000 }),
                 jsonl: Some(Estimate::Bytes(22_000_000)),
                 cut: false,
+                row: None,
             },
             storage: Some(crate::export::Storage::Room {
                 free: 1 << 30,

@@ -24,7 +24,15 @@
 //   estimates against its size: the writer's own lines over the first rows
 //   (0.9 to 1.15, over 100 kB), and the one measured from the rows a table
 //   holds, as a remote file's is (0.9 to 1.6 for any size over 2 kB: never
-//   much under, since it decides the room), or none where a value was cut.
+//   much under, since it decides the room), or none where a value was cut;
+// - what a row holds in memory (`export/width.rs`), its query run over every
+//   type: a count of the rows sampled and no NULL, and of the embeddings,
+//   the bytes and the lists' values counted by hand (a few values' too, a
+//   blob's its own bytes); the footer's figure of the same, and of a file
+//   whose later row groups are wider, theirs;
+// - the Parquet file written in smaller row groups, as wide rows are: its
+//   rows in the same order, none of its groups past the size asked by a
+//   vector.
 //
 // Then the writer alone (`VALUES`): a value of each type, at the top and
 // inside a list, a struct, a map, and a union, through its own `COPY`, the
@@ -195,6 +203,9 @@ interface Case {
   sample: string;
   header: number;
   lines_sample: string;
+  width: string;
+  /** Its `COPY` to Parquet in row groups of 2,048 rows. */
+  cut: string;
   /** The query that counts the values written as text, three a column that
    *  can hold one; null for none. */
   texts: string | null;
@@ -337,6 +348,16 @@ for (const [at, c] of cases.entries()) {
     const [left, right] = await differ(asText(`SELECT * EXCLUDE (i) FROM ${expected} ORDER BY i`, n), asText(`SELECT * FROM read_parquet(${literal(parquet)})`, n));
     if (left || right) fail(`${c.case}: the Parquet file read back differs from the view's rows (${left} only in the view, ${right} only in the file)`);
   }
+  // In smaller row groups, as a view of wide rows is written.
+  if (viewRows > 2048) {
+    const cut = join(dir, `case-${at}-cut.parquet`);
+    await connection.run(c.cut.replace(literal('{OUT}'), literal(cut)));
+    const [left, right] = await differ(asText(`SELECT * EXCLUDE (i) FROM ${expected} ORDER BY i`, n), asText(`SELECT * FROM read_parquet(${literal(cut)})`, n));
+    if (left || right) fail(`${c.case}: in smaller row groups the Parquet file differs from the view's rows (${left} only in the view, ${right} only in the file)`);
+    const most = Number(await one(`SELECT max(row_group_num_rows) FROM parquet_metadata(${literal(cut)})`));
+    // Under a vector more, where a filter leaves its vectors part full.
+    if (most >= 2 * 2048) fail(`${c.case}: its row groups asked for 2,048 rows hold ${most}`);
+  }
 
   // The JSONL file.
   const jsonl = join(dir, `case-${at}.jsonl`);
@@ -388,8 +409,31 @@ for (const [at, c] of cases.entries()) {
     if (jsonlBytes > 100_000 && (ratio < 0.9 || ratio > 1.15)) fail(`${c.case}: the JSONL file's estimate is ${ratio.toFixed(2)} of its size`);
     if (viewRows <= 2048 && estimate !== jsonlBytes) fail(`${c.case}: the JSONL file's estimate is ${estimate} B of ${jsonlBytes}, every row sampled`);
   }
+  // What a row holds in memory, which a Parquet export's reserve goes by.
+  const [width] = await rows(c.width);
+  const [measured, wide, items] = (width ?? []).map(Number);
+  if (measured !== Math.min(viewRows, 2048) || !Number.isInteger(wide) || !Number.isInteger(items)) fail(`${c.case}: a row's width answered ${JSON.stringify(width)}`);
+  if (c.case.startsWith('embeddings, ')) {
+    // The id's 8 bytes, the label's header and text, and the list's header
+    // and 768 floats of 4.
+    const labels = Number(await one(`SELECT sum(strlen(label)) FROM ${expected}`));
+    const byHand = [viewRows * (8 + 16 + 16 + 768 * 4) + labels, viewRows * 768];
+    if (wide !== byHand[0] || items !== byHand[1]) fail(`${c.case}: its rows hold ${wide} B and ${items} values, by hand ${byHand.join(' and ')}`);
+  }
   if (c.footer) {
     const footer = await rows(c.footer);
+    if (c.case.startsWith('embeddings, ')) {
+      const [, , values, held] = footer.find(([name]) => String(name).startsWith('embedding, ')) ?? [];
+      if (Number(values) !== 768 || Number(held) !== 768 * 4) fail(`${c.case}: its footer has ${values} values and ${held} B a row, by hand 768 and 3072`);
+    }
+    if (c.case === 'gcat, all rows') {
+      // Short texts for three row groups, then one of 1,024 characters: a
+      // row is as wide as the last group's, not as the file's average.
+      const late = join(dir, 'late.parquet');
+      await connection.run(`COPY (SELECT CASE WHEN i < 15360 THEN 'x' ELSE array_to_string(list_transform(range(32), n -> md5((i * 100 + n)::VARCHAR)), '') END AS t FROM range(20480) r(i)) TO ${literal(late)} (FORMAT parquet, ROW_GROUP_SIZE 5120)`);
+      const [, , , held] = (await rows(c.footer.replace(literal(GCAT), literal(late))))[0] ?? [];
+      if (!(Number(held) >= 1_040 && Number(held) < 1_100)) fail(`a file whose last row group is wide: ${held} B a row, not its 1,040`);
+    }
     // A nested column's leaves (`a, list, element`) with it, as `Footer` has them.
     const kept = footer.filter(([name]) => c.kept.some((column) => String(name) === column || String(name).startsWith(`${column}, `))).reduce((sum, [, size]) => sum + Number(size), 0);
     const estimate = c.source_rows ? Math.round((kept * viewRows) / c.source_rows) : 0;
@@ -462,6 +506,15 @@ const VALUES: [string, string, string?][] = [
   // A type the crate doesn't read: DuckDB's text of it, still JSON.
   [`row(1, 'a')`, '"(1, a)"'], ['row(NULL::DOUBLE)', '"(NULL)"'],
 ];
+/** What some of them hold in memory, by hand: bytes, a text's and a list's
+ *  header 16 of them, and values in lists. */
+const HOLDS: Record<string, [number, number]> = {
+  [String.raw`'\xAA\x00Az'::BLOB`]: [16 + 4, 0],
+  "'101'::BIT": [16 + 1, 0],
+  '[0.25, 1]::FLOAT[2]': [16 + 2 * 4, 2],
+  "[['a', NULL], [], NULL]::VARCHAR[][]": [16 + (16 + 17 + 16) + 16 + 16, 3 + 2],
+  'NULL::DOUBLE[]': [16, 0],
+};
 const values: [string, string][] = [];
 for (const [value, , type] of VALUES) values.push([value, type ?? String(await one(`SELECT typeof(${value})`))]);
 const valuesJson = join(dir, 'values.json');
@@ -475,6 +528,11 @@ for (const [at, line] of printed('print_line_checks', { TYCHO_EXPORT_VALUES: val
     const inLine = type === 'JSON' ? [0, 0, 0] : SPELLED.map((word) => want.split(JSON.stringify(word)).length - 1);
     const counted = line.texts ? ((await rows(String(line.texts)))[0] ?? []).map(Number) : [0, 0, 0];
     if (JSON.stringify(counted) !== JSON.stringify(inLine)) fail(`${value} (${type}): counted as written as text ${JSON.stringify(counted)}, its line has ${JSON.stringify(inLine)}`);
+    const [width] = await rows(String(line.width));
+    const [one, holds, items] = (width ?? []).map(Number);
+    const hand = HOLDS[value];
+    if (one !== 1 || !Number.isInteger(holds) || !Number.isInteger(items)) fail(`${value} (${type}): its width answered ${JSON.stringify(width)}`);
+    else if (hand && (holds !== hand[0] || items !== hand[1])) fail(`${value} (${type}) holds ${holds} B and ${items} values, by hand ${hand.join(' and ')}`);
     if (got !== `{"v":${want}}\n`) fail(`${value} (${type}) is written ${JSON.stringify(got)}, not ${JSON.stringify(`{"v":${want}}\n`)}`);
   } catch (error) {
     fail(`${value} (${type}): ${(error as Error).message.split('\n')[0]}`);

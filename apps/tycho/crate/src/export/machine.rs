@@ -1356,6 +1356,9 @@ pub struct Estimates {
     /// among them (`super::jsonl::held`): an export of it reads its view's
     /// first rows at its turn, as one with no rows held does.
     pub cut: bool,
+    /// What a row holds in DuckDB's memory, which a Parquet file's reserve
+    /// goes by (`super::width`, `super::Footer::row`).
+    pub row: Option<crate::peak::Row>,
 }
 
 impl Estimates {

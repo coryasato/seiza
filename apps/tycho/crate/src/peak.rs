@@ -127,8 +127,6 @@ const TOTALS_DISTINCT_FIXED: u64 = 64 * MIB;
 const TOTALS_DISTINCT_VALUE: u64 = 64;
 const TOTALS_DISTINCT_CSV_VALUE: u64 = 256;
 
-/// The words a refusal for memory ends with, which the notice's "What it
-/// holds" goes with.
 /// An export's reserve: what a `COPY` of a view's rows took beside its
 /// writer (`perf/peaks.ts`' `export-` cases: a CSV's 3 to 13 MiB over
 /// what was held, from 4.7 M to 42 M rows; a Parquet file's 4 to 23).
@@ -138,10 +136,28 @@ const EXPORT_FIXED: u64 = 32 * MIB;
 /// it out (its `ROW_GROUP_SIZE`'s default).
 const PARQUET_ROW_GROUP: u64 = 122_880;
 
-/// How many row groups' worth a Parquet export holds at its peak: the one
-/// filling and the one compressing (×3's 23 MiB measured against 75
-/// estimated).
-const EXPORT_ROW_GROUPS: u64 = 2;
+/// The rows of DuckDB's vector, which a row group is whole ones of.
+const VECTOR: u64 = 2048;
+
+/// The most a row group may hold as it's written: one of wider rows is cut
+/// to the rows that fit ([`Group::size`]), so no view is refused for how
+/// wide it is. Cut so, 200,000 rows of 768 floats take 964 MiB in place of
+/// 2,096, and 150,000 of 8 kB of text 849 in place of 2,217, their files no
+/// larger and as fast. Much under it the estimate is passed, since a group
+/// begins before the last is let go: 610 MiB for groups of 507.
+const PARQUET_GROUP_HELD: u64 = 1024 * MIB;
+
+/// What a Parquet export holds of a row group at its peak: this many times
+/// its rows' bytes, in tenths, and this many bytes a value of their lists,
+/// which the writer keeps a place and a level for ([`Row`]). DuckDB's own
+/// count misses most of it, so it's read as its heap's growth
+/// (`perf/peaks.ts`' `export-` cases, and lists made for it): 25 bytes a
+/// value for lists of floats (616 MiB for 40,000 rows of 768, 1,809 for
+/// 100,000, 2,055 for 200,000, whose first full row group is the peak), 27
+/// to 29 for lists of 8 bytes, 41 for lists of short texts, and 3 times a
+/// text that doesn't repeat (887 MiB for 20,000 rows of 15 kB).
+const PARQUET_TENTHS: u64 = 35;
+const PARQUET_ITEM: u64 = 14;
 
 /// The most lines a JSONL export makes at a time (DuckDB's vector), and
 /// how many times over their text is held as it does: DuckDB's own count
@@ -153,7 +169,72 @@ const EXPORT_ROW_GROUPS: u64 = 2;
 const JSONL_LINES: u64 = 2048;
 const JSONL_HELD: u64 = 12;
 
+/// The words a refusal for memory ends with, which the notice's "What it
+/// holds" goes with.
 pub const FREE_SOME: &str = "Close a view to free some memory.";
+
+/// What a row holds in DuckDB's memory, on average: its bytes, and how many
+/// values its lists hold (`crate::export::width`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Row {
+    pub bytes: u64,
+    pub items: u64,
+}
+
+impl Row {
+    /// A row of `rows` that hold `bytes` and `items` together, each rounded
+    /// up; none of no rows.
+    pub fn of(bytes: u64, items: u64, rows: u64) -> Option<Self> {
+        (rows > 0).then(|| Self {
+            bytes: bytes.div_ceil(rows),
+            items: items.div_ceil(rows),
+        })
+    }
+
+    /// The wider of two readings of the same rows.
+    pub fn most(self, other: Self) -> Self {
+        Self {
+            bytes: self.bytes.max(other.bytes),
+            items: self.items.max(other.items),
+        }
+    }
+}
+
+/// A Parquet file's rows: how many, and what one holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Group {
+    pub rows: u64,
+    pub row: Row,
+}
+
+impl Group {
+    /// What its writer holds of a row.
+    fn row_held(self) -> u64 {
+        (self.row.bytes.saturating_mul(PARQUET_TENTHS) / 10)
+            .saturating_add(self.row.items.saturating_mul(PARQUET_ITEM))
+    }
+
+    /// The rows of each of its row groups: DuckDB's default, or as many
+    /// whole vectors as [`PARQUET_GROUP_HELD`] takes, one at least.
+    fn size(self) -> u64 {
+        let fit = PARQUET_GROUP_HELD / self.row_held().max(1);
+        (fit / VECTOR * VECTOR).clamp(VECTOR, PARQUET_ROW_GROUP)
+    }
+
+    /// [`Self::size`] where it isn't DuckDB's default: what the `COPY`
+    /// says (`crate::export::copy_sql`).
+    pub fn cut(self) -> Option<u64> {
+        Some(self.size()).filter(|size| *size < PARQUET_ROW_GROUP)
+    }
+
+    /// What its writer holds: one row group's rows, or all of them where
+    /// there are fewer. A cut group can pass its size by up to a vector,
+    /// where a filter leaves the vectors it's gathered from part full.
+    fn held(self) -> u64 {
+        let most = self.cut().map_or(PARQUET_ROW_GROUP, |size| size + VECTOR);
+        self.row_held().saturating_mul(self.rows.min(most))
+    }
+}
 
 /// A JSONL file's lines: how many, and one's bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,14 +278,13 @@ pub enum Build {
     },
     /// An export (`crate::export::copy_sql`): the `COPY` of the view's
     /// rows as they're read, a Parquet file's writer holding a row group
-    /// of rows `parquet_row` bytes wide ([`row_bytes`] of the kept
-    /// columns; none for a CSV), read through a grouping's condition
+    /// of its rows (`parquet`; none for the others), read through a grouping's condition
     /// where its view has one ("Show all rows"), which holds each row it
     /// reads, `row_bytes` wide, once more, as a sort's copy through it does
     /// (778 MiB over 4.7 M rows of ×3's). `jsonl`: a JSONL file's lines;
     /// none for the others.
     Export {
-        parquet_row: Option<u64>,
+        parquet: Option<Group>,
         jsonl: Option<Lines>,
         row_bytes: u64,
         condition: Option<Condition>,
@@ -280,7 +360,7 @@ impl Build {
                     .saturating_add(medians.saturating_mul(rows.saturating_mul(TOTALS_MEDIAN_ROW)))
             }
             Build::Export {
-                parquet_row,
+                parquet,
                 jsonl,
                 row_bytes,
                 condition,
@@ -291,10 +371,7 @@ impl Build {
                         .saturating_mul(lines.rows.min(JSONL_LINES))
                         .saturating_mul(JSONL_HELD)
                 }))
-                .saturating_add(parquet_row.map_or(0, |row| {
-                    row.saturating_mul(PARQUET_ROW_GROUP)
-                        .saturating_mul(EXPORT_ROW_GROUPS)
-                }))
+                .saturating_add(parquet.map_or(0, Group::held))
                 .saturating_add(condition.map_or(0, |condition| condition.sort(row_bytes))),
         }
     }
@@ -303,7 +380,7 @@ impl Build {
 /// A value of DuckDB type `data_type` as a sort holds it, in bytes: a text
 /// (or anything nested) its 16-byte header, its characters past 12 being
 /// the source's ([`row_bytes`]'s `text`).
-fn type_bytes(data_type: &str) -> u64 {
+pub fn type_bytes(data_type: &str) -> u64 {
     let upper = data_type.trim().to_ascii_uppercase();
     if let Some(precision) = upper
         .strip_prefix("DECIMAL(")
@@ -475,29 +552,38 @@ mod tests {
         let x3 = row_bytes(&asteroids(), 24);
         // A CSV: measured 3 MiB over ×3's 4.7 M rows, 13 over ×27's 42 M.
         let csv = Build::Export {
-            parquet_row: None,
+            parquet: None,
             jsonl: None,
             row_bytes: x3,
             condition: None,
         };
         assert_eq!(peak(csv), 32);
         // Parquet: measured 23 over ×3's rows, filtered, or sorted.
+        let flat = |rows| {
+            Some(Group {
+                rows,
+                row: Row {
+                    bytes: x3,
+                    items: 0,
+                },
+            })
+        };
         let parquet = Build::Export {
-            parquet_row: Some(x3),
+            parquet: flat(4_702_569),
             jsonl: None,
             row_bytes: x3,
             condition: None,
         };
-        assert_eq!(peak(parquet), 74);
+        assert_eq!(peak(parquet), 106);
         // "Show all rows" of ×3: measured 789, every row held once more.
         assert_eq!(
             peak(Build::Export {
-                parquet_row: Some(x3),
+                parquet: flat(4_702_569),
                 jsonl: None,
                 row_bytes: x3,
                 condition: Some(Condition { rows: 4_702_569 }),
             }),
-            890
+            922
         );
         // JSONL: by its line's width, over DuckDB's heap's growth.
         for (line, measured) in [
@@ -509,7 +595,7 @@ mod tests {
             (65_000, 716),
         ] {
             let jsonl = Build::Export {
-                parquet_row: None,
+                parquet: None,
                 jsonl: Some(Lines {
                     rows: 20_000,
                     bytes: line,
@@ -521,7 +607,7 @@ mod tests {
         }
         // A few wide lines hold their own text alone: 5 of 200 kB.
         let few = Build::Export {
-            parquet_row: None,
+            parquet: None,
             jsonl: Some(Lines {
                 rows: 5,
                 bytes: 200_000,
@@ -530,6 +616,98 @@ mod tests {
             condition: None,
         };
         assert_eq!(peak(few), 43);
+    }
+
+    #[test]
+    fn a_parquet_exports_reserve_follows_what_its_rows_hold() {
+        let peak = |rows, bytes, items| {
+            Build::Export {
+                parquet: Some(Group {
+                    rows,
+                    row: Row { bytes, items },
+                }),
+                jsonl: None,
+                row_bytes: bytes,
+                condition: None,
+            }
+            .estimate()
+                / MIB
+        };
+        // A list's values, by the heap's growth: 768 floats a row (random),
+        // 8-byte numbers, and 200 short texts.
+        for (rows, bytes, items, measured) in [
+            (20_000, 3_100, 768, 357),
+            (40_000, 3_100, 768, 616),
+            // In row groups of 49,152 rows.
+            (200_000, 3_100, 768, 964),
+            (30_000, 6_180, 768, 644),
+            (50_000, 6_180, 768, 1_035),
+            (100_000, 3_440, 200, 775),
+            // Long texts: a Parquet file's, a JSON Lines file's lists, and
+            // ones that repeat, read from a sort's copy.
+            (20_000, 8_030, 0, 232),
+            (20_000, 15_120, 0, 887),
+            (60_000, 8_030, 0, 476),
+            // 36,864 rows a group.
+            (150_000, 8_030, 0, 849),
+        ] {
+            let reserved = peak(rows, bytes, items);
+            assert!(
+                reserved >= measured,
+                "{rows} rows: {reserved} MiB for {measured}"
+            );
+            assert!(refusal(0, reserved * MIB).is_none(), "{rows} rows");
+        }
+    }
+
+    #[test]
+    fn a_row_group_is_cut_to_what_may_be_held() {
+        let group = |rows, bytes, items| Group {
+            rows,
+            row: Row { bytes, items },
+        };
+        // The asteroids' rows, and any far under a group's worth, are
+        // written as DuckDB writes them.
+        assert_eq!(group(4_702_569, 160, 0).cut(), None);
+        assert_eq!(group(1, 0, 0).cut(), None);
+        assert_eq!(group(200_000, 3_100, 768).cut(), Some(49_152));
+        assert_eq!(group(150_000, 8_030, 0).cut(), Some(36_864));
+        // Whole vectors, one at least.
+        assert_eq!(group(1_000_000, 10_000_000, 0).cut(), Some(2_048));
+        // However wide its rows, up to a vector of them, a view's export
+        // has room with nothing else held.
+        for bytes in [100, 8_030, 65_000, 140_000] {
+            let build = Build::Export {
+                parquet: Some(group(10_000_000, bytes, 0)),
+                jsonl: None,
+                row_bytes: bytes,
+                condition: None,
+            };
+            assert!(refusal(0, build.estimate()).is_none(), "{bytes}");
+        }
+    }
+
+    #[test]
+    fn a_small_files_export_reserves_its_own_rows_alone() {
+        // Four rows whose tables are whole blocks of 256 KiB: a JSON Lines
+        // file's read as 65 kB a row and more, refused as 15,398 MiB.
+        for table in [3 * MIB, 64 * MIB] {
+            let few = Build::Export {
+                parquet: Some(Group {
+                    rows: 4,
+                    row: Row {
+                        bytes: row_bytes(&asteroids(), table / 4),
+                        items: 0,
+                    },
+                }),
+                jsonl: None,
+                row_bytes: 0,
+                condition: None,
+            };
+            assert!(few.estimate() <= 32 * MIB + 4 * table, "{table}");
+        }
+        assert_eq!(Row::of(10, 3, 4), Some(Row { bytes: 3, items: 1 }));
+        assert_eq!(Row::of(10, 3, 0), None);
     }
 
     #[test]

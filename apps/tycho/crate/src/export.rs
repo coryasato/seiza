@@ -174,14 +174,20 @@ pub fn rows_sql(whole: &str, columns: &[Column]) -> String {
 }
 
 /// The `COPY` that writes the view: [`rows_sql`] to `path` as `format`, or
-/// for JSONL each row's line ([`jsonl::line_sql`]).
+/// for JSONL each row's line ([`jsonl::line_sql`]). A Parquet file's row
+/// groups are of `row_group` rows, where its rows are too wide for DuckDB's
+/// default (`crate::peak::Group::cut`).
 pub fn copy_sql(
     whole: &str,
     columns: &[Column],
     format: Format,
     path: &str,
     target: Target,
+    row_group: Option<u64>,
 ) -> String {
+    let group = row_group
+        .filter(|_| format == Format::Parquet)
+        .map_or_else(String::new, |rows| format!(", ROW_GROUP_SIZE {rows}"));
     let tmp = match target {
         Target::Storage => ", USE_TMP_FILE false",
         Target::Memory => "",
@@ -191,7 +197,7 @@ pub fn copy_sql(
         Format::Jsonl => format!("SELECT {} AS line FROM ({whole})", jsonl::line_sql(columns)),
     };
     format!(
-        "COPY ({rows}) TO {} ({}{tmp})",
+        "COPY ({rows}) TO {} ({}{group}{tmp})",
         string_literal(path),
         format.options()
     )
@@ -396,37 +402,72 @@ impl Sample {
 /// The footer of Parquet file `name`, grouped by column in one read (never
 /// an arm a column: `docs/DECISIONS.md`, "Engine and bridge",
 /// 2026-12-09): each column's path (`name`) and its compressed bytes in
-/// every row group (`bytes`). Read by [`Footer::read`].
+/// every row group (`bytes`), and what a row of it holds in memory: its
+/// values (`items`) and their bytes by their Parquet type, a text's its
+/// header and its uncompressed pages' (`held`), each the widest row group's
+/// average, or the file's where that is more. A row group of fewer rows
+/// than a vector counts as one, so a last row alone never stands for the
+/// rest. Read by [`Footer::read`].
 pub fn footer_sql(name: &str) -> String {
+    let a_row = |sum: &str| {
+        format!(
+            "ceil(greatest(max({sum} / greatest(row_group_num_rows, {SAMPLE_ROWS})), \
+             sum({sum}) / greatest(sum(row_group_num_rows), 1)))::BIGINT"
+        )
+    };
     format!(
-        "SELECT path_in_schema AS name, sum(total_compressed_size)::BIGINT AS bytes \
-         FROM parquet_metadata({}) GROUP BY path_in_schema",
+        "SELECT path_in_schema AS name, sum(total_compressed_size)::BIGINT AS bytes, \
+         {} AS items, {} AS held FROM (SELECT *, \
+         CASE WHEN type = 'BOOLEAN' THEN num_values WHEN type IN ('INT32', 'FLOAT') \
+         THEN 4 * num_values WHEN type IN ('INT64', 'DOUBLE', 'INT96') THEN 8 * num_values \
+         ELSE 16 * num_values + total_uncompressed_size END AS held_bytes \
+         FROM parquet_metadata({})) GROUP BY path_in_schema",
+        a_row("num_values"),
+        a_row("held_bytes"),
         string_literal(name)
     )
 }
 
-/// What [`footer_sql`] answered: each column's compressed bytes.
+/// A column's path in the footer, and what [`footer_sql`] says of it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Footer(pub Vec<(String, u64)>);
+pub struct Leaf {
+    pub path: String,
+    /// Its compressed bytes.
+    pub bytes: u64,
+    /// A row's values, and the bytes they take in memory.
+    pub items: u64,
+    pub held: u64,
+}
+
+/// What [`footer_sql`] answered: each column's leaves.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Footer(pub Vec<Leaf>);
 
 impl Footer {
     pub fn read(result: &seiza_duckdb::arrow::QueryResult) -> Result<Self, String> {
         use seiza_duckdb::arrow::Value;
         use seiza_duckdb::sql::column;
 
-        let (name, bytes) = (column(result, "name")?, column(result, "bytes")?);
+        let name = column(result, "name")?;
+        let [bytes, items, held] = ["bytes", "items", "held"].map(|name| column(result, name));
+        let (bytes, items, held) = (bytes?, items?, held?);
+        let count = |row: usize, at: usize| match result.value(row, at) {
+            Some(Value::Int(n)) => u64::try_from(n).unwrap_or(0),
+            Some(Value::UInt(n)) => n,
+            _ => 0,
+        };
         (0..result.num_rows())
             .map(|row| {
                 let path = match result.value(row, name) {
                     Some(Value::Str(path)) => path.to_owned(),
                     _ => return Err("a column with no path".to_owned()),
                 };
-                let size = match result.value(row, bytes) {
-                    Some(Value::Int(n)) => u64::try_from(n).unwrap_or(0),
-                    Some(Value::UInt(n)) => n,
-                    _ => 0,
-                };
-                Ok((path, size))
+                Ok(Leaf {
+                    path,
+                    bytes: count(row, bytes),
+                    items: count(row, items),
+                    held: count(row, held),
+                })
             })
             .collect::<Result<_, _>>()
             .map(Self)
@@ -443,13 +484,33 @@ impl Footer {
         let bytes: u64 = self
             .0
             .iter()
-            .filter(|(path, _)| owner(path, names).is_some_and(|name| kept.contains(&name)))
-            .map(|(_, bytes)| bytes)
+            .filter(|leaf| owner(&leaf.path, names).is_some_and(|name| kept.contains(&name)))
+            .map(|leaf| leaf.bytes)
             .sum();
         if source_rows == 0 {
             return 0;
         }
         (bytes as f64 * rows as f64 / source_rows as f64).round() as u64
+    }
+
+    /// What a row of the file holds in memory, of its columns `kept` of
+    /// `names`, as [`Self::parquet_bytes`] tells them: a
+    /// nested column's values are counted as a list's, a struct's own few
+    /// fields among them. A text that repeats is held once in the footer
+    /// and may be held whole, so a sample of the rows goes with it where
+    /// one can be read ([`width::sample_sql`]).
+    pub fn row(&self, kept: &[&str], names: &[&str]) -> crate::peak::Row {
+        let (mut bytes, mut items) = (0u64, 0u64);
+        for leaf in &self.0 {
+            let Some(name) = owner(&leaf.path, names).filter(|name| kept.contains(name)) else {
+                continue;
+            };
+            bytes = bytes.saturating_add(leaf.held);
+            if name != leaf.path {
+                items = items.saturating_add(leaf.items);
+            }
+        }
+        crate::peak::Row { bytes, items }
     }
 }
 
@@ -1498,6 +1559,7 @@ pub struct ExportView {
 pub mod jsonl;
 pub mod machine;
 pub mod texts;
+pub mod width;
 
 #[cfg(test)]
 pub(crate) mod check;
