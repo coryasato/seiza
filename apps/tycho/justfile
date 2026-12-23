@@ -697,7 +697,8 @@ trust *args:
 # the save dialog stubbed, the kept copy and the sweep, the odd values, and
 # on data/drop/asteroids-x3.parquet the bar, Stop, the waits, the questions,
 # DuckDB stopped, and a window with no storage; at 390×760 the sheet.
-# --only shapes,odd,long,nostore,phone; --browsers. Header of
+# --only shapes,odd,lines,order,long,nostore,phone,ends,stops,correct;
+# --browsers. Header of
 # perf/export.ts. Against the dev server by default; pass the preview's URL
 # for the release build.
 export url="http://localhost:5173/" *args: data-deps

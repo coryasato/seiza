@@ -2283,3 +2283,11 @@ Results: no results note (Tycho records no measurements); the evidence is C1 to 
 - **A check's throwaway browser context keeps its storage in memory.** An export of ×3 as JSONL (1.3 GB) ended with "No space available" in the peaks script and nowhere else; a profile on disk mended it.
 
 Results: no results note (Tycho records no measurements); the evidence is D1 to D3's lines in `PLAN.md`.
+
+## M40, part E: the check, the docs, and the close (2026-12-22)
+
+- **A round trip met a file no test had: a very small one.** Four rows of JSONL, opened again and saved as Parquet, were refused for 15 GB of memory. The reserve multiplies a row's width by two whole row groups, and the width is the table's size over its rows, where DuckDB keeps 256 KiB for four rows as for four thousand. Every test file had been chosen for being large, wide, or odd.
+- **A wait for what should come hides why it won't.** The check waited five minutes for that download, while the log had said the reason within a second; three browsers side by side, it read as a slow machine. A step that saves a file now fails as soon as its entry says it ended.
+- **Saving a file, opening it, and saving it again to the same bytes is a strong check for little code.** It needs no list of what each type should become, and covers the writer, the reader, and the types between them at once.
+
+Results: no results note (Tycho records no measurements); the evidence is E1 to E3's lines in `docs/milestones.md`.

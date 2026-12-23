@@ -51,6 +51,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DuckDBInstance } from '@duckdb/node-api';
+import { Digits, iso, NUMBER, parsed, WORDS, zeroed } from './jsonl-lines.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const GCAT = join(HERE, 'gcat.parquet');
@@ -221,31 +222,18 @@ async function differ(a: string, b: string): Promise<[number, number]> {
 /** `sql`'s rows with each value as text, numbered in their order. */
 const asText = (sql: string, n: number): string =>
   `SELECT row_number() OVER () AS i, ${Array.from({ length: n }, (_, at) => `CAST(#${at + 1} AS VARCHAR) AS v${at}`).join(', ')} FROM (${sql})`;
-/** A number's own digits, as a line writes it. */
-class Digits {
-  digits: string;
-  constructor(digits: string) {
-    this.digits = digits;
-  }
-}
-const parseLine = JSON.parse as (text: string, reviver: (key: string, value: unknown, context: { source?: string }) => unknown) => unknown;
-/** `text` parsed, each number kept as its digits. */
-const parsed = (text: string): unknown => parseLine(text, (_, value, context) => (typeof value === 'number' ? new Digits(context.source ?? '') : value));
-const WORDS: Record<string, string> = { nan: 'NaN', '-nan': 'NaN', inf: 'Infinity', '-inf': '-Infinity' };
 /** The words a line holds, in the order they're counted. */
 const SPELLED = ['NaN', 'Infinity', '-Infinity'];
-const NUMBER = /^(U?(TINY|SMALL|BIG|HUGE)?INT(EGER)?|FLOAT|DOUBLE|DECIMAL\(.*\))$/;
 /** Whether `value`, a parsed line's, is DuckDB's text `text` of a value of
  *  `type`; none known (a nested value's leaf), of any type it could be. */
 function isText(value: unknown, text: string, type: string | null): boolean {
-  if (value instanceof Digits) return (type === null || NUMBER.test(type)) && value.digits === text.replace(/^(-?)\./, '$10.');
+  if (value instanceof Digits) return (type === null || NUMBER.test(type)) && value.digits === zeroed(text);
   if (typeof value === 'boolean') return (type === null || type === 'BOOLEAN') && String(value) === text;
   if (typeof value !== 'string') return false;
   if (type !== null && NUMBER.test(type)) return value === WORDS[text];
   if (type === 'BOOLEAN') return false;
-  const iso = text.includes('(') ? text : text.replace(/^(\d+-\d\d-\d\d) (\d)/, '$1T$2').replace(/\+00$/, 'Z');
-  if (type !== null) return value === (type.startsWith('TIMESTAMP') ? iso : text);
-  return value === text || value === iso || value === WORDS[text];
+  if (type !== null) return value === (type.startsWith('TIMESTAMP') ? iso(text) : text);
+  return value === text || value === iso(text) || value === WORDS[text];
 }
 /** Whether two parsed values are one: a `JSON` column's, digit for digit. */
 function sameJson(a: unknown, b: unknown): boolean {

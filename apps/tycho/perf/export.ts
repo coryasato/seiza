@@ -26,22 +26,25 @@
 //     native DuckDB writes of the copied SQL; the log's entry "Sent … to
 //     your downloads · …" with "Save again", the live region saying it; "Save
 //     again" downloads it again, alike.
-//     Then JSONL from Share: no mark, a line a row, each an object of the
-//     view's columns in order; its values written as text counted in its
-//     entry as native DuckDB counts them, above "Save again".
+//     Then JSONL from Share and typed (its preview): no mark, each line
+//     parsed, an object of the view's columns in order, every value the
+//     copied SQL's digit for digit; its values written as text counted in
+//     its entry, above "Save again", and in the notice, as native DuckDB
+//     counts them.
 //  3. `export parquet` typed: the bar's preview ("Saves … · 71,431 rows ·
 //     about …"), Enter, downloaded: the copied SQL's rows in order, its
 //     types, zstd; the CSV's kept copy gone ("Save again" off its entry,
 //     the note that says so), one file left in the storage.
 //  4. A view filtered, sorted, with columns hidden and one moved by a drag:
-//     CSV and Parquet, their headers the view's columns as drawn, their rows
+//     each format, their headers the view's columns as drawn, their rows
 //     the copied SQL's, in the sort's order.
 //  5. `undo` steps over an export's entry; `sql` puts the view's SQL in the
 //     log; the clipboard refused, "Copy as SQL" says so and the log has it.
 //  6. A grouped view (no totals row) and one by a period key (a date in the
 //     Parquet file), and a pivot: each format against the copied SQL.
 //  7. A pasted action of a sort and an export refused, naming the step;
-//     `{"export": "csv"}` pasted alone runs.
+//     `{"export": "csv"}` pasted alone runs, and `{"export": "jsonl"}`; a
+//     view with no infinity saved with no line of values written as text.
 //  8. The save dialog stubbed: a picked file gets the CSV with its mark and
 //     the stored copy goes at once ("Saved picked-…"); the dialog offers
 //     each format's own ending; a cancel logs nothing and leaves nothing.
@@ -55,7 +58,8 @@
 //     open tab holds under its lock.
 // odd (files the check writes): the odd values' CSV byte for byte what
 //     native DuckDB writes (`=1+1` as it is, NULL beside ""), a view with no
-//     rows (a header alone; a Parquet file with its schema), five lines of
+//     rows (a header alone; a Parquet file with its schema; a JSONL file of
+//     0 bytes), five lines of
 //     160 kB as JSONL (their memory reserved by their own text), a pivot's spread
 //     names (an empty value, one that reads as the key's name), a CSV read
 //     with a correction (its column text in the Parquet file) whose Parquet
@@ -66,6 +70,11 @@
 //     file's name; and three columns of NaN and infinity as JSONL: a line
 //     each in the entry (Export 17), the notice whole over the table's
 //     foot, at 1440 px and at a phone's width.
+// lines (`data/drop/nested-*.parquet`, `data/fixtures-src/jsonl/`): nested
+//     Parquet files as JSONL (structs, maps, lists of objects); JSONL files
+//     saved and opened again, their columns and types the same, and the
+//     same bytes when saved again; dates with an infinity dates again;
+//     GCAT's file opened again and sorted by its apogee, a number.
 // order (`data/drop/asteroids-x3.parquet`): a sort by a header's arrow,
 //     then an export at once: the sort's entry above the export's from its
 //     press, both in their places as each ends.
@@ -78,7 +87,7 @@
 //     bar's "Choose a file" and the sample, `undo`, a drop held), then
 //     "Stop it and close"; Stop mid-write, with the log closed, saying
 //     nothing in the notice; a second export waiting on the
-//     first; an export waiting on a sort's copy, its file in the sort's
+//     first; a JSONL file stopped mid-write; an export waiting on a sort's copy, its file in the sort's
 //     order; in a page loaded again (WebKit's crash, `PLAN.md`'s Bugs),
 //     DuckDB stopped mid-write (the log closed, its failure said in the
 //     notice after the recovery's words) and an export asked while it
@@ -121,10 +130,11 @@
 // Needs `data/gcat.parquet` (`just tycho data`) and, for `long`, `nostore`,
 // and `stops`, `data/drop/asteroids-x3.parquet` (`just tycho drop-files
 // x3.parquet`), for `correct` the CSV fixture (`just tycho drop-files
-// fixtures/asteroids.csv`); `data/`'s native DuckDB (`just tycho data-deps`). Against
+// fixtures/asteroids.csv`), for `lines` the nested test files (`just tycho
+// nested-files nested-`); `data/`'s native DuckDB (`just tycho data-deps`). Against
 // the dev server by default (`just tycho dev`); pass the preview's URL for
 // the release build.
-// Usage: node apps/tycho/perf/export.ts [url] [--only shapes,odd,order,long,nostore,phone,ends,stops,correct] [--browsers chromium,firefox,webkit]
+// Usage: node apps/tycho/perf/export.ts [url] [--only shapes,odd,lines,order,long,nostore,phone,ends,stops,correct] [--browsers chromium,firefox,webkit]
 
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -132,6 +142,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { chromium, firefox, webkit, type BrowserContext, type BrowserType, type Page } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
+import { Digits, iso, NUMBER, parsed, WORDS, zeroed } from '../data/jsonl-lines.ts';
 import { arrows, read as readDuckDB } from './duckdb-side.ts';
 import { panel } from './panels.ts';
 
@@ -139,7 +150,17 @@ const require = createRequire(join(import.meta.dirname, '../data/package.json'))
 /** What this check uses of `@duckdb/node-api`, which `data/` installs. */
 interface Native {
   run(sql: string): Promise<unknown>;
-  runAndReadAll(sql: string): Promise<{ getRows(): unknown[][] }>;
+  runAndReadAll(sql: string): Promise<{ getRows(): unknown[][]; columnNames(): string[]; columnTypes(): DuckType[] }>;
+}
+/** A column's type as `@duckdb/node-api` gives it: a nested one's parts. */
+interface DuckType {
+  alias?: string;
+  valueType?: DuckType;
+  length?: number;
+  keyType?: DuckType;
+  entryNames?: string[];
+  entryTypes?: DuckType[];
+  toString(): string;
 }
 const { DuckDBInstance } = require('@duckdb/node-api') as { DuckDBInstance: { create(path: string): Promise<{ connect(): Promise<Native> }> } };
 
@@ -150,7 +171,7 @@ const flag = (name: string) => {
   const at = args.indexOf(name);
   return at >= 0 ? args[at + 1]!.split(',') : null;
 };
-const SCENARIOS = flag('--only') ?? ['shapes', 'odd', 'order', 'long', 'nostore', 'phone', 'ends', 'stops', 'correct'];
+const SCENARIOS = flag('--only') ?? ['shapes', 'odd', 'lines', 'order', 'long', 'nostore', 'phone', 'ends', 'stops', 'correct'];
 const BROWSERS = flag('--browsers') ?? ['chromium', 'firefox', 'webkit'];
 const TIMEOUT = 60_000;
 const STEP = 15_000;
@@ -160,6 +181,7 @@ const DATA = join(import.meta.dirname, '../data');
 const GCAT = join(DATA, 'gcat.parquet');
 const X3 = join(DATA, 'drop/asteroids-x3.parquet');
 const FIXTURE = join(DATA, 'fixtures/asteroids.csv');
+const NESTED = join(DATA, 'drop/nested-typed.parquet');
 const MARK = [0xef, 0xbb, 0xbf];
 /** What a refused copy's line says (`share.tsx`). */
 const CLIP_REFUSED = 'The browser refused the clipboard. The SQL is in the log.';
@@ -606,7 +628,7 @@ const ident = (text: string) => `"${text.replaceAll('"', '""')}"`;
 
 /** The copied SQL with each file named in it read where it lies. */
 function onDisk(sql: string, files: Record<string, string>): string {
-  return sql.replace(/read_(parquet|csv)\('((?:[^']|'')*)'/g, (_all, kind: string, name: string) => {
+  return sql.replace(/read_(parquet|csv|json)\('((?:[^']|'')*)'/g, (_all, kind: string, name: string) => {
     const path = files[name.replaceAll("''", "'")];
     if (!path) throw new Error(`the copied SQL reads ${name}, which the check didn't open`);
     return `read_${kind}(${lit(path)}`;
@@ -622,12 +644,88 @@ interface Compared {
   ok: boolean;
   detail: string;
 }
+/** Whether a type holds others, each read by its own rule. */
+const nested = (type: DuckType) => !!(type.valueType || type.entryTypes);
+/** `type` with every leaf text: a value cast to it keeps DuckDB's digits
+ *  through `to_json`, which respells a number's. */
+function textType(type: DuckType): string {
+  if (type.keyType) return `MAP(VARCHAR, ${textType(type.valueType!)})`;
+  if (type.valueType) return `${textType(type.valueType)}[${type.length ?? ''}]`;
+  if (type.entryTypes) return `STRUCT(${type.entryTypes.map((each, at) => `${ident(type.entryNames![at]!)} ${textType(each)}`).join(', ')})`;
+  return 'VARCHAR';
+}
+/** What a line holds for a value of `type`, from DuckDB's text of it (a
+ *  nested value's, its leaves'), by the rule each type is written by. */
+function lineValue(given: unknown, type: DuckType): unknown {
+  if (given === null || given === undefined) return null;
+  if (type.keyType) return Object.fromEntries(Object.entries(given as object).map(([key, each]) => [key, lineValue(each, type.valueType!)]));
+  if (type.valueType) return (given as unknown[]).map((each) => lineValue(each, type.valueType!));
+  if (type.entryTypes) return Object.fromEntries(type.entryNames!.map((key, at) => [key, lineValue((given as Record<string, unknown>)[key], type.entryTypes![at]!)]));
+  const [text, name] = [String(given), type.toString()];
+  if (type.alias === 'JSON') return parsed(text);
+  if (name === 'BOOLEAN') return text === 'true';
+  if (NUMBER.test(name)) return WORDS[text] ?? new Digits(zeroed(text));
+  return name.startsWith('TIMESTAMP') ? iso(text) : text;
+}
+/** A line's value as text, a number's digits told from a string of them. */
+const spelled = (value: unknown) => JSON.stringify(value, (_key, each: unknown) => (each instanceof Digits ? { '#': each.digits } : each));
+type Wanted = { names: string[]; lines: string[][] };
+/** The last of them, kept: one view is saved several ways in a row. */
+let lastWanted: { sql: string; wanted: Wanted } | null = null;
+/** `sql`'s rows on native DuckDB, each value as a line should hold it. The
+ *  files a check reads don't change under one name. */
+async function wantedLines(sql: string): Promise<Wanted> {
+  if (lastWanted?.sql === sql) return lastWanted.wanted;
+  const shape = await native.runAndReadAll(`SELECT * FROM (${sql}) LIMIT 0`);
+  const [names, types] = [shape.columnNames(), shape.columnTypes()];
+  const values = types.map((type, at) => (nested(type) ? `CAST(to_json(CAST(#${at + 1} AS ${textType(type)})) AS VARCHAR)` : `CAST(#${at + 1} AS VARCHAR)`));
+  const read = (await native.runAndReadAll(`SELECT ${values.join(', ')} FROM (${sql})`)).getRows() as (string | null)[][];
+  const wanted = { names, lines: read.map((row) => row.map((text, at) => spelled(lineValue(text !== null && nested(types[at]!) ? JSON.parse(text) : text, types[at]!)))) };
+  lastWanted = { sql, wanted };
+  return wanted;
+}
+/** A JSONL file against the copied SQL's rows: every line parsed, its keys
+ *  the view's columns in order, each value digit for digit; `order` as
+ *  `compare`'s. */
+async function compareLines(file: string, query: string, order: string): Promise<Compared> {
+  const want = await wantedLines(query);
+  const written = readFileSync(file, 'utf8').split('\n');
+  if (written.pop() !== '') return { ok: false, detail: "its last line doesn't end" };
+  if (written[0]?.startsWith('\ufeff')) return { ok: false, detail: 'A MARK first' };
+  const got: string[][] = [];
+  for (const [at, line] of written.entries()) {
+    let object: Record<string, unknown>;
+    try {
+      object = parsed(line) as Record<string, unknown>;
+    } catch (error) {
+      return { ok: false, detail: `line ${at + 1} isn't JSON (${(error as Error).message}): ${line.slice(0, 160)}` };
+    }
+    const keys = Object.keys(object);
+    if (keys.join('\0') !== want.names.join('\0')) return { ok: false, detail: `line ${at + 1}'s keys are ${keys.join(', ')}, the view's columns ${want.names.join(', ')}` };
+    got.push(Object.values(object).map(spelled));
+  }
+  if (got.length !== want.lines.length) return { ok: false, detail: `${got.length} lines of ${want.lines.length} rows` };
+  const joined = (lines: string[][]) => lines.map((line) => line.join('\0'));
+  const differs = (a: string[], b: string[]) => a.findIndex((line, at) => line !== b[at]);
+  const [mine, theirs] = [joined(got), joined(want.lines)];
+  const off = order === 'total' ? differs(mine, theirs) : differs([...mine].sort(), [...theirs].sort());
+  if (off >= 0) return { ok: false, detail: order === 'total' ? `line ${off + 1}: ${mine[off]?.replaceAll('\0', ',').slice(0, 200)}, for ${theirs[off]?.replaceAll('\0', ',').slice(0, 200)}` : "the rows aren't the copied SQL's" };
+  let ordered = '';
+  if (order !== 'total' && order !== 'none') {
+    const column = want.names.indexOf(order);
+    const at = differs(got.map((line) => line[column]!), want.lines.map((line) => line[column]!));
+    if (column < 0 || at >= 0) return { ok: false, detail: `out of ${order}'s order at line ${at + 1}` };
+    ordered = `, in ${order}'s order`;
+  }
+  return { ok: true, detail: `${got.length.toLocaleString('en-US')} lines, every value the copied SQL's${order === 'total' ? ', in order' : ordered}` };
+}
 /**
  * A saved file against the copied SQL's rows on native DuckDB. `order`:
  * `total` compares the rows in order; a column's name, the rows as a
  * multiset and that column's sequence; `none`, the multiset alone.
  */
-async function compare(file: string, format: 'csv' | 'parquet', sql: string, files: Record<string, string>, order: string): Promise<Compared> {
+async function compare(file: string, format: 'csv' | 'parquet' | 'jsonl', sql: string, files: Record<string, string>, order: string): Promise<Compared> {
+  if (format === 'jsonl') return compareLines(file, onDisk(sql, files), order);
   const bytes = readFileSync(file);
   const expected = join(scratch, `expected-${++made}.${format}`);
   const query = onDisk(sql, files);
@@ -699,11 +797,24 @@ interface Ctx {
 }
 
 /** An export from `start` saved by download, compared, its entry read. */
-async function saved(ctx: Ctx, what: string, format: 'csv' | 'parquet', start: () => Promise<unknown>, files: Record<string, string>, order: string, copied?: string): Promise<{ path: string; entry: Entry } | null> {
+async function saved(ctx: Ctx, what: string, format: 'csv' | 'parquet' | 'jsonl', start: () => Promise<unknown>, files: Record<string, string>, order: string, copied?: string): Promise<{ path: string; entry: Entry } | null> {
   const { page, check } = ctx;
   const count = (await exportEntries(page)).length + 1;
   const sql = copied ?? (await copySql(page));
-  const file = await download(page, ctx.dir, start).catch((error: Error) => {
+  // An export that ends with no download says why in its entry: that fails
+  // the step at once, in its words, never the download's wait.
+  let over = false;
+  const refused = (async () => {
+    while (!over) {
+      const reply = (await exportEntries(page).catch(() => []))[count - 1]?.reply ?? '';
+      if (/^(Stopped\.|Couldn't |"[^"]+" changed since )/.test(reply)) throw new Error(`no download: ${reply}`);
+      // wait: poll
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    return null;
+  })();
+  refused.catch(() => {});
+  const file = await Promise.race([download(page, ctx.dir, start), refused]).finally(() => (over = true)).catch((error: Error) => {
     check(`${what}: saved`, false, error.message.split('\n')[0]!);
     return null;
   });
@@ -746,26 +857,27 @@ async function shapes(ctx: Ctx): Promise<void> {
     await nothingHeld(page, check, 'a kept copy', 1);
   }
 
-  // JSONL from Share, downloaded: its bytes with no mark, each line an
-  // object of the view's columns in order (its values: `just tycho
-  // export-check`).
-  const loggedBefore = (await exportEntries(page)).length;
-  await shareOpen(page);
-  const lined = await download(page, ctx.dir, () => page.click('#share [data-share=jsonl]'));
-  const linedEntry = await ended(page, loggedBefore + 1);
-  const objects = readFileSync(lined.path, 'utf8').split('\n');
-  const last = objects.pop();
-  const columns = (await rows(`DESCRIBE ${onDisk(sql, files)}`)).map((row) => String(row[0])).join();
-  const wrong = objects.findIndex((line) => {
-    try {
-      return Object.keys(JSON.parse(line) as object).join() !== columns;
-    } catch {
-      return true;
-    }
-  });
-  check('JSONL from Share: a line a row, each an object of the columns', lined.name === 'gcat-all-rows.jsonl' && objects.length === 71431 && last === '' && wrong < 0 && /^Sent "gcat-all-rows\.jsonl" to your downloads/.test(linedEntry.reply), `${lined.name}, ${objects.length} lines${wrong < 0 ? '' : `, line ${wrong + 1} wrong: ${objects[wrong]?.slice(0, 120)}`}; "${linedEntry.reply}"`);
+  // JSONL from Share, downloaded, its values written as text said in its
+  // entry and in the notice (Export 16).
+  const lined = await saved(ctx, 'JSONL from Share', 'jsonl', async () => {
+    await shareOpen(page);
+    await page.click('#share [data-share=jsonl]');
+  }, files, 'total');
   const infinite = Number(await one(`SELECT count(*) FROM read_parquet(${lit(GCAT)}) WHERE isinf(apogee_km)`));
-  check('its values written as text, counted above "Save again" (Export 16)', infinite > 0 && linedEntry.wrote.join() === `"apogee_km": ${infinite} values written as text (Infinity)` && !!linedEntry.saveAgain, `${JSON.stringify(linedEntry.wrote)}, ${infinite} natively`);
+  const asText = `"apogee_km": ${infinite} values written as text (Infinity)`;
+  if (lined) {
+    check('its values written as text, counted above "Save again" (Export 16)', infinite > 0 && lined.entry.wrote.join() === asText && !!lined.entry.saveAgain && basename(lined.path).endsWith('-gcat-all-rows.jsonl'), `${JSON.stringify(lined.entry.wrote)}, ${infinite} natively`);
+    const told = await noticeNow(page);
+    check('and in the notice', new RegExp(`^Sent "gcat-all-rows\\.jsonl" to your downloads · [\\d.]+ MB\\. ${asText.replace(/[()]/g, '\\$&')}\\.$`).test(told?.text ?? '') && told?.tone === 'plain', `${told?.tone}: "${told?.text}"`);
+  }
+  let typedPreview = '';
+  await saved(ctx, '`export jsonl` typed', 'jsonl', async () => {
+    await openBar(page);
+    await page.keyboard.type('export jsonl');
+    typedPreview = await until('the preview', () => barText(page), (t) => /Saves gcat-all-rows\.jsonl/.test(t)).catch(() => barText(page));
+    await page.keyboard.press('Enter');
+  }, files, 'total');
+  check("its preview in the bar", /Saves gcat-all-rows\.jsonl · 71,431 rows · about [\d.]+ MB/.test(typedPreview), typedPreview.trim().slice(0, 140));
 
   // 3. `export parquet` typed, its preview first.
   let preview = '';
@@ -795,7 +907,7 @@ async function shapes(ctx: Ctx): Promise<void> {
   const after = await until('a column moved', () => drawn(page), (d) => d.join() !== before.join()).catch(() => drawn(page));
   check('a view filtered, sorted, two columns hidden, one moved', after.join() !== before.join() && !after.includes('jcat') && !after.includes('cospar'), `drawn ${after.slice(0, 5).join(', ')}…`);
   await noTasks(page);
-  for (const format of ['csv', 'parquet'] as const) {
+  for (const format of ['csv', 'parquet', 'jsonl'] as const) {
     const result = await saved(ctx, `that view as ${format}`, format, () => command(page, `export ${format}`), files, 'launch_date');
     if (!result) continue;
     const names = format === 'csv' ? String(await one(`SELECT string_agg(column_name, ',') FROM (DESCRIBE SELECT * FROM ${csvTable(result.path.replace(/$/, ''))})`)) : '';
@@ -839,6 +951,7 @@ async function shapes(ctx: Ctx): Promise<void> {
     await page.waitForTimeout(500);
     const csvSaved = await saved(ctx, `${what} as CSV`, 'csv', () => command(page, 'export csv'), files, keyColumn);
     const parquetSaved = await saved(ctx, `${what} as Parquet`, 'parquet', () => command(page, 'export parquet'), files, keyColumn);
+    await saved(ctx, `${what} as JSONL`, 'jsonl', () => command(page, 'export jsonl'), files, keyColumn);
     if (what === 'a period key' && parquetSaved) {
       const type = String(await one(`SELECT column_type FROM (DESCRIBE SELECT * FROM read_parquet(${lit(parquetSaved.path)})) LIMIT 1`));
       check('a period key is a date in the Parquet file', type === 'DATE', type);
@@ -858,6 +971,18 @@ async function shapes(ctx: Ctx): Promise<void> {
   const both = await paste(page, JSON.stringify({ actions: [{ sort: { column: 'name' } }, { export: 'csv' }] }));
   check('a pasted action with an export refused, naming it', /Step 2 of 2, export csv: export runs on a line of its own/.test(both), both.trim().slice(0, 140));
   await saved(ctx, '`{"export": "csv"}` pasted alone', 'csv', () => paste(page, '{"export": "csv"}'), files, 'total');
+
+  await saved(ctx, '`{"export": "jsonl"}` pasted alone', 'jsonl', () => paste(page, '{"export": "jsonl"}'), files, 'total');
+  // A view whose rows have no NaN or infinity says nothing of them.
+  await command(page, 'filter apogee_km < 1000');
+  await noTasks(page);
+  const plain = await saved(ctx, 'a view with no infinity as JSONL', 'jsonl', () => command(page, 'export jsonl'), files, 'total');
+  if (plain) {
+    const told = await noticeNow(page);
+    check('no line of values written as text, in its entry or the notice', plain.entry.wrote.length === 0 && /^Sent "gcat-[\w-]+\.jsonl" to your downloads · [\d.]+ MB$/.test(told?.text ?? ''), `${JSON.stringify(plain.entry.wrote)}; "${told?.text}"`);
+  }
+  await command(page, 'clear all');
+  await noTasks(page);
 
   // 8. The save dialog.
   await page.evaluate(() => ((globalThis as unknown as G).__xPicker = 'file'));
@@ -981,6 +1106,7 @@ leave', -2.00, NULL, '1999-12-31'::DATE, -0.5),
   const oddCsv = (await exportEntries(page)).length;
   void oddCsv;
   await saved(ctx, 'the odd values as Parquet', 'parquet', () => command(page, 'export parquet'), { [name]: oddFile }, 'total');
+  await saved(ctx, 'the odd values as JSONL', 'jsonl', () => command(page, 'export jsonl'), { [name]: oddFile }, 'total');
   const formula = await download(page, dir, () => command(page, 'export csv'));
   await ended(page, (await exportEntries(page)).length);
   const text = readFileSync(formula.path, 'utf8');
@@ -995,6 +1121,8 @@ leave', -2.00, NULL, '1999-12-31'::DATE, -0.5),
     check('a header alone', lines.length === 1, `${lines.length} lines`);
   }
   await saved(ctx, 'a view with no rows as Parquet', 'parquet', () => command(page, 'export parquet'), { [name]: oddFile }, 'total');
+  const none = await saved(ctx, 'a view with no rows as JSONL', 'jsonl', () => command(page, 'export jsonl'), { [name]: oddFile }, 'total');
+  if (none) check('an empty file', statSync(none.path).size === 0 && none.entry.wrote.length === 0, `${statSync(none.path).size} bytes; "${none.entry.reply}"`);
 
   // A few very wide lines: a file under 1 MB, admitted by its own rows'
   // text and never by a whole vector's.
@@ -1102,6 +1230,80 @@ leave', -2.00, NULL, '1999-12-31'::DATE, -0.5),
     check(`the notice names the first and counts the rest, whole at ${width} px`, /^Sent "train-runs-2026-q4-sweep-07-all-rows\.jsonl" to your downloads · [\d.]+ kB\. "grad_norm" and 2 more columns have values written as text\.$/.test(said?.text ?? '') && !drawn.cut && drawn.lines <= 3, `${drawn.lines} lines${drawn.cut ? ', CUT' : ''}: "${said?.text}"`);
   }
   await page.setViewportSize({ width: 1440, height: 900 });
+}
+
+/** The shown view's columns, each with its type. */
+const typed = (page: Page) => g(page, (x) => x.__tychoView!.columns.map((column) => `${column.name} ${column.type}`));
+
+/** Saves the shown view of `from` as JSONL and opens that file: its path and
+ *  the name Tycho opened it under. */
+async function reopened(ctx: Ctx, what: string, from: string): Promise<{ path: string; name: string } | null> {
+  const { page } = ctx;
+  const name = await g(page, (x) => x.__tychoView!.source.name);
+  const file = await saved(ctx, `${what} as JSONL`, 'jsonl', () => command(page, 'export jsonl'), { [name]: from }, 'total');
+  if (!file) return null;
+  await open(page, file.path);
+  return { path: file.path, name: await g(page, (x) => x.__tychoView!.source.name) };
+}
+
+/** Nested values from a Parquet file, and a JSONL file opened again. */
+async function lines(ctx: Ctx): Promise<void> {
+  const { page, check, dir } = ctx;
+  // A struct, a map, and a list of objects, at every depth (WebKit's stack).
+  for (const file of ['nested-typed', 'nested-lists', 'nested-text']) {
+    const path = join(DATA, `drop/${file}.parquet`);
+    await open(page, path);
+    await ensureLog(page);
+    await saved(ctx, `${file}.parquet as JSONL`, 'jsonl', () => command(page, 'export jsonl'), { [`${file}.parquet`]: path }, 'total');
+  }
+
+  // A JSONL file's own view: the same columns and types once opened again,
+  // the same rows, and the same bytes when saved again.
+  for (const file of ['sniff', 'words', 'nested-text', 'nested-lists']) {
+    const path = join(DATA, `fixtures-src/jsonl/${file}.jsonl`);
+    await open(page, path);
+    await ensureLog(page);
+    const before = await typed(page);
+    const again = await reopened(ctx, `${file}.jsonl`, path);
+    if (!again) continue;
+    const after = await typed(page);
+    check(`${file}.jsonl opened again: the same columns and types`, after.join() === before.join() && after.length > 0, after.join() === before.join() ? after.join(', ').slice(0, 200) : `was ${before.join(', ')}; is ${after.join(', ')}`);
+    const twice = await saved(ctx, `${file}.jsonl, opened again, as JSONL`, 'jsonl', () => command(page, 'export jsonl'), { [again.name]: again.path }, 'total');
+    if (twice) check('its bytes the same', readFileSync(twice.path).equals(readFileSync(again.path)), `${statSync(twice.path).size} bytes, ${statSync(again.path).size} before`);
+  }
+
+  // An infinite date is a date again.
+  const dates = join(dir, 'dates.parquet');
+  await native.run(`COPY (SELECT * FROM (VALUES (1, DATE '2026-01-05', 'infinity'::DATE), (2, 'infinity'::DATE, 'infinity'::DATE), (3, '-infinity'::DATE, NULL), (4, NULL, 'infinity'::DATE)) AS t(id, until, forever)) TO ${lit(dates)} (FORMAT parquet)`);
+  await open(page, dates);
+  await ensureLog(page);
+  const dated = await reopened(ctx, 'dates with an infinity', dates);
+  if (dated) {
+    const after = await typed(page);
+    const kept = await one(`SELECT count(*) FROM (${onDisk(await copySql(page), { [dated.name]: dated.path }).replace(/;\s*$/, '')} EXCEPT ALL SELECT * FROM read_parquet(${lit(dates)}))`);
+    check('each date column a date again, its infinities with it', after.slice(1).join() === 'until DATE,forever DATE' && kept === 0, `${after.join(', ')}; ${kept} rows differ`);
+  }
+
+  // GCAT's file: its apogee a number, sorted as one.
+  await open(page, GCAT);
+  await ensureLog(page);
+  const gcat = await reopened(ctx, 'GCAT', GCAT);
+  if (gcat) {
+    const apogee = (await typed(page)).find((column) => column.startsWith('apogee_km '));
+    await command(page, 'sort apogee_km desc');
+    await noTasks(page);
+    const sorted = await saved(ctx, 'GCAT opened again, its apogee largest first,', 'jsonl', () => command(page, 'export jsonl'), { [gcat.name]: gcat.path }, 'apogee_km');
+    if (sorted) {
+      const values = readFileSync(sorted.path, 'utf8').split('\n').filter(Boolean).map((line) => (JSON.parse(line) as { apogee_km: number | string | null }).apogee_km);
+      const want = Number(await one(`SELECT count(*) FROM read_parquet(${lit(GCAT)}) WHERE isinf(apogee_km)`));
+      const first = values.findIndex((value) => value !== 'Infinity');
+      const numbers = values.slice(first).filter((value) => value !== null);
+      const falling = numbers.every((value, at) => typeof value === 'number' && (at === 0 || value <= (numbers[at - 1] as number)));
+      check('its infinities on top, then every number falling, no apogee last', apogee === 'apogee_km DOUBLE' && first === want && falling && values.slice(first + numbers.length).every((value) => value === null), `${apogee}; ${first} infinities of ${want}, ${numbers.length.toLocaleString('en-US')} numbers from ${numbers[0]}`);
+      check('counted again as written as text', sorted.entry.wrote.join() === `"apogee_km": ${want} values written as text (Infinity)`, JSON.stringify(sorted.entry.wrote));
+    }
+  }
+  await nothingHeld(page, check, 'a kept copy', 1);
 }
 
 /** A header's arrow, then an export at once: the log keeps their order. */
@@ -1253,6 +1455,18 @@ async function long(ctx: Ctx): Promise<void> {
   await noTasks(page, TIMEOUT);
   await page.keyboard.press('Escape');
   await nothingHeld(page, check, 'after two Stops');
+
+  // A JSONL file stopped part way, its values counted by then.
+  await ensureLog(page);
+  const nth = (await exportEntries(page)).length + 1;
+  await command(page, 'export jsonl');
+  const lineTask = await writing(page, 5_000_000);
+  await stopTask(page, lineTask.id);
+  const lineEnd = await ended(page, nth, TIMEOUT);
+  check('a JSONL file stopped mid-write: nothing saved', lineEnd.reply === 'Stopped. Nothing was saved.' && lineEnd.wrote.length === 0, `at ${lineTask.progress!.done.toLocaleString('en-US')} bytes: "${lineEnd.reply}"`);
+  await noTasks(page, TIMEOUT);
+  await page.keyboard.press('Escape');
+  await nothingHeld(page, check, 'after its Stop');
 
   // An export waiting on a sort's copy.
   await openBar(page);
@@ -1794,6 +2008,7 @@ async function correct(ctx: Ctx): Promise<void> {
 const RUNS: Record<string, { run: (ctx: Ctx) => Promise<void>; noStorage?: boolean; needs?: string }> = {
   shapes: { run: shapes },
   odd: { run: odd },
+  lines: { run: lines, needs: NESTED },
   order: { run: order, needs: X3 },
   long: { run: long, needs: X3 },
   nostore: { run: nostore, noStorage: true, needs: X3 },
@@ -1814,7 +2029,7 @@ for (const browser of BROWSERS) {
     const outcomes: Outcome[] = [];
     const check: Check = (what, ok, detail) => outcomes.push({ what, ok, detail });
     if (spec.needs && !existsSync(spec.needs)) {
-      check('its file', false, `${basename(spec.needs)} is missing: just tycho drop-files ${spec.needs === FIXTURE ? 'fixtures/asteroids.csv' : 'x3.parquet'}`);
+      check('its file', false, `${basename(spec.needs)} is missing: just tycho ${spec.needs === NESTED ? 'nested-files nested-' : spec.needs === FIXTURE ? 'drop-files fixtures/asteroids.csv' : 'drop-files x3.parquet'}`);
     } else {
       const profile = mkdtempSync(join(tmpdir(), `tycho-export-${browser}-${scenario}-`));
       left.push(profile);
