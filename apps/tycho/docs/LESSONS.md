@@ -2438,3 +2438,12 @@ Results: no results note (Tycho records no measurements).
 - **Headless Chromium drew a large page on the processor.** With `channel: 'chromium'`, which has the GPU, and more rows and columns to a screen, the CSV's cells took 17 s where they had taken 77.
 
 Results: no results note (Tycho records no measurements).
+
+## M42 part B, first session: files opened and questioned (2026-12-23)
+
+- **What a cell shows isn't what a filter compares.** "Keep rows with this value" on a time of day, bytes, an interval, or a nanosecond kept no row, and said so as if the file had none. Reading every cell right, and every filter right against its own typed value, would each have passed: only pressing Keep on the cell drawn joins the two.
+- **A fixed seed isn't a sample when the rows sit in many tables.** DuckDB starts each table of a union from the same seed, so 200 short chunks all skipped the same blocks, and a "2.2% sample" of 9.4 million rows held none. One large table, which is what the profile was timed on, hides it.
+- **A menu that opened by itself looked like the script's fault, and wasn't.** The script stopped where the table wouldn't scroll. Watching the page frame by frame found the menu back with no press, and reduced motion, which plays no closing, made it go away.
+- **The script was wrong as often as the page at first.** A name wider than the window, quotes past the native sniffer's rows, backslashes written twice, and groups by hand that listed only the first few each read as a fault. A difference was written down only once native DuckDB or a trace of its own showed it.
+
+Results: no results note (Tycho records no measurements).
