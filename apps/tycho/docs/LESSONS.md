@@ -2501,3 +2501,12 @@ Results: no results note (Tycho records no measurements).
 - **A width that fits one key doesn't fit two.** The phone's first fix was for a grouping by one column; the screenshots of the sweep's grouping by two showed `15` for 150.
 
 Results: no results note (Tycho records no measurements).
+
+## M42 part D, first session: the owner's pass over every job (2026-12-24)
+
+**Surprises:**
+- **Two ways to do one thing, and the checks took one.** The sweep took a CSV's correction back with `undo`; the owner pressed the log's arrow, which moves "current" and leaves the column as it was. A state that two controls restore is checked through both.
+- **A check that waits for rest can't see what is drawn on the way there.** The first screen flashing between two files, the whole file under a group's "Show rows", and a sort's chip that widens and narrows all end in the right state, and every job had passed over them in three browsers. Reading the page's state at each frame found all three in seconds, once someone had said where to look.
+- **No value was wrong.** What was left for a person was order, width, and words: which control answers first, what a disabled button seems to mean, what a pasted address should do next.
+
+Results: no results note (Tycho records no measurements).
