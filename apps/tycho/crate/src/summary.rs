@@ -526,6 +526,15 @@ fn owned(value: Value<'_>) -> Value<'static> {
         Value::Date(days) => Value::Date(days),
         Value::Time { value, unit } => Value::Time { value, unit },
         Value::Timestamp { value, unit, utc } => Value::Timestamp { value, unit, utc },
+        Value::Interval {
+            months,
+            days,
+            nanos,
+        } => Value::Interval {
+            months,
+            days,
+            nanos,
+        },
         Value::Unsupported(name) => Value::Unsupported(name),
         Value::Str(_) | Value::Bytes(_) => Value::Unsupported("text"),
     }

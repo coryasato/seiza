@@ -499,13 +499,12 @@ pub fn check_chunk(bytes: u64, rows: u64, memory: u64) -> Result<(), String> {
 }
 
 /// A column a chunk widened: its name, the type it holds from that chunk
-/// on, and whether a CSV's guard widened it for a value starting with
-/// zeros (`crate::read::Misfit::Zeros`).
+/// on, and why, as a CSV's guard says it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Widening {
     pub column: String,
     pub data_type: String,
-    pub zeros: bool,
+    pub why: crate::read::Why,
     /// A JSON Lines file's column of numbers widened to text, whose NaN
     /// and infinities the file wrote as words ([`Chunks::spelled`]).
     pub words: bool,

@@ -17,10 +17,10 @@
 //! the script holds to the case's page.
 //!
 //! It also prints, for each of the numbers' settings and each family of
-//! number, a chunk's `CREATE` as `read_csv` reads the column itself and as
+//! number, then for each other type, a chunk's `CREATE` as `read_csv` reads the column itself and as
 //! the guard reads it (`{"marks", "plain", "guarded"}`, the file's name
 //! `@FILE@`): the script runs both on a file a value and fails where they
-//! differ, since the guard writes `read_csv`'s rule for the marks.
+//! differ but where the guard means to, since it writes `read_csv`'s rules.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -32,8 +32,7 @@ use serde_json::{Value as Json, json};
 
 use super::testing::result;
 use super::{
-    Corrections, DateOrder, Delimiter, FirstRow, Misfit, Numbers, Reading, best, date_candidates,
-    widen,
+    Corrections, DateOrder, Delimiter, FirstRow, Numbers, Reading, best, date_candidates, widen,
 };
 use crate::chunked::Chunks;
 use crate::csv::{self, Dialect};
@@ -185,6 +184,56 @@ pub(crate) fn cases() -> Vec<Case> {
             Some("guard-words-later.csv"),
             none(),
         ),
+        // An ISO column's odd dates, and a later chunk's date with a time
+        // after it, which a cast alone would drop.
+        case(
+            "odd dates",
+            "odd-dates.csv",
+            Some("odd-dates-later.csv"),
+            none(),
+        ),
+        case("odd dates, one chunk", "odd-dates.csv", None, none()),
+        // A quote after one space opens a field, and after two is its text.
+        case("quotes after a space", "quoted-spaced.csv", None, none()),
+        // The words `strptime` reads as 1900 under any format.
+        case(
+            "words in dates day first",
+            "dates-words.csv",
+            Some("dates-words-later.csv"),
+            none(),
+        ),
+        // `""` in a column of each type, beside fields with nothing.
+        case(
+            "quoted empty fields",
+            "quoted-empty.csv",
+            Some("quoted-empty-later.csv"),
+            none(),
+        ),
+        case(
+            "quoted empty fields, one chunk",
+            "quoted-empty.csv",
+            None,
+            none(),
+        ),
+        case(
+            "quoted empty fields, units as text",
+            "quoted-empty.csv",
+            None,
+            text("units"),
+        ),
+        // Whole numbers past 64 bits, in the first chunk and a later one.
+        case(
+            "long numbers",
+            "long-numbers.csv",
+            Some("long-numbers-later.csv"),
+            none(),
+        ),
+        case(
+            "long numbers, order_no as numbers",
+            "long-numbers.csv",
+            None,
+            numbers("order_no"),
+        ),
         case(
             "a header as data",
             "header.csv",
@@ -289,6 +338,13 @@ impl Answers<'_> {
     }
 }
 
+/// Whether the load's scan of `file`'s records met a quoted empty field.
+fn scanned_empty(file: &str, dialect: &Dialect) -> bool {
+    let mut records = dialect.records();
+    records.scan(&std::fs::read(file).expect("the test file"));
+    records.met_quoted_empty()
+}
+
 fn order_word(order: DateOrder) -> String {
     format!("{} first", order.word())
 }
@@ -318,16 +374,21 @@ fn run(open: u64, case: &Case, dir: &str, answers: &Answers) -> Result<Json, Ask
         (dialect, sniffed) = found.swap_remove(best(&columns));
     }
     let mut reading = Reading::new(corrections.clone(), dialect, sniffed);
-    if let Some(sql) = reading.numbers_sql(&file) {
-        let types = answers.must("numbers", sql)?;
-        reading.take_numbers(&types).expect("the numbers' types");
-    }
+    reading.quoted_empty.set(
+        std::iter::once(case.file)
+            .chain(case.later)
+            .any(|file| scanned_empty(&format!("{dir}/{file}"), &reading.dialect)),
+    );
     let opening = match reading.opening_sql(&file) {
         Some(sql) => reading
             .opening(&answers.must("opening", sql)?)
             .expect("the opening's answer"),
         None => Default::default(),
     };
+    if let Some(sql) = reading.numbers_sql(&file) {
+        let types = answers.must("numbers", sql)?;
+        reading.take_numbers(&types).expect("the numbers' types");
+    }
     let mut columns = reading.columns();
     let names = crate::chunked::OwnNames::of(&columns);
     let mut chunks = Chunks::new(names.clone());
@@ -348,15 +409,12 @@ fn run(open: u64, case: &Case, dir: &str, answers: &Answers) -> Result<Json, Ask
                 Err(error) => {
                     let found = widen(&mut columns, &error)
                         .unwrap_or_else(|| panic!("{}: chunk {index} failed: {error}", case.name));
-                    let name = columns[found.column()].name.clone();
+                    let name = columns[found.column].name.clone();
                     chunks.widen(&name);
                     widened.push(json!({
                         "column": name,
                         "chunk": index,
-                        "why": match found {
-                            Misfit::Zeros(_) => "zeros",
-                            Misfit::Value(_) => "value",
-                        },
+                        "why": found.why.word(),
                     }));
                     attempt += 1;
                 }
@@ -381,13 +439,32 @@ fn run(open: u64, case: &Case, dir: &str, answers: &Answers) -> Result<Json, Ask
             &std::fs::read(&file).expect("the test file"),
             (SourceKind::Csv, &columns),
             |unzipped| FileRead::Csv {
-                options: reading.read_options(&columns, true),
+                read: reading.copied(&columns),
                 unzipped,
             },
         ),
         _ => Vec::new(),
     };
+    // And over the chunks as the one file they'd be, its columns as the load
+    // ended with them.
+    let joined = match (case.later, std::env::var("TYCHO_READ_WORK")) {
+        (Some(later), Ok(work)) => {
+            let mut bytes = std::fs::read(&file).expect("the test file");
+            bytes.extend(std::fs::read(format!("{dir}/{later}")).expect("the test file"));
+            Some(crate::export::check::copied_over(
+                &std::path::Path::new(&work).join(format!("case-{open}-joined.csv")),
+                &bytes,
+                (SourceKind::Csv, &columns),
+                &FileRead::Csv {
+                    read: reading.copied(&columns),
+                    unzipped: None,
+                },
+            ))
+        }
+        _ => None,
+    };
     Ok(json!({
+        "joined": joined,
         "delimiter": reading.dialect.delimiter,
         "header": reading.dialect.header,
         "dates": reading.dialect.date_format,
@@ -403,6 +480,11 @@ fn run(open: u64, case: &Case, dir: &str, answers: &Answers) -> Result<Json, Ask
             .zeros
             .iter()
             .map(|zeros| json!([zeros.column, zeros.example]))
+            .collect::<Vec<_>>(),
+        "long": opening
+            .long
+            .iter()
+            .map(|long| json!([long.column, long.example]))
             .collect::<Vec<_>>(),
         "bothWays": opening
             .dates
@@ -423,7 +505,8 @@ fn run(open: u64, case: &Case, dir: &str, answers: &Answers) -> Result<Json, Ask
 }
 
 /// A chunk of one column, `v`, read as `data_type` under each of the
-/// numbers' settings: `read_csv`'s own read, and the guard's.
+/// numbers' settings, then as each other type: `read_csv`'s own read, and
+/// the guard's.
 fn marks() -> Vec<Json> {
     let mut lines = Vec::new();
     for (setting, numbers) in [
@@ -456,6 +539,49 @@ fn marks() -> Vec<Json> {
                 "guarded": reading.create_sql("marks_guarded", "@FILE@", &columns, false, None),
             }));
         }
+    }
+    // The other types, a date and a timestamp in the sniffer's formats.
+    for (name, data_type, date, timestamp) in [
+        ("DATE, year first", "DATE", Some("%Y-%m-%d"), None),
+        ("DATE, day first", "DATE", Some("%d/%m/%Y"), None),
+        ("TIMESTAMP", "TIMESTAMP", None, None),
+        (
+            "TIMESTAMP, day first",
+            "TIMESTAMP",
+            None,
+            Some("%d/%m/%Y %H:%M:%S"),
+        ),
+        (
+            "TIMESTAMP WITH TIME ZONE",
+            "TIMESTAMP WITH TIME ZONE",
+            None,
+            None,
+        ),
+        ("TIME", "TIME", None, None),
+        ("BOOLEAN", "BOOLEAN", None, None),
+    ] {
+        let reading = Reading::new(
+            Corrections::default(),
+            Dialect {
+                delimiter: ";".into(),
+                header: false,
+                date_format: date.map(str::to_owned),
+                timestamp_format: timestamp.map(str::to_owned),
+                ..Dialect::default()
+            },
+            vec![ColumnInfo::new("v", data_type)],
+        );
+        let columns = reading.columns();
+        lines.push(json!({
+            "marks": name,
+            "plain": csv::create_sql(
+                "marks_plain",
+                "@FILE@",
+                &reading.read_options(&columns, false),
+                None,
+            ),
+            "guarded": reading.create_sql("marks_guarded", "@FILE@", &columns, false, None),
+        }));
     }
     lines
 }

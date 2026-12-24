@@ -3042,7 +3042,7 @@ impl Workbench {
                             .map(|info| info.data_type.clone())
                             .unwrap_or_default(),
                         rows: 0,
-                        zeros: widened.zeros,
+                        why: widened.why,
                     })
                     .collect()
             }
@@ -3213,7 +3213,7 @@ impl Workbench {
                                 column: widening.column.clone(),
                                 was,
                                 rows: summary.rows,
-                                zeros: widening.zeros,
+                                why: widening.why,
                             };
                             said.push(widened.said());
                             load.widened.push(widened);

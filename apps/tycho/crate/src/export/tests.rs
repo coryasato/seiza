@@ -23,6 +23,14 @@ fn source(kind: SourceKind, name: &str) -> SourceView {
     }
 }
 
+/// `read_csv` with `options`, every column as it is.
+fn csv_read(options: &str) -> crate::read::Copied {
+    crate::read::Copied {
+        options: options.into(),
+        star: None,
+    }
+}
+
 fn eq(column: &str, value: &str) -> Filter {
     Filter {
         column: column.into(),
@@ -475,12 +483,30 @@ fn the_view_as_sql_reads_the_file_by_its_name() {
             &csv,
             &file(),
             &FileRead::Csv {
-                options: "OPTIONS".into(),
+                read: csv_read("OPTIONS"),
                 unzipped: None,
             }
         )
         .unwrap(),
         "SELECT \"name\", \"launch_date\", \"mass_kg\", \"orbit\" FROM read_csv('it''s.csv', OPTIONS)"
+    );
+    // One whose quoted empty fields need its casts: DuckDB reads the file as
+    // text, and the view reads that.
+    assert_eq!(
+        as_sql(
+            &csv,
+            &file(),
+            &FileRead::Csv {
+                read: crate::read::Copied {
+                    options: "OPTIONS".into(),
+                    star: Some("STAR".into()),
+                },
+                unzipped: None,
+            }
+        )
+        .unwrap(),
+        "SELECT \"name\", \"launch_date\", \"mass_kg\", \"orbit\" \
+         FROM (SELECT STAR FROM read_csv('it''s.csv', OPTIONS))"
     );
     // A JSON Lines file with its columns as Tycho ended with them.
     let jsonl = Controller::of_file(source(SourceKind::Jsonl, "evals.jsonl"), &file());
@@ -527,7 +553,7 @@ fn the_view_as_sql_reads_the_file_by_its_name() {
 #[test]
 fn a_plain_file_named_gz_is_read_as_it_is() {
     let csv = FileRead::Csv {
-        options: "header = true".into(),
+        read: csv_read("header = true"),
         unzipped: None,
     };
     let sql = |name: &str| {
@@ -570,7 +596,7 @@ fn a_compressed_file_is_named_as_it_is() {
         let unzipped = Some(crate::chunked::Unzipped { bytes: 9.0, zeros });
         let view = Controller::of_file(source(SourceKind::Csv, name), &file());
         let csv = FileRead::Csv {
-            options: "header = true".into(),
+            read: csv_read("header = true"),
             unzipped,
         };
         let csv = as_sql(&view, &file(), &csv).unwrap();
@@ -1347,7 +1373,7 @@ fn a_name_duckdb_would_read_as_a_pattern_is_bracketed_with_a_line_saying_why() {
             &csv,
             &file(),
             &FileRead::Csv {
-                options: "O".into(),
+                read: csv_read("O"),
                 unzipped: None
             }
         )

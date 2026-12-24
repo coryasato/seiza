@@ -118,6 +118,17 @@ fn infos(file: &File) -> Vec<ColumnInfo> {
         .collect()
 }
 
+/// How Tycho ended reading a CSV: its dialect, its columns' types, and
+/// whether its load met a quoted empty field.
+fn csv_reading(dialect: &Dialect, file: &File) -> crate::read::Reading {
+    let reading = crate::read::Reading::new(Default::default(), dialect.clone(), infos(file));
+    let bytes = std::fs::read(file.read()).expect("the CSV");
+    reading
+        .quoted_empty
+        .set(bytes.windows(2).any(|pair| pair == b"\"\""));
+    reading
+}
+
 fn source_view(file: &File, kind: SourceKind) -> SourceView {
     SourceView {
         kind,
@@ -567,10 +578,12 @@ fn built(at: usize, case: &Case, file: &File) -> (Vec<String>, String) {
         }
         (Source::Csv(dialect), _) => {
             let table = format!("export_c{at}");
-            setup.push(format!(
-                "CREATE TABLE {table} AS SELECT * FROM read_csv({}, {})",
-                string_literal(file.read()),
-                dialect.read_options(&infos(file), true)
+            setup.push(csv_reading(dialect, file).create_sql(
+                &table,
+                file.read(),
+                &infos(file),
+                true,
+                None,
             ));
             format!("SELECT rowid AS {ROW}, * FROM {table}")
         }
@@ -768,7 +781,7 @@ fn print_export_checks() {
         let read = match &case.source {
             Source::Parquet => FileRead::Parquet,
             Source::Csv(dialect) => FileRead::Csv {
-                options: dialect.read_options(&infos(file), true),
+                read: csv_reading(dialect, file).copied(&infos(file)),
                 unzipped: None,
             },
             Source::Lines(columns) => FileRead::Jsonl {
@@ -820,6 +833,27 @@ fn print_export_checks() {
     println!("{}", json!({ "cases": cases.len() }));
 }
 
+/// The copied SQL of every row of `bytes`, written to `path`.
+pub(crate) fn copied_over(
+    path: &std::path::Path,
+    bytes: &[u8],
+    (kind, columns): (SourceKind, &[ColumnInfo]),
+    read: &FileRead,
+) -> String {
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder).expect("the copies' folder");
+    }
+    std::fs::write(path, bytes).expect("a copy");
+    let source = SourceView {
+        kind,
+        name: path.to_str().expect("a path of text").to_owned(),
+        rows: 0,
+        read: None,
+    };
+    let view = Controller::of_file(source, columns);
+    as_sql(&view, columns, read).expect("the copied SQL")
+}
+
 /// The copied SQL over a file of `bytes` compressed, read as `read` says of
 /// what its load knew: the file named `.gz`, one that isn't, one padded with
 /// zeros (`refused`: DuckDB refuses it, as the line above its SQL says), and
@@ -850,16 +884,7 @@ pub(crate) fn compressed_copies(
     ]
     .into_iter()
     .map(|(name, bytes, unzipped)| {
-        let path = folder.join(name);
-        std::fs::write(&path, bytes).expect("a copy");
-        let source = SourceView {
-            kind,
-            name: path.to_str().expect("a path of text").to_owned(),
-            rows: 0,
-            read: None,
-        };
-        let view = Controller::of_file(source, columns);
-        let sql = as_sql(&view, columns, &read(unzipped)).expect("the copied SQL");
+        let sql = copied_over(&folder.join(name), bytes, (kind, columns), &read(unzipped));
         let refused = unzipped.is_some_and(|unzipped| unzipped.zeros);
         assert_eq!(refused, sql.starts_with(ZEROS_NOTE), "{sql}");
         json!({ "sql": sql, "refused": refused })

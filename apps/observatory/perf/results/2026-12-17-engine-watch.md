@@ -93,3 +93,13 @@ Each change Tycho makes to the engine until M35 closes, one line: what it is, wh
   | TanStack contender, every level | | unchanged | none |
 
   Named for the re-measure: the GPUI contender's first-paint wasm at each level, and its cells' text on a file with dates. `just duckdb check` and `just observatory fixtures` passed; the observatory's check was not run.
+- **2026-12-23, a value written as DuckDB's cast to text writes it, and an interval read** (Tycho M42 part C; the engine's `docs/DECISIONS.md`, "Engine and bridge", 2026-12-23): the Arrow reader's text of a `Value` (`engines/duckdb/crate/src/arrow.rs`) leaves the zeros off a time's fraction, writes a year before 1 as `0044-03-15 (BC)` and bytes as text where they're printable, and an `INTERVAL` decodes where it was a placeholder column. **Code the GPUI contender calls:** the text of each date and time it draws. What it draws is unchanged: its data files hold dates and times of whole seconds within years 1 to 9999, no bytes, and no interval. Nothing else of the core changed: the page SQL and the engine's JS are as they were.
+
+  | | Before (2026-12-22's line) | After | Change |
+  |---|---|---|---|
+  | GPUI contender, the wasm (first paint), base | 9,231,609 B, 2,475,177 B brotli | 9,232,881 B, 2,477,361 B brotli, SHA-256 `28de6551ad75a9d0…` | +1,272 B raw, +2,184 B brotli |
+  | GPUI contender, the wasm, wide, market, tail, and wall | 9,305,789 B, 9,296,564 B, 9,300,263 B, 9,310,349 B | 9,307,058 B, 9,297,816 B, 9,301,513 B, 9,311,596 B | +1,269, +1,252, +1,250, and +1,247 B raw |
+  | GPUI contender, the entry, the fonts chunk, and `index.html` | | | the wasm's hashed name alone |
+  | TanStack contender, every level | | unchanged | none |
+
+  Named for the re-measure: the GPUI contender's first-paint wasm at each level, and its cells' text on a file with dates or times. `just duckdb check` and `just observatory fixtures` passed; the observatory's check was not run.

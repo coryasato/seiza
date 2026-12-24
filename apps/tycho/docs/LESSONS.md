@@ -2465,3 +2465,13 @@ Results: no results note (Tycho records no measurements).
 - **One busy machine made a slow file look like a fault.** A 302 MB JSON Lines file opened in 20 s alone and in 130 to 200 with five other pages working. The large files have the machine to themselves now.
 
 Results: no results note (Tycho records no measurements).
+
+## M42 part C, first session: how a value is read and written as text (2026-12-23)
+
+- **An option that fixes one thing can unfix another without an error.** `dateformat` was set so a chunk reads dates as the sniffer did, and it also turned `infinity` into 1900-01-01. Leaving it out reads the word, and then drops the time from `2025-01-31 10:00:00`. Neither is an error in DuckDB; only trying each odd value both ways showed them.
+- **`read_csv` can lose a value and say nothing.** A zoned time it can't read is NULL. No sweep had met it; it came out of holding every type's cast to `read_csv`'s own read, which had been done for numbers alone.
+- **A check that sets the option itself can't see that the app doesn't.** The export's checks read with `allow_quoted_nulls = false`, so `""` was right in them and NULL in the page.
+- **The copied SQL was held to the page over files of one chunk alone,** so the code review found what the check couldn't: a column turned to text in a later chunk, NULL in the view and empty in the SQL. It is held over two chunks now.
+- **Two readers of one file have to agree on its smallest rules.** DuckDB takes a quote after one space as opening a field, and after two as text. Tycho's scan of the records took any space as the start of text, so it would also have cut a chunk at a line break inside such a field.
+
+Results: no results note (Tycho records no measurements).

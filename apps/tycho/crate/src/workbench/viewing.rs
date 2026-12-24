@@ -400,7 +400,7 @@ impl Workbench {
             }
             Some(load) => match &load.reading {
                 super::LoadReading::Csv { reading, .. } => FileRead::Csv {
-                    options: reading.read_options(own.columns(), true),
+                    read: reading.copied(own.columns()),
                     unzipped: load.unzipped,
                 },
                 super::LoadReading::Lines { reading, marked } => FileRead::Jsonl {

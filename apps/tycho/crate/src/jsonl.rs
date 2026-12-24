@@ -1912,7 +1912,7 @@ impl crate::chunked::Reader for Reader {
                 created.widened.push(Widening {
                     column: widened.column.clone(),
                     data_type: widened.data_type.clone(),
-                    zeros: false,
+                    why: crate::read::Why::Value,
                     words: spelled.contains(&widened.column),
                 });
                 reading.widened.push(widened);

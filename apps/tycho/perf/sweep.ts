@@ -12,8 +12,9 @@
 //   from NULL, read as the type it means, so what the app's reading loses is
 //   a difference here.
 // - `open` (messy CSV by the picker, the same as `.csv.gz` and the 1 GB CSV
-//   by a drop): its rows counted, how it was read, a wrong guess corrected
-//   from the column's menu, and the correction taken back.
+//   by a drop): its rows counted, how it was read, the ids too long for a
+//   number said and whole, a column read otherwise from its menu, and that
+//   taken back.
 // - `month` (messy, GCAT): a date column filtered to a month in the filter
 //   editor, its count, its rows' dates, and the filter taken off.
 // - `column` (messy, every column; GCAT, one of each kind; the 1 GB CSV,
@@ -599,32 +600,42 @@ async function openJob({ page, file, diff, note }: Visit): Promise<void> {
   await panel(page, 'log', true);
   note(`open in ${took.toFixed(1)} s`, `${await facts(page)} | log: ${(await logText(page)).join(' / ').slice(0, 900)}`);
 
-  // A wrong guess: the 20-digit id read as a number. On the 1 GB file, whose
-  // guesses are right, an id asked as text.
-  const [name, first, asRead] = large ? ['spkid', '20000001', 'BIGINT'] : ['order_no', '99999999999999990000', 'DOUBLE'];
+  // The 20-digit id, kept as text and said, asked as a number: a double's
+  // digits. On the 1 GB file, whose numbers are short, an id asked as text.
+  const [name, first, asRead, asked, other] = large ? ['spkid', '20000001', 'BIGINT', 'text', 'VARCHAR'] : ['order_no', '99999999999999990000', 'VARCHAR', 'numbers', 'DOUBLE'];
+  const item = `Read as ${asked}…`;
   const typeOf = async () => (await view(page)).columns.find((column) => column.name === name)?.type;
-  if ((await typeOf()) !== asRead) note(`${name}'s type as read`, String(await typeOf()));
+  if ((await typeOf()) !== asRead) diff(`${name}'s type as read`, String(await typeOf()));
+  if (!large) {
+    const line = 'order_no is read as text: its whole numbers are too long for a number to keep every digit';
+    if (!(await logText(page)).some((entry) => entry.includes(line))) diff("the opening's line on order_no", (await logText(page)).join(' / '));
+    const drawn = (await cellsOf(page, name!)).get(0);
+    if (drawn !== first) diff('order_no as read', `row 1 is ${short(drawn)}, the file has ${first}`);
+  }
   const items = await columnMenu(page, name!);
-  if (!items.some((item) => item.startsWith('Read as text…'))) diff(`${name}'s menu has no "Read as text…"`, items.join(', '));
-  await runItem(page, /^Read as text…/);
+  if (!items.some((each) => each.startsWith(item))) diff(`${name}'s menu has no "${item}"`, items.join(', '));
+  await runItem(page, new RegExp(`^${item}`));
   await page.waitForSelector('[data-read-popup] [data-read-run][aria-disabled=false]', { timeout: STEP });
   const cost = await page.textContent('[data-read-popup] [data-read-cost]');
   const again = Date.now();
   await page.click('[data-read-popup] [data-read-run]');
-  if (!(await until(page, async () => (await typeOf()) === 'VARCHAR', Boolean, LONG))) diff('read as text', `its type is ${await typeOf()}`);
+  if (!(await until(page, async () => (await typeOf()) === other, Boolean, LONG))) diff(`read as ${asked}`, `its type is ${await typeOf()}`);
   await rest(page, LONG);
   const taken = (Date.now() - again) / 1000;
   await act(page, 'jump 1');
   const cell = (await cellsOf(page, name!)).get(0);
-  if (cell !== first) diff(`${name} read as text`, `row 1 is ${short(cell)}, the file has ${first}`);
+  if (large ? cell !== first : Number(cell) !== Number(first)) diff(`${name} read as ${asked}`, `row 1 is ${short(cell)}, the file has ${first}`);
   if ((await countOf(page)) !== count) diff('its rows, read again', await countOf(page));
-  note(`${name} read as text in ${taken.toFixed(1)} s`, `${cost} | ${(await logText(page)).at(-1)} | ${await facts(page)}`);
+  note(`${name} read as ${asked} in ${taken.toFixed(1)} s`, `${cost} | ${(await logText(page)).at(-1)} | ${await facts(page)}`);
   const said = await act(page, 'undo', LONG);
   await until(page, async () => (await typeOf()) === asRead, Boolean, LONG);
   await rest(page, LONG);
   const back = await view(page);
   if ((await typeOf()) !== asRead || back.source.read) diff('the correction taken back', `${await typeOf()}, ${JSON.stringify(back.source.read)}`);
   if ((await countOf(page)) !== count) diff('its rows, taken back', await countOf(page));
+  await act(page, 'jump 1');
+  const restored = (await cellsOf(page, name!)).get(0);
+  if (restored !== first) diff(`${name}, taken back`, `row 1 is ${short(restored)}, the file has ${first}`);
   note('taken back', `${said} | ${(await logText(page)).at(-1)}`);
 }
 
@@ -1663,7 +1674,7 @@ async function backJob({ page, file, diff, note }: Visit, _known: Record<string,
           ['a pivot by month', { group: { keys: ['city'], across: { column: 'at', period: 'month' } } }],
           ['duplicates', { duplicates: ['note', 'select'] }],
         ];
-  if (file === 'csv') note('order_no read as text', await act(page, { read: { columns: [{ column: 'order_no', as: 'text' }] } }));
+  if (file === 'csv') note('id read as text', await act(page, { read: { columns: [{ column: 'id', as: 'text' }] } }));
   for (const [what, action] of made) {
     await show(page, 'All rows');
     const refused = await opens(page, () => act(page, action));
@@ -2541,10 +2552,12 @@ async function pastedJob({ page, file, diff, note }: Visit, known: Record<string
     await send({ undo: {} });
   }
   if (file === 'csv') {
-    note('read as text', await send({ read: { columns: [{ column: 'order_no', as: 'text' }] } }));
-    await until(page, async () => (await view(page)).columns.find((column) => column.name === 'order_no')?.type, (type) => type === 'VARCHAR', LONG);
+    await rowsAre('an id too long for a number', { filter: { column: 'order_no', op: '=', value: '99999999999999990005' } }, 'SELECT 1');
+    await send({ clear: 'all' });
+    note('read as text', await send({ read: { columns: [{ column: 'id', as: 'text' }] } }));
+    await until(page, async () => (await view(page)).columns.find((column) => column.name === 'id')?.type, (type) => type === 'VARCHAR', LONG);
     await rest(page, LONG);
-    await rowsAre('an id read as text', { filter: { column: 'order_no', op: '=', value: '99999999999999990005' } }, 'SELECT 1');
+    await rowsAre('an id read as text', { filter: { column: 'id', op: '=', value: '42' } }, 'SELECT 1');
     await send({ clear: 'all' });
   }
   const sql = await send({ sql: {} });

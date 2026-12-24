@@ -41,7 +41,7 @@ The engine's context; the root `CLAUDE.md`'s rules apply too. Its API is in `REA
 - `crate/src/lib.rs`: `EngineStatus`, `EngineError`, `EngineEvent`, `Lockdown` (its statements, tested natively). `bridge.rs` (web only): `init`, `start`, `start_locked`, `retry`, `Engine` (`stop`, `stop_heard`, `is_down`, `host_call` and its `HostCallError`, and a written file's `drop_file` and `read_file` among its calls). `sql.rs`: `ColumnInfo` and SQL helpers.
 - `crate/src/tall_table.rs` (feature `tall-table`): the `seiza-tall-table` source (`QueryRows`, `ParquetFile`, `open_parquet` and its second half, `read_parquet_summary`). It knows no app: Tycho's CSV source is a `PageQuery` of its own. `QueryRows` is the observatory's contender's too: a filter, a sort, or a find goes in an app's own view over the source (Tycho's `apps/tycho/crate/src/view_rows.rs`, `ViewRows`, which was this crate's `view.rs`), never into it.
 - `host/` and `checks/`: the bare host (`duckdb-host`, `@seiza/duckdb-host`) and the engine's browser checks over it (`.claude/rules/duckdb-gate.md` at the repo root); `justfile`, the engine's recipes (`just duckdb <recipe>`).
-- `crate/src/arrow.rs`: the hand-rolled Arrow IPC reader (not arrow-rs: `docs/DECISIONS.md`); unsupported types decode as a named placeholder column. New column types go here, with a test.
+- `crate/src/arrow.rs`: the hand-rolled Arrow IPC reader (not arrow-rs: `docs/DECISIONS.md`); unsupported types decode as a named placeholder column. New column types go here, with a test, their text DuckDB's own (`README.md`).
 
 ## DuckDB-Wasm 1.32.0 gotchas (check before debugging)
 

@@ -249,6 +249,16 @@
     "sha256": "f6b432de4b30aef24c9640bc7763703c69450376d070bf039d0c140747eb4e06",
     "source": "written by hand: dates and timestamps only month first reads"
   },
+  "fixtures-src/read/dates-words-later.csv": {
+    "bytes": 50,
+    "sha256": "d0ff56b7daccce56fed9d6dc7cf1bd7015314da9209f26343912473cdbd96748",
+    "source": "written by hand: dates-words.csv's later chunk, no header: `infinity` and `epoch`, which DuckDB reads as 1900 under a format"
+  },
+  "fixtures-src/read/dates-words.csv": {
+    "bytes": 109,
+    "sha256": "e3e71e3d0ec78e1620e2ab3bb3ad53e4535912b6bc5c2a419a664fe120e20efa",
+    "source": "written by hand: dates and times day first, to go on in dates-words-later.csv"
+  },
   "fixtures-src/read/decimal-comma-thousands.csv": {
     "bytes": 135,
     "sha256": "4b9b5f82e87f4ff801640e99e932cc3809854f59291744ffb2f2f741c415a2ef",
@@ -279,6 +289,26 @@
     "sha256": "6f28253dd2be8f1c53234eed18c5fa2dbc5e3ea867d7b30d3bb611570f6a2c79",
     "source": "written by hand: a header the sniffer finds"
   },
+  "fixtures-src/read/long-numbers-later.csv": {
+    "bytes": 88,
+    "sha256": "2b9d40d61d8f0040d59d77e5a770f7406b6c7fb8c283031de1f8b88e6463e81f",
+    "source": "written by hand: long-numbers.csv's later chunk, no header: one too long for a double, and one past a signed 64 bits"
+  },
+  "fixtures-src/read/long-numbers.csv": {
+    "bytes": 228,
+    "sha256": "14627991b4aae5633456b8bb89ebb2d5bb6294ff47673c699d05e6ffea288bfe",
+    "source": "written by hand: whole numbers past 64 bits, those a double shows with the file's digits, and a 64-bit whole number's two ends"
+  },
+  "fixtures-src/read/odd-dates-later.csv": {
+    "bytes": 73,
+    "sha256": "59c6b64378a444418233bd3e2211c686a9aaa9fd5f3b374595549d914c5a1975",
+    "source": "written by hand: odd-dates.csv's later chunk, no header: a date with a time after it"
+  },
+  "fixtures-src/read/odd-dates.csv": {
+    "bytes": 203,
+    "sha256": "153ec896903a3292aa63d1e42f64acc5117e5b42a458f339ac5228f286574a32",
+    "source": "written by hand: ISO dates and times, infinite, before year 1, and past 9999"
+  },
   "fixtures-src/read/pipe.csv": {
     "bytes": 125,
     "sha256": "a03083f832087a18d469a3519a8bf4ad512f247a779d2641ecf0a0306be7664b",
@@ -288,6 +318,21 @@
     "bytes": 81,
     "sha256": "ccea00104b6cab94afcced361fcb956fc90f3035f92ecf448dccddba3bd3d2db",
     "source": "written by hand: a header that opens a quote it never closes, which DuckDB reads as no rows with no error"
+  },
+  "fixtures-src/read/quoted-empty-later.csv": {
+    "bytes": 69,
+    "sha256": "8306a97aa3234c302f2ccce6f53fd0e31140a4a618b5ada70bb1ec424a0711bc",
+    "source": "written by hand: quoted-empty.csv's later chunk, no header: a zoned time that can't be read, and a row of quoted empty fields"
+  },
+  "fixtures-src/read/quoted-empty.csv": {
+    "bytes": 353,
+    "sha256": "6c65e02f02795de190afabaf78c076866b52c2982db72bdeaf71eb0240f932bb",
+    "source": "written by hand: a quoted empty field beside an empty one, in a column of each type"
+  },
+  "fixtures-src/read/quoted-spaced.csv": {
+    "bytes": 75,
+    "sha256": "5607e012a87b1e6b2a51cd0d21104abd8a0da804d27a68f2df850337f8d6ecd6",
+    "source": "written by hand: quoted fields after one space, empty ones and one with a line break among them, and one after two"
   },
   "fixtures-src/read/semicolon-missed.csv": {
     "bytes": 125,

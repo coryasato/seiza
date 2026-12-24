@@ -732,10 +732,11 @@ pub enum FileRead {
     /// A Parquet file.
     Parquet,
     /// A CSV, with `read_csv`'s options as Tycho ended with them: its
-    /// dialect, the visitor's corrections, and each column's type
-    /// (`crate::read::Reading::read_options` over the file's columns now).
+    /// dialect, the visitor's corrections, and each column's type, or the
+    /// casts to it (`crate::read::Reading::copied` over the file's columns
+    /// now).
     Csv {
-        options: String,
+        read: crate::read::Copied,
         /// What its load knows of a compressed file.
         unzipped: Option<Unzipped>,
     },
@@ -815,8 +816,13 @@ pub fn as_sql(
     let compression = compression(name, unzipped.is_some());
     let from = match read {
         FileRead::Parquet => format!("read_parquet({})", string_literal(name)),
-        FileRead::Csv { options, .. } => {
-            format!("read_csv({}, {options}{compression})", string_literal(name))
+        FileRead::Csv { read, .. } => {
+            let options = &read.options;
+            let from = format!("read_csv({}, {options}{compression})", string_literal(name));
+            match &read.star {
+                Some(star) => format!("(SELECT {star} FROM {from})"),
+                None => from,
+            }
         }
         FileRead::Jsonl { columns, .. } => crate::jsonl::copied_sql(name, columns, compression),
     };

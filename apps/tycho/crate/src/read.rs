@@ -6,9 +6,12 @@
 //! fixed for every chunk as before; a column's type alone is written over
 //! the answer ([`Reading::columns`]). So Tycho parses nothing
 //! (`docs/DECISIONS.md`, "Scope", 2026-12-08, "A correction to how a CSV is
-//! read"). The one place it writes DuckDB's rule for a number is the guard
-//! ([`Reading::create_sql`]), which reads a chunk's number columns as text
-//! to see a value that starts with zeros, and casts the rest.
+//! read"). The one place it writes DuckDB's rules for a value is the guard
+//! ([`Reading::create_sql`]), which reads every column as text and casts
+//! those with a type: `read_csv`'s own read of a type changes some values
+//! with no error (an infinite date, a whole number past 64 bits, a zoned
+//! time it can't read), and can't tell `""` from an empty field in one
+//! column without failing on it in another.
 //!
 //! The dates' order is asked as formats ([`date_candidates`]): the format
 //! the sniffer found with its day, month, and year in the order asked, or,
@@ -17,10 +20,14 @@
 //!
 //! What the opening says of the first chunk is one more read of it
 //! ([`Reading::opening_sql`]): each text column that is all digits with a
-//! leading zero, and each date column whose every value reads day first
-//! and month first. Its words are written here too: the opening's lines
-//! ([`Opening::said`]), a widened column's ([`Widened`]), and the facts in
-//! the menu under the file's name ([`Reading::facts`]).
+//! leading zero, each number column holding a whole number too long for it,
+//! which is text from then on, and each date column whose every value reads
+//! day first and month first. Its words are written here too: the opening's
+//! lines ([`Opening::said`]), a widened column's ([`Widened`]), and the facts
+//! in the menu under the file's name ([`Reading::facts`]).
+
+use std::cell::Cell;
+use std::rc::Rc;
 
 use seiza_duckdb::arrow::{QueryResult, Value};
 use seiza_duckdb::sql::{ColumnInfo, column, quote_identifier, string_literal};
@@ -581,21 +588,65 @@ pub const LEADING_ZERO: &str = "^0[0-9]";
 /// What the guard's errors start with.
 const GUARD: &str = "tycho-guard";
 
-/// What the guard found in a chunk: a value that starts with zeros in a
-/// number column, or one its type can't hold. Each names its column, the
-/// file's index, and widens it to text from there.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Misfit {
-    Zeros(usize),
-    Value(usize),
+/// A date as the sniffer's own format writes it, year first (`2024-03-01`),
+/// with what a cast reads and the format doesn't: a year of more digits
+/// than four, one before year 1 as DuckDB writes it (`0044-03-15 (BC)`),
+/// and the infinite dates' words. Matched whole and in any case, before the
+/// cast, which reads a date and drops what follows it
+/// (`2024-03-01 10:00:00`).
+const ISO_DATE: &str = "[0-9]+-[0-9]+-[0-9]+( \\(BC\\))?|-?infinity";
+
+/// The sniffer's format for a date written year first.
+const ISO: &str = "%Y-%m-%d";
+
+/// The words `strptime` reads under any format, and a CSV's date or time
+/// then holds as 1900-01-01.
+const STRPTIME_WORDS: &str = "'infinity', '-infinity', 'epoch'";
+
+/// Whether `text`, a number's text with its marks out, is a whole number
+/// past 64 bits that a `DOUBLE` would show with other digits than the file
+/// writes: `99999999999999990001` is, and `100000000000000000000`, as many
+/// programs write 1e20, isn't.
+fn too_long(text: &str) -> String {
+    let text = format!("trim({text})");
+    format!(
+        "length({text}) > 18 AND regexp_full_match({text}, '[+-]?[0-9]+') \
+         AND TRY_CAST({text} AS BIGINT) IS NULL \
+         AND rtrim(ltrim({text}, '+-0'), '0') <> \
+         rtrim(replace(split_part(CAST(abs(TRY_CAST({text} AS DOUBLE)) AS VARCHAR), 'e', 1), '.', ''), '0')"
+    )
 }
 
-impl Misfit {
-    pub fn column(self) -> usize {
+/// Why a chunk made a column text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// A value starts with a zero, then a digit, in a number column.
+    Zeros,
+    /// A whole number is too long for a number to keep its digits.
+    Long,
+    /// Its type can't hold a value.
+    Value,
+}
+
+impl Why {
+    const ALL: [Self; 3] = [Self::Zeros, Self::Long, Self::Value];
+
+    /// As the guard's error writes it.
+    pub fn word(self) -> &'static str {
         match self {
-            Self::Zeros(column) | Self::Value(column) => column,
+            Self::Zeros => "zeros",
+            Self::Long => "long",
+            Self::Value => "value",
         }
     }
+}
+
+/// What the guard found in a chunk: the column a value doesn't fit, the
+/// file's index, which is text from there, and why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Misfit {
+    pub column: usize,
+    pub why: Why,
 }
 
 /// The guard's misfit in DuckDB's error, if it's one: its first line,
@@ -617,11 +668,8 @@ pub fn misfit(message: &str) -> Option<Misfit> {
         .take_while(char::is_ascii_digit)
         .collect();
     let column = digits.parse().ok()?;
-    match kind {
-        "zeros" => Some(Misfit::Zeros(column)),
-        "value" => Some(Misfit::Value(column)),
-        _ => None,
-    }
+    let why = Why::ALL.into_iter().find(|why| why.word() == kind)?;
+    Some(Misfit { column, why })
 }
 
 /// Makes the column a failed chunk names text in `columns`, so the chunk
@@ -631,12 +679,13 @@ pub fn misfit(message: &str) -> Option<Misfit> {
 pub fn widen(columns: &mut [ColumnInfo], message: &str) -> Option<Misfit> {
     let found = misfit(message).or_else(|| {
         let name = csv::conversion_column(message)?;
-        Some(Misfit::Value(
-            columns.iter().position(|column| column.name == name)?,
-        ))
+        Some(Misfit {
+            column: columns.iter().position(|column| column.name == name)?,
+            why: Why::Value,
+        })
     })?;
     let column = columns
-        .get_mut(found.column())
+        .get_mut(found.column)
         .filter(|column| column.data_type != "VARCHAR")?;
     column.data_type = "VARCHAR".into();
     Some(found)
@@ -648,6 +697,15 @@ pub fn widen(columns: &mut [ColumnInfo], message: &str) -> Option<Misfit> {
 pub struct Zeros {
     pub column: String,
     /// Its first value that starts with zeros.
+    pub example: String,
+}
+
+/// A number column holding a whole number too long for it to keep its
+/// digits: read as text, and the opening says so.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Long {
+    pub column: String,
+    /// Its first value that long.
     pub example: String,
 }
 
@@ -677,6 +735,7 @@ pub struct FirstDate {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Opening {
     pub zeros: Vec<Zeros>,
+    pub long: Vec<Long>,
     pub dates: Vec<BothWays>,
     /// None in a file with no date column.
     pub first_date: Option<FirstDate>,
@@ -736,14 +795,24 @@ fn day_and_month(example: &str, read: DateOrder) -> Option<String> {
 }
 
 impl Opening {
-    /// The opening's entry's lines: each column of leading zeros, then
-    /// each date column both orders read (Read 5 and "Dates, decided").
+    /// The opening's entry's lines: each column of leading zeros, each of
+    /// whole numbers too long for a number, then each date column both
+    /// orders read (Read 5 and "Dates, decided").
     pub fn said(&self) -> Vec<Said> {
         let zeros = self.zeros.iter().map(|zeros| Said {
             column: zeros.column.clone(),
             text: format!(
                 "is read as text: its values start with zeros ({}).",
                 crate::command::said(zeros.example.trim())
+            ),
+            button: "Read it as numbers…",
+            action: "numbers",
+        });
+        let long = self.long.iter().map(|long| Said {
+            column: long.column.clone(),
+            text: format!(
+                "is read as text: its whole numbers are too long for a number to keep every digit ({}).",
+                crate::command::said(long.example.trim())
             ),
             button: "Read it as numbers…",
             action: "numbers",
@@ -765,12 +834,11 @@ impl Opening {
                 action: "dates",
             }
         });
-        zeros.chain(dates).collect()
+        zeros.chain(long).chain(dates).collect()
     }
 }
 
-/// A column a chunk made text: its type didn't hold a value, or the guard
-/// found one that starts with zeros.
+/// A column a chunk made text.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Widened {
     pub column: String,
@@ -778,21 +846,23 @@ pub struct Widened {
     pub was: String,
     /// The file's rows before the chunk that widened it.
     pub rows: u64,
-    pub zeros: bool,
+    pub why: Why,
 }
 
 impl Widened {
     /// What the log's entry says of it: its words and its reply.
     pub fn said(&self) -> (String, String) {
         let place = if self.rows == 0 {
-            "further down".to_owned()
+            "in the first rows".to_owned()
         } else {
             format!("after row {}", crate::dataset::format_count(self.rows))
         };
-        let why = if self.zeros {
-            format!("A value {place} starts with zeros.")
-        } else {
-            format!("A value {place} isn't a {}.", self.was)
+        let why = match self.why {
+            Why::Zeros => format!("A value {place} starts with zeros."),
+            Why::Long => {
+                format!("A whole number {place} is too long for a number to keep every digit.")
+            }
+            Why::Value => format!("A value {place} isn't a {}.", self.was),
         };
         (
             format!("{} is shown as text", crate::command::said(&self.column)),
@@ -1051,11 +1121,25 @@ pub struct Reading {
     pub corrections: Corrections,
     /// The sniffer's dialect, the numbers' marks added.
     pub dialect: Dialect,
-    /// The sniffer's columns, before a column's type is written over them.
+    /// The sniffer's columns, before a column's type is written over them;
+    /// a number column the opening found too long for one is text here
+    /// ([`Reading::opening`]).
     pub sniffed: Vec<ColumnInfo>,
     /// The type each column read as numbers takes, by name
     /// ([`Reading::numbers_sql`]).
     number_types: Vec<(String, String)>,
+    /// Whether the file may hold a quoted empty field (`""`): set by the
+    /// scan of its records as it's read, so it is known once the load ends
+    /// ([`Reading::copied`]).
+    pub quoted_empty: Rc<Cell<bool>>,
+}
+
+/// `read_csv` as the copied SQL calls it ([`Reading::copied`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Copied {
+    pub options: String,
+    /// What is selected of it, where that isn't every column as it is.
+    pub star: Option<String>,
 }
 
 impl Reading {
@@ -1069,6 +1153,7 @@ impl Reading {
             dialect,
             sniffed,
             number_types: Vec::new(),
+            quoted_empty: Rc::default(),
         }
     }
 
@@ -1252,24 +1337,39 @@ impl Reading {
             .cloned()
     }
 
+    /// The number columns the opening tests for whole numbers too long for
+    /// one: the sniffer's, but one the visitor read as text.
+    fn long_columns(&self) -> Vec<String> {
+        self.sniffed
+            .iter()
+            .filter(|column| {
+                number(&column.data_type) == Some(Number::Float)
+                    && !self.corrections.as_text.contains(&column.name)
+            })
+            .map(|column| column.name.clone())
+            .collect()
+    }
+
     /// One read of the first chunk, `file`, for what the opening says:
     /// for each text column, whether its values are all digits (`z0_digits`)
-    /// and its first that starts with zeros (`z0`); for each date column,
-    /// whether every value also reads in the other order (`d0_both`) and
-    /// its first value as written (`d0`); and the first date column's first
+    /// and its first that starts with zeros (`z0`); for each `DOUBLE`
+    /// column, its first whole number too long for it (`l0`); for each date
+    /// column, whether every value also reads in the other order (`d0_both`)
+    /// and its first value as written (`d0`); and the first date column's first
     /// value as written (`e`), where it isn't one of those. None with no
     /// column to test.
     pub fn opening_sql(&self, file: &str) -> Option<String> {
         let zeros = self.zero_columns();
+        let long = self.long_columns();
         let dates = self.date_columns();
         let example = self
             .first_date_column()
             .map(|(name, _)| name)
             .filter(|name| !dates.iter().any(|(tested, ..)| tested == name));
-        if zeros.is_empty() && dates.is_empty() && example.is_none() {
+        if zeros.is_empty() && long.is_empty() && dates.is_empty() && example.is_none() {
             return None;
         }
-        let mut tests = Vec::with_capacity(2 * (zeros.len() + dates.len()));
+        let mut tests = Vec::with_capacity(2 * (zeros.len() + dates.len()) + long.len());
         for (index, name) in zeros.iter().enumerate() {
             let column = quote_identifier(name);
             tests.push(format!(
@@ -1277,6 +1377,13 @@ impl Reading {
             ));
             tests.push(format!(
                 "first({column}) FILTER (WHERE regexp_full_match(trim({column}), '{ZEROS}')) AS z{index}"
+            ));
+        }
+        for (index, name) in long.iter().enumerate() {
+            let column = quote_identifier(name);
+            tests.push(format!(
+                "first({column}) FILTER (WHERE {}) AS l{index}",
+                too_long(&self.unmarked(&column))
             ));
         }
         for (index, (name, _, other)) in dates.iter().enumerate() {
@@ -1305,8 +1412,11 @@ impl Reading {
         ))
     }
 
-    /// Reads [`Reading::opening_sql`]'s answer.
-    pub fn opening(&self, result: &QueryResult) -> Result<Opening, String> {
+    /// Reads [`Reading::opening_sql`]'s answer. A column of whole numbers too
+    /// long for a number is text from here on, as one the sniffer kept as
+    /// text, so [`Reading::numbers_sql`] is asked after it; one the visitor
+    /// read as numbers stays as asked, and isn't said.
+    pub fn opening(&mut self, result: &QueryResult) -> Result<Opening, String> {
         let truth = |name: String| -> Result<bool, String> {
             Ok(matches!(
                 result.value(0, column(result, &name)?),
@@ -1352,6 +1462,22 @@ impl Reading {
                 });
             }
         }
+        let mut long = Vec::new();
+        for (index, name) in self.long_columns().into_iter().enumerate() {
+            if let Some(example) = example(format!("l{index}"))? {
+                long.push(Long {
+                    column: name,
+                    example,
+                });
+            }
+        }
+        for column in &mut self.sniffed {
+            if long.iter().any(|long| long.column == column.name) {
+                column.data_type = "VARCHAR".into();
+            }
+        }
+        long.retain(|long| !self.corrections.as_numbers.contains(&long.column));
+        opening.long = long;
         Ok(opening)
     }
 
@@ -1457,6 +1583,18 @@ impl Reading {
                         .zeros
                         .iter()
                         .map(|zeros| zeros.column.as_str())
+                        .collect(),
+                ),
+            ));
+        }
+        if !opening.long.is_empty() {
+            rows.push(fact(
+                "Text, its whole numbers are too long",
+                list(
+                    opening
+                        .long
+                        .iter()
+                        .map(|long| long.column.as_str())
                         .collect(),
                 ),
             ));
@@ -1615,59 +1753,133 @@ impl Reading {
         }
     }
 
-    /// The columns of `columns` (the file's, as a chunk reads them now)
-    /// the guard reads as text: every number column but one the visitor
-    /// read as numbers, which is never guarded.
-    pub fn guarded(&self, columns: &[ColumnInfo]) -> Vec<usize> {
-        columns
+    /// Whether `column`, a number's, is held to what a number keeps of its
+    /// text: every one but one the visitor read as numbers. That correction
+    /// is honored only where the sniffer kept the column as text
+    /// (`asked_as_numbers`): a stale one, on a column it now reads as a
+    /// number, leaves the guard on.
+    fn held(&self, column: &ColumnInfo) -> bool {
+        !self
+            .sniffed
             .iter()
-            .enumerate()
-            .filter(|(_, column)| {
-                // A correction is honored only where the sniffer kept the
-                // column as text (`asked_as_numbers`): a stale one, on a
-                // column it now reads as a number, leaves the guard on.
-                number(&column.data_type).is_some()
-                    && !self.sniffed.iter().any(|sniffed| {
-                        sniffed.name == column.name && self.asked_as_numbers(sniffed)
-                    })
-            })
-            .map(|(index, _)| index)
-            .collect()
+            .any(|sniffed| sniffed.name == column.name && self.asked_as_numbers(sniffed))
     }
 
-    /// One guarded column's value: an error naming the column where its
-    /// text starts with a zero, then a digit ([`LEADING_ZERO`]), or its
-    /// type can't hold it ([`misfit`]), else
-    /// the text cast as `read_csv` reads it. `read_csv` and a cast read a
-    /// number alike with no marks set; with them, `read_csv` drops the
-    /// thousands' mark wherever it stands, takes the decimal comma for a
-    /// float, and refuses one in a whole number, which is written here
-    /// (`just tycho read-check` compares the two on a table of values).
-    fn guard(&self, index: usize, column: &ColumnInfo, family: Number) -> String {
-        let name = quote_identifier(&column.name);
-        let comma = self.corrections.numbers == Some(Numbers::DecimalComma);
-        let mut text = self.unmarked(&name);
-        if comma && family == Number::Float {
-            text = format!("replace({text}, ',', '.')");
-        }
-        let refused = if comma && family == Number::Integer {
-            format!(" WHEN contains({name}, ',') THEN error('{GUARD} value {index}')")
+    /// `column`'s text as its number, `read_csv`'s rule for the marks: a
+    /// cast reads a number as it does with none set; with them, `read_csv`
+    /// drops the thousands' mark wherever it stands and takes the decimal
+    /// comma for a float (`just tycho read-check` compares the two on a
+    /// table of values).
+    fn number_text(&self, column: &ColumnInfo) -> String {
+        let text = self.unmarked(&quote_identifier(&column.name));
+        if self.corrections.numbers == Some(Numbers::DecimalComma)
+            && number(&column.data_type) == Some(Number::Float)
+        {
+            format!("replace({text}, ',', '.')")
         } else {
-            String::new()
+            text
+        }
+    }
+
+    /// `column`'s text as its type, NULL where that can't hold it: as
+    /// `read_csv` reads it, but for what that reads as another value with no
+    /// error. A date written year first is cast, so an infinite one, one
+    /// before year 1, and one past 9999 are themselves; a date or a time in
+    /// another format is `strptime`'s, but for the words it reads as 1900; a
+    /// zoned time `read_csv` can't read, NULL to it, is a misfit.
+    fn typed(&self, column: &ColumnInfo) -> String {
+        let name = quote_identifier(&column.name);
+        let data_type = column.data_type.as_str();
+        let cast = |text: &str| format!("TRY_CAST({text} AS {data_type})");
+        let written = |format: &str| {
+            format!(
+                "CASE WHEN lower(trim({name})) NOT IN ({STRPTIME_WORDS}) THEN {} END",
+                cast(&format!("try_strptime({name}, {})", string_literal(format)))
+            )
         };
+        match (
+            data_type,
+            &self.dialect.date_format,
+            &self.dialect.timestamp_format,
+        ) {
+            ("DATE", Some(format), _) if format != ISO => written(format),
+            ("DATE", ..) => format!(
+                "CASE WHEN regexp_full_match(trim({name}), '{ISO_DATE}', 'i') THEN {} END",
+                cast(&name)
+            ),
+            ("TIMESTAMP", _, Some(format)) => written(format),
+            _ if number(data_type).is_some() => cast(&self.number_text(column)),
+            _ => cast(&name),
+        }
+    }
+
+    /// One column's value, its `index` the file's: NULL where the field is
+    /// empty, quoted or not; an error naming the column where its type can't
+    /// hold the text or, a number's, where the text starts with a zero, then
+    /// a digit ([`LEADING_ZERO`]), or is a whole number too long to keep its
+    /// digits ([`misfit`]); else the text as its type.
+    fn guard(&self, index: usize, column: &ColumnInfo) -> String {
+        let name = quote_identifier(&column.name);
+        let error = |why: Why| format!("error('{GUARD} {} {index}')", why.word());
+        let mut refused = String::new();
+        if let Some(family) = number(&column.data_type) {
+            if self.held(column) {
+                refused.push_str(&format!(
+                    " WHEN regexp_matches(trim({name}), '{LEADING_ZERO}') THEN {}",
+                    error(Why::Zeros)
+                ));
+                if family == Number::Float {
+                    refused.push_str(&format!(
+                        " WHEN {} THEN {}",
+                        too_long(&self.unmarked(&name)),
+                        error(Why::Long)
+                    ));
+                }
+            }
+            // `read_csv` refuses a decimal comma in a whole number.
+            if family == Number::Integer && self.corrections.numbers == Some(Numbers::DecimalComma)
+            {
+                refused.push_str(&format!(
+                    " WHEN contains({name}, ',') THEN {}",
+                    error(Why::Value)
+                ));
+            }
+        }
         format!(
-            "CASE WHEN {name} IS NULL THEN NULL \
-             WHEN regexp_matches(trim({name}), '{LEADING_ZERO}') THEN error('{GUARD} zeros {index}'){refused} \
-             ELSE coalesce(TRY_CAST({text} AS {}), error('{GUARD} value {index}')) END AS {name}",
-            column.data_type
+            "CASE WHEN {name} IS NULL OR {name} = '' THEN NULL{refused} \
+             ELSE coalesce({}, {}) END AS {name}",
+            self.typed(column),
+            error(Why::Value)
         )
     }
 
-    /// Copies chunk `file` into `table` with `columns`, guarded: its number
-    /// columns read as text, each value that starts with zeros or doesn't
-    /// fit raised as an error ([`misfit`]), the rest cast. A chunk with no
-    /// number column is [`csv::create_sql`]'s own. With `numbered`, each row
-    /// also gets its place in the chunk under that name.
+    /// Whether `column`, the file's as a chunk reads it now, is text and was
+    /// read with a type at first. The rows it held then have NULL for a
+    /// quoted empty field, so every one after has it too: one meaning down
+    /// the column, and one the copied SQL can write.
+    fn turned_text(&self, column: &ColumnInfo) -> bool {
+        column.data_type == "VARCHAR"
+            && self
+                .columns()
+                .iter()
+                .any(|first| first.name == column.name && first.data_type != "VARCHAR")
+    }
+
+    /// `read_csv`'s options for a file's fields as they're written: every
+    /// column text, a quoted empty field an empty string, never the NULL an
+    /// empty one is.
+    fn as_written(&self, first: bool) -> String {
+        format!(
+            "{}, allow_quoted_nulls = false",
+            self.read_options(&self.all_text(), first)
+        )
+    }
+
+    /// Copies chunk `file` into `table` with `columns`, guarded: every column
+    /// read as text ([`Reading::as_written`]), each with a type cast to it,
+    /// a value that doesn't fit raised as an error ([`misfit`]), and one
+    /// that had a type its quoted empty fields NULL. With
+    /// `numbered`, each row also gets its place in the chunk under that name.
     pub fn create_sql(
         &self,
         table: &str,
@@ -1676,24 +1888,73 @@ impl Reading {
         first: bool,
         numbered: Option<&str>,
     ) -> String {
-        let guarded = self.guarded(columns);
-        if guarded.is_empty() {
-            return csv::create_sql(table, file, &self.read_options(columns, first), numbered);
-        }
-        let mut read = columns.to_vec();
-        let mut casts = Vec::with_capacity(guarded.len());
-        for &index in &guarded {
-            let family = number(&columns[index].data_type).expect("a guarded column is a number");
-            casts.push(self.guard(index, &columns[index], family));
-            read[index].data_type = "VARCHAR".into();
-        }
+        let casts: Vec<String> = columns
+            .iter()
+            .enumerate()
+            .filter_map(|(index, column)| {
+                if column.data_type != "VARCHAR" {
+                    Some(self.guard(index, column))
+                } else {
+                    self.turned_text(column).then(|| emptied(column))
+                }
+            })
+            .collect();
         csv::create_selecting_sql(
             table,
             file,
-            &self.read_options(&read, first),
+            &self.as_written(first),
             numbered,
-            &format!("* REPLACE ({})", casts.join(", ")),
+            &replaced(&casts),
         )
+    }
+
+    /// How the copied SQL reads the whole file, its columns `columns` as the
+    /// load ended with them: `read_csv` with their types, which reads the
+    /// same values, since every one that doesn't has made its column text. A
+    /// date written year first is given no format, so its odd ones read as
+    /// they did. Where the file may hold `""`, which `read_csv` either takes
+    /// for an empty field or refuses under a type, as it is loaded: every
+    /// column text, those with a type cast, and those that had one with NULL
+    /// for each `""`.
+    pub fn copied(&self, columns: &[ColumnInfo]) -> Copied {
+        if self.quoted_empty.get() {
+            let casts: Vec<String> = columns
+                .iter()
+                .filter_map(|column| {
+                    if column.data_type != "VARCHAR" {
+                        let name = quote_identifier(&column.name);
+                        Some(format!("{} AS {name}", self.typed(column)))
+                    } else {
+                        self.turned_text(column).then(|| emptied(column))
+                    }
+                })
+                .collect();
+            return Copied {
+                options: self.as_written(true),
+                star: (!casts.is_empty()).then(|| replaced(&casts)),
+            };
+        }
+        let mut dialect = self.dialect.clone();
+        dialect.date_format = dialect.date_format.filter(|format| format != ISO);
+        Copied {
+            options: dialect.read_options(columns, true),
+            star: None,
+        }
+    }
+}
+
+/// `column` as text, NULL where the field is empty, quoted or not.
+fn emptied(column: &ColumnInfo) -> String {
+    let name = quote_identifier(&column.name);
+    format!("nullif({name}, '') AS {name}")
+}
+
+/// Every column, those of `casts` (each `… AS "name"`) as they say.
+fn replaced(casts: &[String]) -> String {
+    if casts.is_empty() {
+        "*".to_owned()
+    } else {
+        format!("* REPLACE ({})", casts.join(", "))
     }
 }
 
@@ -2100,13 +2361,18 @@ mod tests {
                 ("zip", "VARCHAR"),
             ],
         );
-        let reading = Reading::from_sniff(Corrections::default(), &file).unwrap();
+        let mut reading = Reading::from_sniff(Corrections::default(), &file).unwrap();
         assert_eq!(
             reading.opening_sql("f.csv").unwrap(),
             "SELECT bool_and(regexp_full_match(trim(\"invoice\"), '[0-9]+')) AS z0_digits, \
              first(\"invoice\") FILTER (WHERE regexp_full_match(trim(\"invoice\"), '0[0-9]+')) AS z0, \
              bool_and(regexp_full_match(trim(\"zip\"), '[0-9]+')) AS z1_digits, \
              first(\"zip\") FILTER (WHERE regexp_full_match(trim(\"zip\"), '0[0-9]+')) AS z1, \
+             first(\"total\") FILTER (WHERE length(trim(\"total\")) > 18 \
+             AND regexp_full_match(trim(\"total\"), '[+-]?[0-9]+') \
+             AND TRY_CAST(trim(\"total\") AS BIGINT) IS NULL \
+             AND rtrim(ltrim(trim(\"total\"), '+-0'), '0') <> \
+             rtrim(replace(split_part(CAST(abs(TRY_CAST(trim(\"total\") AS DOUBLE)) AS VARCHAR), 'e', 1), '.', ''), '0')) AS l0, \
              bool_and(try_strptime(\"issued\", '%m/%d/%Y') IS NOT NULL) FILTER (WHERE \"issued\" IS NOT NULL) AS d0_both, \
              first(\"issued\") FILTER (WHERE \"issued\" IS NOT NULL) AS d0 \
              FROM read_csv('f.csv', auto_detect = false, header = true, skip = 0, delim = ',', \
@@ -2117,6 +2383,7 @@ mod tests {
                       z1: (Option<bool>, Option<&str>),
                       d0: (Option<bool>, Option<&str>)| {
             result(vec![
+                ("l0", strings(&[None])),
                 ("z0_digits", booleans(&[z0.0])),
                 ("z0", strings(&[z0.1])),
                 ("z1_digits", booleans(&[z1.0])),
@@ -2138,6 +2405,7 @@ mod tests {
                     column: "zip".into(),
                     example: "02134".into(),
                 }],
+                long: Vec::new(),
                 dates: vec![BothWays {
                     column: "issued".into(),
                     example: "03/10/2026".into(),
@@ -2163,6 +2431,7 @@ mod tests {
             let said = reading.opening(&quiet).unwrap();
             assert!(said.zeros.is_empty() && said.dates.is_empty(), "{said:?}");
         }
+        assert_eq!(types(&reading)[2], "DOUBLE");
         // A column the visitor read as text isn't tested for zeros, and a
         // file whose dates' order they set isn't tested for both.
         let mut corrections = Corrections {
@@ -2177,7 +2446,7 @@ mod tests {
         let mut numbers = Corrections::default();
         numbers.read_as_numbers("zip");
         numbers.read_as_numbers("invoice");
-        let numbers = Reading::from_sniff(
+        let mut numbers = Reading::from_sniff(
             numbers,
             &sniffed(
                 ",",
@@ -2277,7 +2546,7 @@ mod tests {
                     read: DateOrder::Month,
                 },
             ],
-            first_date: None,
+            ..Opening::default()
         };
         let said = opening.said();
         assert_eq!(
@@ -2319,7 +2588,7 @@ mod tests {
             column: "units".into(),
             was: "BIGINT".into(),
             rows: 812_400,
-            zeros: true,
+            why: Why::Zeros,
         };
         assert_eq!(
             late.said(),
@@ -2336,11 +2605,11 @@ mod tests {
             column: "pdes".into(),
             was: "BIGINT".into(),
             rows: 0,
-            zeros: false,
+            why: Why::Value,
         };
         assert_eq!(
             first.note(),
-            r#""pdes" is shown as text: a value further down isn't a BIGINT."#
+            r#""pdes" is shown as text: a value in the first rows isn't a BIGINT."#
         );
     }
 
@@ -2373,6 +2642,68 @@ mod tests {
         assert_eq!(asked.said_since(&asked), "");
     }
 
+    /// A number column the opening finds a whole number past 64 bits in is
+    /// text from there on, as one the sniffer kept, said with the way back.
+    #[test]
+    fn whole_numbers_too_long_for_a_number_are_text_until_asked_as_numbers() {
+        let file = sniffed(
+            ",",
+            true,
+            None,
+            None,
+            &[("order_no", "DOUBLE"), ("price", "DOUBLE")],
+        );
+        let answer = result(vec![
+            ("l0", strings(&[Some("99999999999999990001")])),
+            ("l1", strings(&[None])),
+        ]);
+        let mut found = Reading::from_sniff(Corrections::default(), &file).unwrap();
+        let opening = found.opening(&answer).unwrap();
+        assert_eq!(types(&found), ["VARCHAR", "DOUBLE"]);
+        assert_eq!(
+            opening.said(),
+            [Said {
+                column: "order_no".into(),
+                text: r#"is read as text: its whole numbers are too long for a number to keep every digit ("99999999999999990001")."#.into(),
+                button: "Read it as numbers…",
+                action: "numbers",
+            }]
+        );
+        assert!(found.facts(&opening, &[], None).rows.contains(&Fact {
+            label: "Text, its whole numbers are too long".into(),
+            value: "order_no".into(),
+        }));
+        // The editor offers it as numbers.
+        assert!(found.editor(&opening, "f.csv", None, 1).columns[0].text);
+        // Asked as numbers: a number again, unguarded, and nothing said.
+        let mut corrections = Corrections::default();
+        corrections.read_as_numbers("order_no");
+        let mut asked = Reading::from_sniff(corrections, &file).unwrap();
+        let opening = asked.opening(&answer).unwrap();
+        assert!(opening.said().is_empty());
+        assert!(asked.numbers_sql("f.csv").unwrap().contains("AS n0 FROM"));
+        asked
+            .take_numbers(&result(vec![("n0", booleans(&[Some(false)]))]))
+            .unwrap();
+        assert_eq!(types(&asked), ["DOUBLE", "DOUBLE"]);
+        let sql = asked.create_sql("t", "f.csv", &asked.columns(), true, None);
+        assert!(
+            sql.contains("error('tycho-guard long 1')") && !sql.contains("long 0"),
+            "{sql}"
+        );
+        // One first met in a later chunk.
+        let late = Widened {
+            column: "price".into(),
+            was: "DOUBLE".into(),
+            rows: 40,
+            why: Why::Long,
+        };
+        assert_eq!(
+            late.said().1,
+            "A whole number after row 40 is too long for a number to keep every digit."
+        );
+    }
+
     #[test]
     fn the_editor_holds_the_reading_now_and_its_words() {
         let columns = [
@@ -2392,6 +2723,7 @@ mod tests {
                 column: "postal_code".into(),
                 example: "02134".into(),
             }],
+            long: Vec::new(),
             dates: Vec::new(),
             first_date: Some(FirstDate {
                 example: Some("2026-10-01".into()),
@@ -2553,6 +2885,7 @@ mod tests {
                 column: "postal_code".into(),
                 example: "02134".into(),
             }],
+            long: Vec::new(),
             dates: Vec::new(),
             first_date: Some(FirstDate {
                 example: Some("2026-10-01".into()),
@@ -2646,19 +2979,19 @@ mod tests {
                 column: "order_date".into(),
                 was: "DATE".into(),
                 rows: 812_399,
-                zeros: false,
+                why: Why::Value,
             },
             Widened {
                 column: "units".into(),
                 was: "BIGINT".into(),
                 rows: 812_399,
-                zeros: true,
+                why: Why::Zeros,
             },
             Widened {
                 column: "pdes".into(),
                 was: "BIGINT".into(),
                 rows: 0,
-                zeros: false,
+                why: Why::Value,
             },
         ];
         let facts = corrected.facts(&opening, &widened, Some(412_300));
@@ -2697,7 +3030,7 @@ mod tests {
     }
 
     #[test]
-    fn the_guard_reads_number_columns_as_text_and_names_a_misfit() {
+    fn the_guard_reads_every_column_as_text_and_names_a_misfit() {
         let mut corrections = Corrections::default();
         corrections.read_as_numbers("postal_code");
         let mut reading = Reading::from_sniff(corrections, &zeros_file()).unwrap();
@@ -2705,53 +3038,69 @@ mod tests {
             .take_numbers(&result(vec![("n0", booleans(&[Some(true)]))]))
             .unwrap();
         let columns = reading.columns();
-        // order_id and amount; never postal_code, which the visitor read
-        // as numbers: its zeros are the point.
-        assert_eq!(reading.guarded(&columns), [0, 2]);
+        let long = too_long("\"amount\"");
+        // order_id and amount are held to their digits; never postal_code,
+        // which the visitor read as numbers: its zeros are the point.
+        let from = "FROM read_csv('f.csv', auto_detect = false, header = false, skip = 0, delim = ',', \
+             quote = '\"', escape = '\"', new_line = '\\n', \
+             columns = {'order_id': 'VARCHAR', 'postal_code': 'VARCHAR', 'amount': 'VARCHAR', 'city': 'VARCHAR'}, \
+             allow_quoted_nulls = false)";
         assert_eq!(
             reading.create_sql("t", "f.csv", &columns, false, None),
-            "CREATE TABLE t AS SELECT * REPLACE (\
-             CASE WHEN \"order_id\" IS NULL THEN NULL \
-             WHEN regexp_matches(trim(\"order_id\"), '^0[0-9]') THEN error('tycho-guard zeros 0') \
-             ELSE coalesce(TRY_CAST(\"order_id\" AS BIGINT), error('tycho-guard value 0')) END AS \"order_id\", \
-             CASE WHEN \"amount\" IS NULL THEN NULL \
-             WHEN regexp_matches(trim(\"amount\"), '^0[0-9]') THEN error('tycho-guard zeros 2') \
-             ELSE coalesce(TRY_CAST(\"amount\" AS DOUBLE), error('tycho-guard value 2')) END AS \"amount\") \
-             FROM read_csv('f.csv', auto_detect = false, header = false, skip = 0, delim = ',', \
-             quote = '\"', escape = '\"', new_line = '\\n', \
-             columns = {'order_id': 'VARCHAR', 'postal_code': 'BIGINT', 'amount': 'VARCHAR', 'city': 'VARCHAR'})"
+            format!(
+                "CREATE TABLE t AS SELECT * REPLACE (\
+                 CASE WHEN \"order_id\" IS NULL OR \"order_id\" = '' THEN NULL \
+                 WHEN regexp_matches(trim(\"order_id\"), '^0[0-9]') THEN error('tycho-guard zeros 0') \
+                 ELSE coalesce(TRY_CAST(\"order_id\" AS BIGINT), error('tycho-guard value 0')) END AS \"order_id\", \
+                 CASE WHEN \"postal_code\" IS NULL OR \"postal_code\" = '' THEN NULL \
+                 ELSE coalesce(TRY_CAST(\"postal_code\" AS BIGINT), error('tycho-guard value 1')) END AS \"postal_code\", \
+                 CASE WHEN \"amount\" IS NULL OR \"amount\" = '' THEN NULL \
+                 WHEN regexp_matches(trim(\"amount\"), '^0[0-9]') THEN error('tycho-guard zeros 2') \
+                 WHEN {long} THEN error('tycho-guard long 2') \
+                 ELSE coalesce(TRY_CAST(\"amount\" AS DOUBLE), error('tycho-guard value 2')) END AS \"amount\") \
+                 {from}"
+            )
         );
         // A correction gone stale (the sniffer reads `amount` as a number
         // by itself) leaves its column guarded.
         let mut stale = reading.clone();
         stale.corrections.as_numbers.push("amount".into());
-        assert_eq!(stale.guarded(&columns), [0, 2]);
+        assert!(stale.held(&columns[2]) && !stale.held(&columns[1]));
         // A file with its own `rowid` numbers its rows before them.
         assert!(
             reading
                 .create_sql("t", "f.csv", &columns, true, Some(crate::chunked::NUMBER_COLUMN))
                 .starts_with("CREATE TABLE t AS SELECT row_number() OVER () - 1 AS __tycho_row, * REPLACE (CASE")
         );
-        // A widened column is text: no longer guarded. With none left, the
-        // chunk is read as it always was.
+        // A widened column is text, but for a `""`, NULL as in the rows it
+        // had a type in. One that was text all along is as it's written.
         let mut widened = columns.clone();
-        widened[0].data_type = "VARCHAR".into();
-        assert_eq!(reading.guarded(&widened), [2]);
-        widened[2].data_type = "VARCHAR".into();
+        for column in &mut widened {
+            column.data_type = "VARCHAR".into();
+        }
         assert_eq!(
             reading.create_sql("t", "f.csv", &widened, false, None),
-            csv::create_sql("t", "f.csv", &reading.read_options(&widened, false), None)
+            format!(
+                "CREATE TABLE t AS SELECT * REPLACE (\
+                 nullif(\"order_id\", '') AS \"order_id\", \
+                 nullif(\"postal_code\", '') AS \"postal_code\", \
+                 nullif(\"amount\", '') AS \"amount\") {from}"
+            )
         );
         // DuckDB's words around the guard's.
+        let at = |column, why| Misfit { column, why };
         assert_eq!(
             misfit("Invalid Input Error: tycho-guard zeros 0"),
-            Some(Misfit::Zeros(0))
+            Some(at(0, Why::Zeros))
         );
         assert_eq!(
             misfit("Invalid Input Error: tycho-guard value 12\n\nLINE 1: …"),
-            Some(Misfit::Value(12))
+            Some(at(12, Why::Value))
         );
-        assert_eq!(Misfit::Value(12).column(), 12);
+        assert_eq!(
+            misfit("Invalid Input Error: tycho-guard long 3"),
+            Some(at(3, Why::Long))
+        );
         assert_eq!(misfit("Conversion Error: CSV Error on Line: 2"), None);
         assert_eq!(misfit("tycho-guard other 1"), None);
         assert_eq!(misfit("tycho-guard zeros"), None);
@@ -2768,7 +3117,7 @@ mod tests {
         let mut columns = reading.columns();
         assert_eq!(
             widen(&mut columns, "Invalid Input Error: tycho-guard zeros 0"),
-            Some(Misfit::Zeros(0))
+            Some(at(0, Why::Zeros))
         );
         assert_eq!(columns[0].data_type, "VARCHAR");
         assert_eq!(
@@ -2780,10 +3129,91 @@ mod tests {
                 &mut columns,
                 "Conversion Error: CSV Error on Line: 2\nError when converting column \"amount\". Could not convert"
             ),
-            Some(Misfit::Value(2))
+            Some(at(2, Why::Value))
         );
         assert_eq!(widen(&mut columns, "Out of Memory Error: failed"), None);
         assert_eq!(widen(&mut columns, "tycho-guard value 99"), None);
+    }
+
+    /// Each type's own cast, and what the copied SQL reads the file with.
+    #[test]
+    fn a_date_a_time_and_the_rest_are_cast_and_the_copied_sql_reads_as_they_do() {
+        let columns = [
+            ("day", "DATE"),
+            ("at", "TIMESTAMP"),
+            ("zoned", "TIMESTAMP WITH TIME ZONE"),
+            ("flag", "BOOLEAN"),
+            ("name", "VARCHAR"),
+        ];
+        let read = |date: &str, timestamp| {
+            let sniff = sniffed(",", true, Some(date), timestamp, &columns);
+            Reading::from_sniff(Corrections::default(), &sniff).unwrap()
+        };
+        let iso = read("%Y-%m-%d", None);
+        let typed = |reading: &Reading| -> Vec<String> {
+            reading.columns()[..4]
+                .iter()
+                .map(|column| reading.typed(column))
+                .collect()
+        };
+        assert_eq!(
+            typed(&iso),
+            [
+                r#"CASE WHEN regexp_full_match(trim("day"), '[0-9]+-[0-9]+-[0-9]+( \(BC\))?|-?infinity', 'i') THEN TRY_CAST("day" AS DATE) END"#,
+                r#"TRY_CAST("at" AS TIMESTAMP)"#,
+                r#"TRY_CAST("zoned" AS TIMESTAMP WITH TIME ZONE)"#,
+                r#"TRY_CAST("flag" AS BOOLEAN)"#,
+            ]
+        );
+        let other = read("%d/%m/%Y", Some("%d/%m/%Y %H:%M"));
+        assert_eq!(
+            typed(&other)[..2],
+            [
+                r#"CASE WHEN lower(trim("day")) NOT IN ('infinity', '-infinity', 'epoch') THEN TRY_CAST(try_strptime("day", '%d/%m/%Y') AS DATE) END"#,
+                r#"CASE WHEN lower(trim("at")) NOT IN ('infinity', '-infinity', 'epoch') THEN TRY_CAST(try_strptime("at", '%d/%m/%Y %H:%M') AS TIMESTAMP) END"#,
+            ]
+        );
+        // With no `""` met: the types, and no format for a date year first.
+        let copied = iso.copied(&iso.columns());
+        assert_eq!(copied.star, None);
+        assert!(
+            copied.options.contains("'day': 'DATE'")
+                && !copied.options.contains("dateformat")
+                && !copied.options.contains("allow_quoted_nulls"),
+            "{copied:?}"
+        );
+        assert!(
+            other
+                .copied(&other.columns())
+                .options
+                .contains("dateformat = '%d/%m/%Y'")
+        );
+        // With one met: as it's loaded.
+        iso.quoted_empty.set(true);
+        let copied = iso.copied(&iso.columns());
+        assert_eq!(copied.options, iso.as_written(true));
+        let star = copied.star.unwrap();
+        assert!(
+            star.starts_with("* REPLACE (CASE WHEN")
+                && star.contains(r#"TRY_CAST("flag" AS BOOLEAN) AS "flag""#)
+                && !star.contains("name")
+                && !star.contains("error("),
+            "{star}"
+        );
+        // A column that turned to text has NULL for each `""`, as its chunks
+        // do; one that was text all along keeps it.
+        let mut turned = iso.columns();
+        turned[3].data_type = "VARCHAR".into();
+        let star = iso.copied(&turned).star.unwrap();
+        assert!(
+            star.ends_with(r#", nullif("flag", '') AS "flag")"#) && !star.contains("name"),
+            "{star}"
+        );
+        // Every column text from the start: nothing to cast.
+        let sniff = sniffed(",", true, None, None, &[("name", "VARCHAR")]);
+        let text = Reading::from_sniff(Corrections::default(), &sniff).unwrap();
+        text.quoted_empty.set(true);
+        assert_eq!(text.copied(&text.columns()).star, None);
     }
 
     #[test]

@@ -8,6 +8,9 @@
 //! Records are found here, not by DuckDB: a quoted field can hold a
 //! newline, so a chunk can end only where [`Records`] says a record does.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use seiza_duckdb::EngineError;
 use seiza_duckdb::arrow::{QueryResult, Value};
 use seiza_duckdb::sql::{ColumnInfo, column, string_literal, text};
@@ -16,7 +19,7 @@ use crate::chunked::{
     ChunkEnd, Created, Ended, Ending, First, Host, Made, Making, Scan, Sizer, WINDOW, Widening,
     created_rows, schema_sql,
 };
-use crate::read::{Corrections, Misfit, Opening, Reading};
+use crate::read::{Corrections, Opening, Reading};
 
 /// Chunk `index` of open `open`: the name its bytes are registered under.
 /// Ours, never the file's (as for Parquet: `read_csv` would glob it).
@@ -349,12 +352,20 @@ pub struct Records {
     delimiter: u8,
     newline: u8,
     state: Field,
+    /// Whether a field opened with a quote and the next byte was one: `""`,
+    /// an empty string, or a field whose text starts with a quote.
+    quoted_empty: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Field {
     Start,
+    /// Past one space at a field's start: a quote may still open it, as
+    /// DuckDB reads `1, "a"`. After two, it's text like any other.
+    Spaced,
     Unquoted,
+    /// Just past the quote that opened it.
+    Opened,
     Quoted,
     /// A quote inside a quoted field: it closes the field, unless another
     /// quote follows (with the quote as its own escape).
@@ -371,7 +382,13 @@ impl Records {
             delimiter,
             newline,
             state: Field::Start,
+            quoted_empty: false,
         }
+    }
+
+    /// Whether a field so far may be a quoted empty one.
+    pub fn met_quoted_empty(&self) -> bool {
+        self.quoted_empty
     }
 
     /// Reads `bytes`, which continue the ones read before. Returns the
@@ -382,18 +399,26 @@ impl Records {
         for (index, &byte) in bytes.iter().enumerate() {
             let quote = Some(byte) == self.quote;
             self.state = match self.state {
+                Field::Opened if quote => {
+                    self.quoted_empty = true;
+                    Field::QuoteInQuoted
+                }
                 Field::Quoted if quote => Field::QuoteInQuoted,
-                Field::Quoted if !doubled && Some(byte) == self.escape => Field::Escaped,
-                Field::Quoted | Field::Escaped => Field::Quoted,
+                Field::Opened | Field::Quoted if !doubled && Some(byte) == self.escape => {
+                    Field::Escaped
+                }
+                Field::Opened | Field::Quoted | Field::Escaped => Field::Quoted,
                 Field::QuoteInQuoted if quote && doubled => Field::Quoted,
-                Field::Start if quote => Field::Quoted,
+                Field::Start | Field::Spaced if quote => Field::Opened,
                 // Outside quotes (a closing quote leaves the field unquoted).
-                Field::Start | Field::Unquoted | Field::QuoteInQuoted => {
+                Field::Start | Field::Spaced | Field::Unquoted | Field::QuoteInQuoted => {
                     if byte == self.newline {
                         last = Some(index + 1);
                         Field::Start
                     } else if byte == self.delimiter {
                         Field::Start
+                    } else if byte == b' ' && self.state == Field::Start {
+                        Field::Spaced
                     } else {
                         Field::Unquoted
                     }
@@ -457,9 +482,14 @@ pub fn first_chunk_rows(bytes: &[u8], dialect: &Dialect) -> Result<(), String> {
     }
 }
 
-/// Finds where a CSV's records end, as its dialect writes them.
-#[derive(Debug, Clone, Copy)]
-pub struct RecordScan(Records);
+/// Finds where a CSV's records end, as its dialect writes them, and tells
+/// its reading where a field may be a quoted empty one
+/// ([`Reading::quoted_empty`]).
+#[derive(Debug, Clone)]
+pub struct RecordScan {
+    records: Records,
+    quoted_empty: Rc<Cell<bool>>,
+}
 
 /// What [`RecordScan::find`] found: where the last record it read ends, how
 /// far it read, and the file's end where it met it.
@@ -524,7 +554,7 @@ impl RecordScan {
     /// that never closes reads on to the file's end or the host's most, so
     /// the host's stop is asked before every read.
     async fn find<H: Host>(&self, host: &H, start: f64, target: f64) -> Result<Found, EngineError> {
-        let mut records = self.0;
+        let mut records = self.records;
         let mut read = start;
         let mut last = None;
         loop {
@@ -540,6 +570,9 @@ impl RecordScan {
             let skip = if read == 0.0 { mark_len(&bytes) } else { 0 };
             if let Some(offset) = records.scan(&bytes[skip..]) {
                 last = Some(read + (skip + offset) as f64);
+            }
+            if records.met_quoted_empty() {
+                self.quoted_empty.set(true);
             }
             read = end;
             if ending.is_some() || (read >= target && last.is_some()) || read - start >= host.most()
@@ -629,9 +662,13 @@ async fn first_chunk<H: Host>(
         end.refusal(host, 0.0, file, RecordScan::RECORD)
             .map(EngineError::Engine)
     };
-    let found = RecordScan(rfc4180)
-        .find(host, 0.0, Sizer::FIRST as f64)
-        .await?;
+    let quoted_empty = Rc::<Cell<bool>>::default();
+    let found = RecordScan {
+        records: rfc4180,
+        quoted_empty: quoted_empty.clone(),
+    }
+    .find(host, 0.0, Sizer::FIRST as f64)
+    .await?;
     let end = found.end(0.0);
     // Where no record ends by RFC 4180's quotes, or none within
     // [`SNIFFED_MOST`], one may by the file's own: the lines read are
@@ -676,15 +713,19 @@ async fn first_chunk<H: Host>(
         }
     }
     let mut reading = Reading::new(corrections, dialect, columns);
+    reading.quoted_empty = quoted_empty;
     // Another quote, escape, delimiter, or line end may end the first
     // record elsewhere: cut the chunk again with the dialect it has, or
     // whole where only its start was sniffed.
     let end = if reading.dialect.records() == rfc4180 && !short {
         end
     } else {
-        let end = RecordScan(reading.dialect.records())
-            .end(host, 0.0, Sizer::FIRST as f64)
-            .await?;
+        let end = RecordScan {
+            records: reading.dialect.records(),
+            quoted_empty: reading.quoted_empty.clone(),
+        }
+        .end(host, 0.0, Sizer::FIRST as f64)
+        .await?;
         if let Some(refusal) = refusal(end) {
             return Err(refusal);
         }
@@ -701,10 +742,6 @@ async fn first_chunk<H: Host>(
     if let Some(refusal) = refusal(end) {
         return Err(refusal);
     }
-    if let Some(sql) = reading.numbers_sql(&name) {
-        let answer = host.query(&sql).await?;
-        reading.take_numbers(&answer).map_err(failed)?;
-    }
     let opening = match reading.opening_sql(&name) {
         Some(sql) => {
             let answer = host.query(&sql).await?;
@@ -712,6 +749,10 @@ async fn first_chunk<H: Host>(
         }
         None => Opening::default(),
     };
+    if let Some(sql) = reading.numbers_sql(&name) {
+        let answer = host.query(&sql).await?;
+        reading.take_numbers(&answer).map_err(failed)?;
+    }
     host.query(&schema_sql(open)).await?;
     let columns = reading.columns();
     Ok((
@@ -732,7 +773,10 @@ impl crate::chunked::Reader for Reader {
     type Scan = RecordScan;
 
     fn scan(&self) -> RecordScan {
-        RecordScan(self.reading.dialect.records())
+        RecordScan {
+            records: self.reading.dialect.records(),
+            quoted_empty: self.reading.quoted_empty.clone(),
+        }
     }
 
     fn chunk_file(&self, open: u64, index: u64) -> String {
@@ -743,10 +787,10 @@ impl crate::chunked::Reader for Reader {
         self.columns.clone()
     }
 
-    /// Guarded: a number column's value that starts with zeros is a
-    /// misfit, as one its type can't hold. A misfit makes its column text
-    /// from here on, and the chunk goes again; its time is the last
-    /// attempt's.
+    /// Guarded: a number column's value that starts with zeros, or that a
+    /// number can't keep whole, is a misfit, as one its type can't hold. A
+    /// misfit makes its column text from here on, and the chunk goes again;
+    /// its time is the last attempt's.
     async fn create<H: Host>(
         &mut self,
         host: &H,
@@ -776,9 +820,9 @@ impl crate::chunked::Reader for Reader {
                 Err(EngineError::Engine(message)) => {
                     match crate::read::widen(&mut self.columns, &message) {
                         Some(misfit) => widened.push(Widening {
-                            column: self.columns[misfit.column()].name.clone(),
+                            column: self.columns[misfit.column].name.clone(),
                             data_type: "VARCHAR".into(),
-                            zeros: matches!(misfit, Misfit::Zeros(_)),
+                            why: misfit.why,
                             words: false,
                         }),
                         None if not_utf8(&message) => {
@@ -887,6 +931,48 @@ mod tests {
                 .read_options(&[], true)
                 .contains("quote = '''', escape = '\\'")
         );
+    }
+
+    #[test]
+    fn a_quoted_empty_field_is_told_as_the_records_are_scanned() {
+        let met = |parts: &[&str]| {
+            let mut records = Dialect::default().records();
+            for part in parts {
+                records.scan(part.as_bytes());
+            }
+            records.met_quoted_empty()
+        };
+        assert!(met(&["a,\"\",b\n"]));
+        assert!(met(&["\"\"\n"]));
+        // At a read's end, and across two.
+        assert!(met(&["a,\"\""]) && met(&["a,\"", "\",b\n"]));
+        // One whose text starts with a quote can't be told from it yet.
+        assert!(met(&["\"\"\"hi\"\"\"\n"]));
+        // After one space, at a field's start or a row's; after two, or a
+        // tab, DuckDB reads the quotes as text.
+        assert!(met(&["1, \"\",x\n"]) && met(&["1,2\n \"\",x\n"]) && met(&["1, ", "\"\"\n"]));
+        assert!(!met(&["1,  \"\",x\n1,\t\"\"\n"]));
+        // Empty with no quotes, a quote doubled further on, and two in an
+        // unquoted field.
+        assert!(!met(&["a,,b\n\"x\"\"y\",\" \"\n12\"\" pizza\n"]));
+    }
+
+    #[test]
+    fn a_quote_after_one_space_opens_a_field_and_after_two_does_not() {
+        let scan = |text: &str| Dialect::default().records().scan(text.as_bytes());
+        // Its line break is the field's, so the record goes on.
+        assert_eq!(scan("1, \"a\nb"), None);
+        assert_eq!(scan(" \"a\nb\",2\n3"), Some(9));
+        assert_eq!(scan("1,  \"a\nb"), Some(7));
+        // One that ends a field, or a record, is its text.
+        assert_eq!(scan("1, ,3\n4, \n\"5"), Some(10));
+        // A space that parts the fields is never one before a quote.
+        let mut spaces = Dialect {
+            delimiter: " ".into(),
+            ..Dialect::default()
+        }
+        .records();
+        assert_eq!(spaces.scan(b"1  \"a\nb\"\n"), Some(9));
     }
 
     #[test]

@@ -8,8 +8,9 @@
 //! access.
 //!
 //! Supported: null, bool, signed and unsigned ints, float32/64, decimal128,
-//! utf8 and binary (regular and large), date32/64, time32/64, and timestamps
-//! in every unit. Any other type (lists, structs, dictionaries, views, …)
+//! utf8 and binary (regular and large), date32/64, time32/64, timestamps in
+//! every unit, and intervals of months, days, and nanoseconds (the one kind
+//! DuckDB writes). Any other type (lists, structs, dictionaries, views, …)
 //! still decodes, as an unsupported column that shows its type name, so one
 //! odd column never hides the rest.
 //!
@@ -282,6 +283,8 @@ pub enum DataType {
         unit: TimeUnit,
         timezone: Option<String>,
     },
+    /// Months, days, and nanoseconds, each kept apart.
+    Interval,
     /// Decoded as an unsupported column. The name is Arrow's type name.
     Other(&'static str),
 }
@@ -302,6 +305,7 @@ impl fmt::Display for DataType {
                 Some(tz) => write!(f, "timestamp[{}, {tz}]", unit.suffix()),
                 None => write!(f, "timestamp[{}]", unit.suffix()),
             },
+            Self::Interval => f.write_str("interval"),
             Self::Other(name) => f.write_str(name),
         }
     }
@@ -410,7 +414,11 @@ fn parse_field(field: Table<'_>) -> Result<Field> {
             };
             (data_type, leaf(2))
         }
-        11 => (DataType::Other("interval"), leaf(2)),
+        // IntervalUnit defaults to YEAR_MONTH in Schema.fbs; MONTH_DAY_NANO is 2.
+        11 => match ty.map_or(Ok(0), |ty| ty.i16(0, 0))? {
+            2 => (DataType::Interval, leaf(2)),
+            _ => (DataType::Other("interval"), leaf(2)),
+        },
         12 => (DataType::Other("list"), nested(2, child_layouts())),
         13 => (DataType::Other("struct"), nested(1, child_layouts())),
         14 => {
@@ -514,6 +522,8 @@ enum Values {
         utc: bool,
         values: Range<usize>,
     },
+    /// 16 bytes each: months (i32), days (i32), nanoseconds (i64).
+    Interval(Range<usize>),
     Unsupported(&'static str),
 }
 
@@ -565,6 +575,13 @@ pub enum Value<'a> {
         value: i64,
         unit: TimeUnit,
         utc: bool,
+    },
+    /// Each part counted apart, as DuckDB holds it: a month has no length in
+    /// days, nor a day in nanoseconds.
+    Interval {
+        months: i32,
+        days: i32,
+        nanos: i64,
     },
     /// A type this reader doesn't show; the name is Arrow's type name.
     Unsupported(&'static str),
@@ -675,6 +692,14 @@ impl Column {
                 unit: *unit,
                 utc: *utc,
             },
+            Values::Interval(values) => {
+                let [a, b, c, d, e, f, g, h, nanos @ ..] = self.fixed::<16>(values, row)?;
+                Value::Interval {
+                    months: i32::from_le_bytes([a, b, c, d]),
+                    days: i32::from_le_bytes([e, f, g, h]),
+                    nanos: i64::from_le_bytes(nanos),
+                }
+            }
             Values::Unsupported(name) => Value::Unsupported(name),
         })
     }
@@ -869,6 +894,7 @@ impl BatchReader<'_> {
                 utc: timezone.is_some(),
                 values: fixed(64)?,
             },
+            DataType::Interval => Values::Interval(fixed(128)?),
             DataType::Utf8 { large } | DataType::Binary { large } => {
                 let offsets = fixed(if *large { 64 } else { 32 })?;
                 let width = if *large { 8 } else { 4 };
@@ -1047,12 +1073,19 @@ fn infinite(value: i64, greatest: i64) -> Option<&'static str> {
     }
 }
 
+/// `2024-02-29`; a year before 1 as DuckDB writes it, counted back from 1
+/// with no year 0: `0044-03-15 (BC)`.
 fn write_date(f: &mut fmt::Formatter<'_>, days: i64) -> fmt::Result {
     let (year, month, day) = civil_from_days(days);
-    write!(f, "{year:04}-{month:02}-{day:02}")
+    if year > 0 {
+        write!(f, "{year:04}-{month:02}-{day:02}")
+    } else {
+        write!(f, "{:04}-{month:02}-{day:02} (BC)", 1 - year)
+    }
 }
 
-/// `HH:MM:SS`, plus a fraction in `unit`'s digits when it isn't zero.
+/// `HH:MM:SS`, plus its fraction when it isn't zero, with no zeros after
+/// it: `08:30:00.5`, whatever the unit, as DuckDB writes it.
 fn write_time_of_day(f: &mut fmt::Formatter<'_>, value: i64, unit: TimeUnit) -> fmt::Result {
     let per_second = unit.per_second();
     let seconds = value.div_euclid(per_second);
@@ -1065,9 +1098,48 @@ fn write_time_of_day(f: &mut fmt::Formatter<'_>, value: i64, unit: TimeUnit) -> 
         seconds % 60
     )?;
     if fraction != 0 {
-        write!(f, ".{fraction:0width$}", width = unit.digits())?;
+        let mut fraction = fraction;
+        let mut width = unit.digits();
+        while fraction % 10 == 0 {
+            fraction /= 10;
+            width -= 1;
+        }
+        write!(f, ".{fraction:0width$}")?;
     }
     Ok(())
+}
+
+/// An interval as DuckDB writes it: its years, months, and days, each with
+/// its sign and left out where it's zero, then its time of day's worth
+/// (`1 year 2 months -3 days 04:05:06.5`); one of nothing is `00:00:00`.
+fn write_interval(f: &mut fmt::Formatter<'_>, months: i32, days: i32, nanos: i64) -> fmt::Result {
+    let mut before = "";
+    for (count, name) in [(months / 12, "year"), (months % 12, "month"), (days, "day")] {
+        if count != 0 {
+            let many = if count.unsigned_abs() == 1 { "" } else { "s" };
+            write!(f, "{before}{count} {name}{many}")?;
+            before = " ";
+        }
+    }
+    if nanos == 0 && !before.is_empty() {
+        return Ok(());
+    }
+    f.write_str(before)?;
+    if nanos < 0 {
+        f.write_str("-")?;
+    }
+    // DuckDB holds microseconds, so the least i64 is never one's.
+    write_time_of_day(f, nanos.saturating_abs(), TimeUnit::Nanosecond)
+}
+
+/// Bytes as DuckDB writes a `BLOB`: printable ASCII as it is, but for a
+/// backslash and the quotes, and the rest `\\xFF`.
+fn write_bytes(f: &mut fmt::Formatter<'_>, bytes: &[u8]) -> fmt::Result {
+    bytes.iter().try_for_each(|&byte| match byte {
+        b'\\' | b'\'' | b'"' => write!(f, "\\x{byte:02X}"),
+        b' '..=b'~' => fmt::Write::write_char(f, char::from(byte)),
+        _ => write!(f, "\\x{byte:02X}"),
+    })
 }
 
 fn write_decimal(f: &mut fmt::Formatter<'_>, value: i128, scale: i8) -> fmt::Result {
@@ -1085,7 +1157,10 @@ fn write_decimal(f: &mut fmt::Formatter<'_>, value: i128, scale: i8) -> fmt::Res
 }
 
 impl fmt::Display for Value<'_> {
-    /// How a cell reads in the table. Null is `NULL`, like DuckDB's shell.
+    /// How a cell reads in the table: DuckDB's own text of the value, so a
+    /// filter that compares a cast to text finds what is drawn, but for a
+    /// float's (Rust's, below) and a zoned time's (` UTC`, where DuckDB
+    /// writes `+00`). Null is `NULL`, like DuckDB's shell.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
             Self::Null => f.write_str("NULL"),
@@ -1099,7 +1174,7 @@ impl fmt::Display for Value<'_> {
             Self::Float(value) => write!(f, "{value:?}"),
             Self::Decimal { value, scale } => write_decimal(f, value, scale),
             Self::Str(value) => f.write_str(value),
-            Self::Bytes(value) => value.iter().try_for_each(|byte| write!(f, "\\x{byte:02X}")),
+            Self::Bytes(value) => write_bytes(f, value),
             Self::Date(days) => match infinite(days, i32::MAX.into()) {
                 Some(word) => f.write_str(word),
                 None => write_date(f, days),
@@ -1118,6 +1193,11 @@ impl fmt::Display for Value<'_> {
                 }
                 Ok(())
             }
+            Self::Interval {
+                months,
+                days,
+                nanos,
+            } => write_interval(f, months, days, nanos),
             Self::Unsupported(name) => write!(f, "<{name}>"),
         }
     }
@@ -1129,7 +1209,9 @@ mod tests {
     use std::sync::Arc;
 
     use arrow::array::*;
-    use arrow::datatypes::{DataType as A, Field as AField, Int32Type, Schema};
+    use arrow::datatypes::{
+        DataType as A, Field as AField, Int32Type, IntervalMonthDayNano, Schema,
+    };
     use arrow::ipc::writer::StreamWriter;
     use arrow::record_batch::RecordBatch;
 
@@ -1251,7 +1333,7 @@ mod tests {
         );
         assert_eq!(cells(&result, 1), ["a", "bb", "ccc", "Δ"]);
         assert_eq!(result.fields[1].data_type, DataType::Utf8 { large: true });
-        assert_eq!(cells(&result, 2), ["\\x00\\xFF", "", "\\x41", "\\x7A"]);
+        assert_eq!(cells(&result, 2), ["\\x00\\xFF", "", "A", "z"]);
     }
 
     #[test]
@@ -1285,6 +1367,125 @@ mod tests {
         assert_eq!(
             cells(&result, 2),
             ["infinity", "-infinity", "1970-01-01 00:00:00 UTC"]
+        );
+    }
+
+    /// Each text is DuckDB 1.4.5's own of the value (`CAST(… AS VARCHAR)`).
+    #[test]
+    fn a_value_is_written_as_duckdb_writes_it() {
+        let interval = |months, days, nanos| IntervalMonthDayNano::new(months, days, nanos);
+        let result = decode(stream(&[batch(vec![
+            (
+                "spans",
+                Arc::new(IntervalMonthDayNanoArray::from(vec![
+                    Some(interval(1, 0, 0)),
+                    Some(interval(0, 30, 0)),
+                    Some(interval(14, 3, -3_600_000_000_000)),
+                    Some(interval(-14, -1, 0)),
+                    Some(interval(0, 0, 360_000_050_000_000)),
+                    Some(interval(0, 0, -500_000_000)),
+                    Some(interval(0, 0, 0)),
+                    None,
+                ])) as ArrayRef,
+            ),
+            (
+                "dates",
+                // The Ides of March, 44 BC; the last day before year 1; year
+                // 1; a year past four digits; and the day itself.
+                Arc::new(Date32Array::from(vec![
+                    -735_160, -719_163, -719_162, 3_673_046, 0, 0, 0, 0,
+                ])),
+            ),
+            (
+                "bytes",
+                Arc::new(BinaryArray::from(vec![
+                    &b"abc"[..],
+                    b"",
+                    b" ",
+                    b"~\x7F",
+                    b"a\\b",
+                    b"a'b",
+                    b"a\"b",
+                    b"\x00\xFFk",
+                ])),
+            ),
+            (
+                "clocks",
+                Arc::new(Time64MicrosecondArray::from(vec![
+                    30_600_500_000,
+                    30_600_000_000,
+                    30_600_000_010,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                ])),
+            ),
+            (
+                "nanos",
+                Arc::new(TimestampNanosecondArray::from(vec![
+                    1_123_456_700,
+                    1_123_456_789,
+                    1_500_000_000,
+                    1_000_000_000,
+                    0,
+                    0,
+                    0,
+                    0,
+                ])),
+            ),
+        ])]))
+        .unwrap();
+        assert_eq!(result.fields[0].data_type, DataType::Interval);
+        assert_eq!(result.fields[0].data_type.to_string(), "interval");
+        assert_eq!(
+            cells(&result, 0),
+            [
+                "1 month",
+                "30 days",
+                "1 year 2 months 3 days -01:00:00",
+                "-1 year -2 months -1 day",
+                "100:00:00.05",
+                "-00:00:00.5",
+                "00:00:00",
+                "NULL",
+            ]
+        );
+        assert_eq!(
+            cells(&result, 1)[..4],
+            [
+                "0044-03-15 (BC)",
+                "0001-12-31 (BC)",
+                "0001-01-01",
+                "12026-06-17"
+            ]
+        );
+        assert_eq!(
+            cells(&result, 2),
+            [
+                "abc",
+                "",
+                " ",
+                "~\\x7F",
+                "a\\x5Cb",
+                "a\\x27b",
+                "a\\x22b",
+                "\\x00\\xFFk"
+            ]
+        );
+        assert_eq!(
+            cells(&result, 3)[..3],
+            ["08:30:00.5", "08:30:00", "08:30:00.00001"]
+        );
+        assert_eq!(
+            cells(&result, 4)[..4],
+            [
+                "1970-01-01 00:00:01.1234567",
+                "1970-01-01 00:00:01.123456789",
+                "1970-01-01 00:00:01.5",
+                "1970-01-01 00:00:01",
+            ]
         );
     }
 
@@ -1363,7 +1564,7 @@ mod tests {
         );
         assert_eq!(
             cells(&result, 5),
-            ["00:00:00", "00:00:01.500", "00:01:01", "01:00:00"]
+            ["00:00:00", "00:00:01.5", "00:01:01", "01:00:00"]
         );
         assert_eq!(cells(&result, 6), ["12.345", "-0.005", "NULL", "0.000"]);
         assert_eq!(

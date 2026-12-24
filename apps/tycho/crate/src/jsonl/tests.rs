@@ -1289,7 +1289,7 @@ mod loaded {
             [crate::chunked::Widening {
                 column: "id".into(),
                 data_type: "DOUBLE".into(),
-                zeros: false,
+                why: crate::read::Why::Value,
                 words: false
             }]
         );

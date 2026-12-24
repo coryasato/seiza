@@ -331,7 +331,7 @@ fn a_chunk_taken_adds_its_late_columns_then_widens_then_grows() {
             .map(|column| Widening {
                 column: (*column).into(),
                 data_type: "VARCHAR".into(),
-                zeros: false,
+                why: crate::read::Why::Value,
                 words: false,
             })
             .collect(),

@@ -2339,7 +2339,7 @@ impl Again {
                                     column: widening.column.clone(),
                                     was,
                                     rows: chunks.rows(),
-                                    zeros: widening.zeros,
+                                    why: widening.why,
                                 });
                             }
                         }
