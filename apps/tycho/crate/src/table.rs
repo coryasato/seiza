@@ -586,6 +586,12 @@ impl TallTablePage for Page {
         }
     }
 
+    /// The value itself, as the view's find reads it: the quotes an odd
+    /// key is drawn in are no part of a match.
+    fn searched(&self, row: usize, column: usize) -> Option<CellValue<'_>> {
+        TallTablePage::value(&*self.0, row, column)
+    }
+
     fn paint(&self, row: usize, column: usize) -> seiza_tall_table::CellPaint {
         match &self.1 {
             Some(paint) => paint.cell(&self.0, row, column, self.2.get()),
@@ -1985,6 +1991,33 @@ mod tests {
         writer.finish().unwrap();
         drop(writer);
         decode(out).unwrap()
+    }
+
+    #[test]
+    fn a_keys_quotes_are_drawn_and_never_searched() {
+        use seiza_tall_table::TallTablePage as _;
+
+        let column = Arc::new(arrow::array::StringArray::from(vec!["NY ", "NY"])) as ArrayRef;
+        let batch = RecordBatch::try_from_iter(vec![("city", column)]).unwrap();
+        let mut out = Vec::new();
+        let mut writer = StreamWriter::try_new(&mut out, &batch.schema()).unwrap();
+        writer.write(&batch).unwrap();
+        writer.finish().unwrap();
+        drop(writer);
+        let paint = super::Paint {
+            listed: vec![true],
+            ..Default::default()
+        };
+        let page = super::Page(
+            Rc::new(decode(out).unwrap()),
+            Some(Rc::new(paint)),
+            Rc::default(),
+        );
+        let text = |value: Option<seiza_tall_table::CellValue<'_>>| value.unwrap().to_string();
+        assert_eq!(text(page.value(0, 0)), "\"NY \"");
+        assert_eq!(text(page.searched(0, 0)), "NY ");
+        assert_eq!(text(page.value(1, 0)), "NY");
+        assert_eq!(text(page.searched(1, 0)), "NY");
     }
 
     /// DuckDB as the view's builds meet it: a sort's copy held until the

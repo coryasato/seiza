@@ -64,9 +64,9 @@ pub struct Field {
     /// ([`crate::nested::whole`]): what is drawn of it is asked for apart.
     /// Set in the Row tab's values alone.
     pub whole: bool,
-    /// What its cell draws, where that isn't the value: a period key's
-    /// period (`2025` for `2025-01-01`). The copy, the popover, and find
-    /// keep the value.
+    /// What its cell draws, where that isn't the value, cut as `value` is:
+    /// a period key's period (`2025` for `2025-01-01`), a text key's odd
+    /// value in quotes (`"NY "`). Find keeps the value.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shown: Option<String>,
 }
@@ -128,16 +128,25 @@ pub fn read(
             .iter()
             .map(|&index| {
                 let info = &view.columns()[index];
-                let (value, length, cut) = field_text(info, page.value(at, index), most);
+                let whole = page.value(at, index);
+                // From the whole value: a cut can end in a space the value
+                // doesn't, or lose the one it does.
+                let shown = match &whole {
+                    Some(CellValue::Text(text)) => view.drawn_as(index, text),
+                    _ => None,
+                }
+                .map(|drawn| match drawn.char_indices().nth(most) {
+                    Some((end, _)) => format!("{}…", &drawn[..end]),
+                    None => drawn,
+                });
+                let (value, length, cut) = field_text(info, whole, most);
                 Field {
                     index,
                     name: info.name.clone(),
                     kind: crate::table::type_name(info),
                     data_type: crate::nested::type_shown(&info.data_type),
                     hidden: view.is_hidden(index),
-                    shown: value
-                        .as_deref()
-                        .and_then(|value| view.drawn_as(index, value)),
+                    shown,
                     value,
                     length,
                     cut,
@@ -239,7 +248,8 @@ mod tests {
     use seiza_tall_table::{CellValue, TallTablePage};
 
     use super::{MOST_CHARS, PRESS_CHARS, copy_holds_cut, copy_text, field_text, read, text};
-    use crate::view::{Controller, SourceKind, SourceView};
+    use crate::group::{Grouping, Key};
+    use crate::view::{Controller, Of, SourceKind, SourceView};
 
     fn view() -> Controller {
         let file = [
@@ -299,6 +309,46 @@ mod tests {
             json,
             r#"{"index":2,"name":"mass","type":"number","dataType":"DOUBLE","hidden":false,"value":"83.6","length":4,"cut":false,"whole":false}"#
         );
+    }
+
+    #[test]
+    fn a_long_keys_quotes_are_read_from_the_whole_value() {
+        let file = [ColumnInfo::new("note", "VARCHAR")];
+        let grouping = Grouping::new(vec![Key::column("note")], Vec::new(), Vec::new());
+        let columns = grouping.columns(&file).unwrap();
+        let grouped = Controller::made_of(
+            view().view().source.clone(),
+            &columns,
+            Of::Grouping(grouping),
+        );
+        let field = |text: &str| {
+            let page = seiza_duckdb::arrow::decode(one_text(text)).unwrap();
+            read(&grouped, &page, 0, 0, MOST_CHARS).fields.remove(0)
+        };
+        let prose = "x".repeat(MOST_CHARS - 1);
+        // Its cut ends in a space, the value doesn't: drawn as it is.
+        let plain = field(&format!("{prose} and more"));
+        assert!(plain.value.unwrap().ends_with(' '));
+        assert_eq!(plain.shown, None);
+        // The value ends in a space past its cut: drawn in quotes, cut.
+        let odd = field(&format!("{prose}xyz "));
+        assert!(odd.value.unwrap().ends_with('x'));
+        let shown = odd.shown.unwrap();
+        assert!(shown.starts_with("\"x") && shown.ends_with("x…"));
+        assert_eq!(shown.chars().count(), MOST_CHARS + 1);
+        assert_eq!(field("NY ").shown.as_deref(), Some("\"NY \""));
+    }
+
+    /// One text, as DuckDB answers with it.
+    fn one_text(text: &str) -> Vec<u8> {
+        let column: ArrayRef = Arc::new(StringArray::from(vec![text]));
+        let batch = RecordBatch::try_from_iter([("note", column)]).unwrap();
+        let mut bytes = Vec::new();
+        let mut writer = StreamWriter::try_new(&mut bytes, &batch.schema()).unwrap();
+        writer.write(&batch).unwrap();
+        writer.finish().unwrap();
+        drop(writer);
+        bytes
     }
 
     /// The bytes DuckDB answers one row's query with.

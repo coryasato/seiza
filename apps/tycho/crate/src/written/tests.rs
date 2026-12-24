@@ -12,6 +12,14 @@ use crate::views::{ALL_ROWS, Views};
 
 /// A table at or over the phone breakpoint, and one under it.
 const WIDE: f32 = 1200.0;
+
+/// A page whose table is all its width: a phone's under the breakpoint.
+fn room(table: f32) -> crate::view::Room {
+    crate::view::Room {
+        table,
+        phone: table < crate::view::NARROW_TABLE,
+    }
+}
 const NARROW: f32 = 390.0;
 
 fn column(name: &str, data_type: &str) -> ColumnInfo {
@@ -93,7 +101,7 @@ fn pivot_opened(
 ) -> Controller {
     let columns = grouping.columns(file).unwrap();
     let mut view = Controller::made_of(source(), &columns, Of::Grouping(grouping.clone()));
-    view.fit_to_table(width);
+    view.fit_to_table(room(width));
     spread(&mut view, &mut grouping, file, read);
     view
 }
@@ -131,7 +139,7 @@ fn opened(
     let opening = written.over(file)?;
     let mut view = opening.made(source());
     if opening.is_pivot() {
-        view.fit_to_table(width);
+        view.fit_to_table(room(width));
     }
     opening.settle(&mut view)?;
     if let Some(Of::Grouping(grouping)) = &opening.of
@@ -459,7 +467,7 @@ fn a_pivots_settings_are_matched_by_label_after_its_values_are_read() {
     let opening = widened.over(&file()).unwrap();
     assert!(opening.is_pivot());
     let mut view = opening.made(source());
-    view.fit_to_table(WIDE);
+    view.fit_to_table(room(WIDE));
     assert_eq!(opening.settle(&mut view), Ok(()));
     assert_eq!(view.columns().len(), 2);
 
@@ -1545,7 +1553,7 @@ fn what_the_visitor_changes_while_a_pivots_values_are_read_stays() {
 
     let opening = written.over(&file()).unwrap();
     let mut view = opening.made(source());
-    view.fit_to_table(WIDE);
+    view.fit_to_table(room(WIDE));
     opening.settle(&mut view).unwrap();
     assert_eq!(view.width(0), Some(300.0));
     assert_eq!(view.filters().len(), 1, "the count's; GEO's waits");

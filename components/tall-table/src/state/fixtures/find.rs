@@ -12,9 +12,10 @@
 //! is out and on a closed table; every cancel emitting `Cancelled` once,
 //! its late answer dropped, and which forget the current match; a shrink
 //! and a grow; the drawing (ranges in a plain, a formatted, and a cut
-//! text, a cell tinted whole, the current match's color and edge, drawn
-//! whole after `live` changes it, a match inside a selection); a find not
-//! counted in `max_in_flight`; and the probes.
+//! text, one drawn in quotes its value lacks, a cell tinted whole, the
+//! current match's color and edge, drawn whole after `live` changes it, a
+//! match inside a selection); a find not counted in `max_in_flight`; and
+//! the probes.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -220,6 +221,8 @@ fn find_controls_fail() {
 #[derive(Debug, Clone, PartialEq)]
 enum Cell {
     Text(String),
+    /// A text drawn in quotes, which its source doesn't hold.
+    Quoted(String),
     Float(f64),
     Null,
 }
@@ -265,9 +268,17 @@ impl TallTablePage for Rows {
     fn value(&self, row: usize, column: usize) -> Option<CellValue<'_>> {
         Some(match self.0.get(row)?.get(column)? {
             Cell::Text(text) => CellValue::Text(text.as_str().into()),
+            Cell::Quoted(text) => CellValue::Text(format!("\"{text}\"").into()),
             Cell::Float(value) => CellValue::Float(*value),
             Cell::Null => CellValue::Null,
         })
+    }
+
+    fn searched(&self, row: usize, column: usize) -> Option<CellValue<'_>> {
+        match self.0.get(row)?.get(column)? {
+            Cell::Quoted(text) => Some(CellValue::Text(text.as_str().into())),
+            _ => self.value(row, column),
+        }
     }
 
     fn heap_bytes(&self) -> usize {
@@ -307,7 +318,7 @@ impl TallTableDelegate for Source {
         let answer = query
             .cells(books.rows)
             .find(|cell| match books.cell(cell.row, cell.column) {
-                Cell::Text(text) => query.matches(&text),
+                Cell::Text(text) | Cell::Quoted(text) => query.matches(&text),
                 Cell::Float(value) => query.matches(&CellValue::Float(value).to_string()),
                 Cell::Null => false,
             });
@@ -1255,6 +1266,32 @@ fn the_ranges_and_the_current_match(cx: &mut TestAppContext) {
     sheet.update(|table, cx| table.set_find(None, cx));
     assert!(sheet.drawn(0, 0).tints.is_empty());
     assert_eq!(sheet.drawn(0, 0).edge, None);
+}
+
+#[gpui_kit::test]
+fn a_text_drawn_in_quotes_matches_by_its_value(cx: &mut TestAppContext) {
+    let mut sheet = Sheet::open(cx, 900.0);
+    sheet.update(|table, _| table.probe_cells = true);
+    sheet
+        .books
+        .borrow_mut()
+        .planted
+        .insert((0, 0), Cell::Quoted("NY ".into()));
+    sheet.plant(1, 0, "a \"b\"");
+    sheet.reload();
+    // Its quotes are the page's: no match of the source's, so none drawn.
+    sheet.term("\"");
+    assert!(sheet.drawn(0, 0).tints.is_empty());
+    assert_eq!(sheet.drawn(1, 0).tints.len(), 2);
+    assert_eq!(sheet.next(), (1, 0, false));
+    sheet.term("\"NY");
+    assert!(sheet.drawn(0, 0).tints.is_empty());
+    // Its value is found where it's drawn, past the quote.
+    sheet.term("ny");
+    let drawn = sheet.drawn(0, 0);
+    assert_eq!(drawn.text.as_ref() as &str, "\"NY \"");
+    assert_eq!(drawn.tints.len(), 1);
+    assert!((f32::from(drawn.tints[0].0.origin.x) - (drawn.x + 8.4)).abs() < 0.01);
 }
 
 #[gpui_kit::test]

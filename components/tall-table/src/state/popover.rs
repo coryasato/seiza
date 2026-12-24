@@ -121,6 +121,10 @@ pub(super) struct Open {
     pub(super) tints: Vec<Range<usize>>,
     #[cfg(feature = "find")]
     tinted_for: Option<Rc<str>>,
+    /// The text `find` matches its cell by, as its own is made: another
+    /// where the page says so (`TallTablePage::searched`).
+    #[cfg(feature = "find")]
+    searched: SharedString,
     /// Its text's scroll, kept while it's open.
     scroll: ScrollHandle,
     /// Its text's part in the window's text selection: its own, so a
@@ -192,6 +196,8 @@ impl<D: TallTableDelegate> TallTableState<D> {
         let Some(text) = self.popover_value(cell) else {
             return false;
         };
+        #[cfg(feature = "find")]
+        let searched = self.popover_searched(cell).unwrap_or_default();
         // The cell stays put (`follow`).
         #[cfg(feature = "follow")]
         self.let_go(cx);
@@ -203,6 +209,8 @@ impl<D: TallTableDelegate> TallTableState<D> {
             tints: Vec::new(),
             #[cfg(feature = "find")]
             tinted_for: None,
+            #[cfg(feature = "find")]
+            searched,
             scroll: ScrollHandle::new(),
             selection,
             _selecting: None,
@@ -399,6 +407,17 @@ impl<D: TallTableDelegate> TallTableState<D> {
         };
         let value = page.value(index, cell.column)?;
         Some(popover_text(&value, POPOVER_CHARS))
+    }
+
+    /// The text `find` matches `cell` by, as [`Self::popover_value`] makes
+    /// the one shown; empty for a NULL, which no term matches.
+    #[cfg(feature = "find")]
+    fn popover_searched(&self, cell: PopoverCell) -> Option<SharedString> {
+        let RowState::Loaded(page, index) = self.cache.row(cell.row) else {
+            return None;
+        };
+        let text = popover_text(&page.searched(index, cell.column)?, POPOVER_CHARS);
+        (!text.null).then_some(text.text)
     }
 
     /// The cell at `row` and `place`'s visible part, in window pixels: none
@@ -636,16 +655,20 @@ impl<D: TallTableDelegate> TallTableState<D> {
             .filter(|open| !open.decided)
             .map(|open| open.cell)
             && let Some(text) = self.popover_value(cell)
-            && let Some(open) = self.popover_state.open.as_mut()
         {
-            if open.text != text {
-                open.text = text;
+            #[cfg(feature = "find")]
+            let searched = self.popover_searched(cell).unwrap_or_default();
+            if let Some(open) = self.popover_state.open.as_mut() {
                 #[cfg(feature = "find")]
-                {
+                if open.text != text || open.searched != searched {
+                    open.searched = searched;
                     open.tinted_for = None;
                 }
+                if open.text != text {
+                    open.text = text;
+                }
+                open.decided = true;
             }
-            open.decided = true;
         }
         #[cfg(feature = "find")]
         self.tint_popover();
@@ -654,8 +677,9 @@ impl<D: TallTableDelegate> TallTableState<D> {
     }
 
     /// `find`'s ranges in the open popover's text, for the term in effect:
-    /// a value that matches by the rule has each occurrence tinted, as its
-    /// cell's are.
+    /// where its cell matches (by `searched`, as the cell is), each
+    /// occurrence is tinted, or the whole text where it doesn't show the
+    /// term as the source writes it, as its cell is.
     #[cfg(feature = "find")]
     fn tint_popover(&mut self) {
         let folded = self
@@ -680,10 +704,15 @@ impl<D: TallTableDelegate> TallTableState<D> {
             return;
         }
         open.tints = match (&folded, lower) {
-            (Some(folded), Some(lower))
-                if !open.text.null && crate::find::matches(&open.text.text, &lower) =>
-            {
-                crate::find::ranges(&open.text.text, folded)
+            (Some(folded), Some(lower)) => {
+                let mark = crate::find::mark(false, Some(&open.searched), &lower);
+                match crate::find::found(mark, &open.text.text, folded) {
+                    Some(crate::find::Found::Ranges(ranges)) => ranges,
+                    Some(crate::find::Found::Cell) => {
+                        std::iter::once(0..open.text.text.len()).collect()
+                    }
+                    None => Vec::new(),
+                }
             }
             _ => Vec::new(),
         };

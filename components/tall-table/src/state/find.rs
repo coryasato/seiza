@@ -11,7 +11,7 @@ use gpui_kit::*;
 #[cfg(feature = "follow")]
 use super::follow::Reach;
 use super::{TallTableEvent, TallTableState};
-use crate::delegate::{CellValue, PageError, TallTableDelegate};
+use crate::delegate::{CellValue, PageError, TallTableDelegate, TallTablePage as _};
 use crate::find::{self, FindOutcome, FindQuery, FoundCell, Gap, Mark};
 
 /// The find a step has out: its request, its query, and whether it's the
@@ -415,17 +415,27 @@ impl<D: TallTableDelegate> TallTableState<D> {
         });
     }
 
-    /// What's drawn of the find on the cell at `row` and column `index`
-    /// holding `value`: the current match whatever it holds, a match of
-    /// the term, or nothing.
+    /// The text the find matches a loaded cell by, `at` and `index` its
+    /// place in `page` (`TallTablePage::searched`): none for a NULL, or
+    /// with no term.
     #[inline]
-    pub(super) fn find_mark(&self, row: u64, index: usize, value: &CellValue<'_>) -> Mark {
+    pub(super) fn searched(&self, page: &D::Page, at: usize, index: usize) -> Option<String> {
+        self.find_state.term.as_ref()?;
+        page.searched(at, index)
+            .filter(|value| *value != CellValue::Null)
+            .map(|value| value.to_string())
+    }
+
+    /// What's drawn of the find on the cell at `row` and column `index`
+    /// matched by `searched`: the current match whatever it holds, a match
+    /// of the term, or nothing.
+    #[inline]
+    pub(super) fn find_mark(&self, row: u64, index: usize, searched: Option<&str>) -> Mark {
         if self.find_state.term.is_none() {
             return Mark::None;
         }
         let current = self.find_state.current == Some(FoundCell::new(row, index));
-        let exact = (!current && *value != CellValue::Null).then(|| value.to_string());
-        find::mark(current, exact.as_deref(), &self.find_state.lower)
+        find::mark(current, searched, &self.find_state.lower)
     }
 
     /// The colors and term the cells' text draws the find with, while a

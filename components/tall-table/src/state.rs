@@ -2915,9 +2915,9 @@ impl<D: TallTableDelegate> TallTableState<D> {
                             // A match of the term, or the current match
                             // (`find`).
                             #[cfg(feature = "find")]
-                            let mark = self.find_mark(row, source, &value);
+                            let searched = self.searched(page, index, read);
                             #[cfg(feature = "find")]
-                            let null = matches!(value, CellValue::Null);
+                            let mark = self.find_mark(row, source, searched.as_deref());
                             #[cfg_attr(not(feature = "custom-cells"), expect(unused_mut))]
                             let mut color = if matches!(value, CellValue::Null) {
                                 theme.muted_foreground
@@ -3072,7 +3072,7 @@ impl<D: TallTableDelegate> TallTableState<D> {
                                     );
                                     crate::find::highlight(
                                         mark == crate::find::Mark::Current,
-                                        (!null).then_some(exact.as_str()),
+                                        searched.as_deref(),
                                         &drawn,
                                         self.find_state.term.as_deref().unwrap_or_default(),
                                     )

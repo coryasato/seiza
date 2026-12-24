@@ -480,7 +480,7 @@ impl Workbench {
             return;
         };
         let file_columns = file.columns().to_vec();
-        let width = f32::from(window.viewport_size().width);
+        let room = crate::view::Room::of(window);
         let mut brought = 0;
         let mut unfit = Vec::new();
         // All rows is open whatever it was kept as: where what was kept of
@@ -495,7 +495,7 @@ impl Workbench {
                 .map(|name| name.text())
                 .unwrap_or_else(|| "a view".into());
             let opened = written.over(&file_columns).and_then(|opening| {
-                let mut view = self.made(&opening, &file, width);
+                let mut view = self.made(&opening, &file, room);
                 opening.settle(&mut view)?;
                 Ok((opening, view))
             });
@@ -573,7 +573,12 @@ impl Workbench {
 
     /// A kept view's controller, made as Tycho opens one made of the same
     /// thing over the open file (a grouped one fitted to the window's table).
-    pub(super) fn made(&self, opening: &Opening, file: &Controller, width: f32) -> Controller {
+    pub(super) fn made(
+        &self,
+        opening: &Opening,
+        file: &Controller,
+        room: crate::view::Room,
+    ) -> Controller {
         let mut source = file.view().source;
         let mut view = match &opening.of {
             Some(Of::Grouping(grouping)) => {
@@ -589,7 +594,7 @@ impl Workbench {
                 view
             }
         };
-        view.fit_to_table(width);
+        view.fit_to_table(room);
         view
     }
 
@@ -1186,9 +1191,9 @@ impl Workbench {
             .name(From::Kept)
             .map(|name| name.text())
             .unwrap_or_else(|| "a view".into());
-        let width = f32::from(window.viewport_size().width);
+        let room = crate::view::Room::of(window);
         let opened = written.over(file.columns()).and_then(|opening| {
-            let mut view = self.made(&opening, &file, width);
+            let mut view = self.made(&opening, &file, room);
             opening.settle(&mut view)?;
             Ok((opening, view))
         });

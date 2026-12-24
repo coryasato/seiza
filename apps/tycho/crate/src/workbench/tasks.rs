@@ -447,10 +447,10 @@ impl Workbench {
                 // command in its words' place, and no command says the
                 // shade.
                 let mut view = view;
-                // The table is the window's canvas: its width says which
-                // of the boards' widths a pivot's first key opens at, and
-                // whether its count is pinned.
-                view.fit_to_table(f32::from(window.viewport_size().width));
+                // The table's width says which of the boards' widths a
+                // pivot's first key opens at, and whether its count is
+                // pinned; the page, whether a grouping is a phone's.
+                view.fit_to_table(crate::view::Room::of(window));
                 let mut words = step.words.clone();
                 let mut line = Some(step.line.clone());
                 if self.unshaded && grouping.across.is_some() {

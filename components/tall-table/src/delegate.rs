@@ -117,6 +117,16 @@ pub trait TallTablePage: 'static {
         None
     }
 
+    /// The value find matches at `row` and `column` (`find`), where `value`
+    /// answers with another text than the source holds (one in quotes): a
+    /// term is highlighted where the delegate's `find` finds it. Asked only
+    /// while a term is set, of a loaded row's drawn cells, each frame.
+    /// `value`'s by default.
+    #[cfg(feature = "find")]
+    fn searched(&self, row: usize, column: usize) -> Option<CellValue<'_>> {
+        self.value(row, column)
+    }
+
     /// The heap bytes it holds, counted against `Paging::budget_bytes`.
     fn heap_bytes(&self) -> usize;
 }

@@ -79,8 +79,41 @@ pub const KEY_WIDTH_NARROW: f32 = 124.0;
 /// the count end inside a phone 390 px wide, the gutter and the scrollbar
 /// with them.
 const KEYS_WIDTH_NARROW: f32 = 108.0;
-/// The page's phone breakpoint (`web/src/frame/log.tsx`, `usePhone`: 40rem).
+/// The page's phone breakpoint (`web/src/frame/log.tsx`, `usePhone`: 40rem),
+/// taken of the table's width for a pivot.
 pub const NARROW_TABLE: f32 = 640.0;
+
+/// Where a grouped view opens: what [`Controller::fit_to_table`] fits it to.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Room {
+    /// The table's width, in px.
+    pub table: f32,
+    /// Whether the page is a phone's. Not told by the table's width: beside
+    /// the page's two side panels a desktop's table is as narrow.
+    pub phone: bool,
+}
+
+impl Room {
+    /// The window's: the canvas is the table alone, and the page says
+    /// whether it's a phone's.
+    pub fn of(window: &gpui_kit::Window) -> Self {
+        Self {
+            table: f32::from(window.viewport_size().width),
+            phone: phone(),
+        }
+    }
+}
+
+/// Whether the page is a phone's width, by the query it asks itself
+/// (`web/src/frame/core.ts`, `PHONE`). Never off the web.
+fn phone() -> bool {
+    #[cfg(target_family = "wasm")]
+    return web_sys::window()
+        .and_then(|window| window.match_media("(width < 40rem)").ok().flatten())
+        .is_some_and(|query| query.matches());
+    #[cfg(not(target_family = "wasm"))]
+    false
+}
 
 /// A pivot's count's width as its view opens (Pivot 1), in px.
 pub const COUNT_WIDTH: f32 = 104.0;
@@ -873,7 +906,7 @@ impl Controller {
     }
 
     /// A pivot's first key and its count take the widths its boards draw
-    /// them at, for a table `table_width` px wide, and the count is
+    /// them at, for a table `room.table` px wide, and the count is
     /// pinned beside the keys where the table is wide
     /// (`docs/DECISIONS.md`, "Scope", 2026-12-07): the key
     /// [`KEY_WIDTH`], or [`KEY_WIDTH_NARROW`] under [`NARROW_TABLE`],
@@ -883,18 +916,18 @@ impl Controller {
     /// key scrolls away with the spread columns; at a phone only the keys
     /// are pinned, leaving the cells room. Set as the view opens, never
     /// after: a width or a pin the visitor changes is theirs. A grouping
-    /// without a spread is fitted at a phone alone: its text keys and its
+    /// without a spread is fitted at a phone alone (`room.phone`), however
+    /// narrow a desktop's panels leave its table: its text keys and its
     /// count to the same widths, so the count shows, nothing pinned. Nothing
     /// for a view of rows.
-    pub fn fit_to_table(&mut self, table_width: f32) {
+    pub fn fit_to_table(&mut self, room: Room) {
         let Some(Of::Grouping(grouping)) = &self.of else {
             return;
         };
-        let narrow = table_width < NARROW_TABLE;
         if grouping.across.is_none() {
             // A text key took half a phone's table, and the count beside it,
             // which is the answer, had its number past the edge.
-            if narrow {
+            if room.phone {
                 self.fitted = Some(true);
                 let keys = grouping.keys.len().min(self.file.len());
                 let width = if keys > 1 {
@@ -922,6 +955,7 @@ impl Controller {
             return;
         }
         let keys = grouping.keys.len();
+        let narrow = room.table < NARROW_TABLE;
         self.fitted = Some(narrow);
         if let Some(width) = self.widths.first_mut() {
             *width = Some(if narrow { KEY_WIDTH_NARROW } else { KEY_WIDTH });
@@ -1059,7 +1093,10 @@ impl Controller {
         opened.sql.clone_from(&self.sql);
         opened.unsortable.clone_from(&self.unsortable);
         if let Some(narrow) = self.fitted {
-            opened.fit_to_table(if narrow { 0.0 } else { NARROW_TABLE });
+            opened.fit_to_table(Room {
+                table: if narrow { 0.0 } else { NARROW_TABLE },
+                phone: narrow,
+            });
         }
         if let Some(first) = opened.spread_from() {
             opened.fit_labels(first);
@@ -1741,8 +1778,21 @@ mod tests {
         TallTableState,
     };
 
-    use super::{ColumnView, Controller, Format, Of, Refused, SourceKind, SourceView, ViewState};
+    use super::{
+        ColumnView, Controller, Format, Of, Refused, Room, SourceKind, SourceView, ViewState,
+    };
     use crate::filter::{Filter, Filters};
+
+    /// A phone's page, the table all of it.
+    const PHONE: Room = Room {
+        table: 390.0,
+        phone: true,
+    };
+    /// A desktop's, its table over the breakpoint.
+    const WIDE: Room = Room {
+        table: 832.0,
+        phone: false,
+    };
 
     fn file() -> Vec<ColumnInfo> {
         vec![
@@ -2955,12 +3005,12 @@ mod tests {
         // the count is pinned beside the key where the table is wide, and
         // only the key at a phone.
         assert_eq!(view.width(0), None);
-        view.fit_to_table(390.0);
+        view.fit_to_table(PHONE);
         assert_eq!(
             (view.width(0), view.width(1), view.pinned()),
             (Some(super::KEY_WIDTH_NARROW), Some(super::COUNT_WIDTH), 1)
         );
-        view.fit_to_table(832.0);
+        view.fit_to_table(WIDE);
         assert_eq!(
             (view.width(0), view.width(1), view.pinned()),
             (Some(super::KEY_WIDTH), Some(super::COUNT_WIDTH), 2)
@@ -2973,10 +3023,18 @@ mod tests {
             &plain.columns(&file()).unwrap(),
             Of::Grouping(plain),
         );
+        // A desktop's table between its two panels, as narrow as a phone's:
+        // a grouping's widths are its own.
+        let mut between = grouped.clone();
+        between.fit_to_table(Room {
+            table: 592.0,
+            phone: false,
+        });
+        assert_eq!((between.width(0), between.width(1)), (None, None));
         // A grouping's text key and its count, at a phone alone, so the
         // count shows; it's as it opened, so a kept view writes no width.
         let mut narrow = grouped.clone();
-        narrow.fit_to_table(390.0);
+        narrow.fit_to_table(PHONE);
         assert_eq!(
             (narrow.width(0), narrow.width(1), narrow.pinned()),
             (Some(super::KEY_WIDTH_NARROW), Some(super::COUNT_WIDTH), 0)
@@ -2990,7 +3048,7 @@ mod tests {
         );
         let columns = pair.columns(&file()).unwrap();
         let mut two = Controller::made_of(source(), &columns, Of::Grouping(pair));
-        two.fit_to_table(390.0);
+        two.fit_to_table(PHONE);
         assert_eq!(two.width(0), Some(super::KEYS_WIDTH_NARROW));
         assert_eq!(two.width(2), Some(super::COUNT_WIDTH));
         // So do a nested key and a timestamp, each as wide as a text by
@@ -3004,7 +3062,7 @@ mod tests {
             let grouping = Grouping::new(keys, Vec::new(), Vec::new());
             let columns = grouping.columns(&typed).unwrap();
             let mut view = Controller::made_of(source(), &columns, Of::Grouping(grouping));
-            view.fit_to_table(390.0);
+            view.fit_to_table(PHONE);
             view
         };
         let both = opened(&["tags", "at"]);
@@ -3024,7 +3082,7 @@ mod tests {
         assert_eq!(grouped.drawn_as(0, "NY"), None);
         assert_eq!(grouped.drawn_as(1, " "), None);
         assert_eq!(grouped.paint(1, 0.0).unwrap().listed[..2], [true, false]);
-        grouped.fit_to_table(832.0);
+        grouped.fit_to_table(WIDE);
         assert_eq!(
             (grouped.width(0), grouped.width(1), grouped.pinned()),
             (None, None, 0)

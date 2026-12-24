@@ -81,8 +81,10 @@
 //     under `count > 20` "35 of 122 groups" (native DuckDB's, by hand); its
 //     pinned count hidden, the key alone pinned, every total under its
 //     column after a sideways scroll.
-// At 390×760 with touch: a grouping typed, and the views from the top
-// bar's button, both listed; and in a page of its own, `group country
+// At 1200×900 with both panels open, the table under the phone breakpoint:
+// `group orbit` opens at a desktop's widths.
+// At 390×760 with touch: a grouping typed, its key and count at a phone's
+// widths, and the views from the top bar's button, both listed; and in a page of its own, `group country
 // across orbit`, its key pinned and in place while the spread scrolls
 // sideways, its totals row too (the key's total pinned, the spread's
 // moving with their columns), and the spread's chip's sheet (Group,
@@ -800,6 +802,8 @@ async function phone(page: Page, _browser: string, check: Check): Promise<void> 
   await command(page, 'group orbit');
   await showing(page, 'by orbit');
   await idle(page);
+  const fitted = await widths(page);
+  check('at a phone a grouping opens with its text key 124 px wide and its count 104', fitted.orbit === 124 && fitted.count === 104, JSON.stringify(fitted));
   await page.click('[data-phone-views]');
   await page.waitForSelector('#views-dropdown', { timeout: STEP });
   const rows = (await page.locator('#views-dropdown li[data-view]').allTextContents()).map((row) => row.replace(/\s+/g, ' ').trim());
@@ -807,6 +811,23 @@ async function phone(page: Page, _browser: string, check: Check): Promise<void> 
   await page.locator('#views-dropdown li[data-view="0"] button').first().click();
   await showing(page, 'All rows');
   check('a view shown from it', (await shown(page)).id === 0, await names(page));
+}
+
+/** Each shown column's width in the table. */
+const widths = async (page: Page) => Object.fromEntries((await page.evaluate(() => (globalThis as CheckGlobal).__tychoTableLayout?.columns ?? [])).filter((column) => !column.hidden).map((column) => [column.name, column.width]));
+
+/** At 1200, both panels open: the table is under the phone breakpoint, and a
+ *  grouping still opens at a desktop's widths, its key wider than a phone's. */
+async function betweenPanels(page: Page, _browser: string, check: Check): Promise<void> {
+  await openSample(page);
+  await panel(page, 'columns', true);
+  await panel(page, 'log', true);
+  const table = await until(page, (page) => page.evaluate(() => document.querySelector('#table-slot > canvas')?.getBoundingClientRect().width ?? 0), (width) => width < 640);
+  await command(page, 'group orbit');
+  await showing(page, 'by orbit');
+  await idle(page);
+  const opened = await widths(page);
+  check('between the two panels a grouping keeps its own widths', table > 0 && table < 640 && (opened.orbit ?? 0) > 124, `a table ${table} px wide; ${JSON.stringify(opened)}`);
 }
 
 // ---------------------------------------------------------------- pivots
@@ -1233,6 +1254,9 @@ for (const { name, type } of ENGINES) {
       outcomes.push(...(await runIn(low, name, drive, `1440, line ${line} MiB`, { peak_line_mib: line })));
       await low.close();
     }
+    const narrow = await browser.newContext({ viewport: { width: 1200, height: 900 } });
+    outcomes.push(...(await runIn(narrow, name, betweenPanels, '1200')));
+    await narrow.close();
     const touch = await browser.newContext({ viewport: { width: 390, height: 760 }, hasTouch: true });
     outcomes.push(...(await runIn(touch, name, phone, '390')));
     await touch.close();

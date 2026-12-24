@@ -61,6 +61,8 @@ const MIDDLING: &str = "exactly thirty characters long";
 
 const LONG: &str = "lorem ipsum dolor sit amet ";
 const LONG_REPEAT: usize = 120;
+/// Row 7's odd text, as its source holds it: a space at its end.
+const QUOTED: &str = "a\"b ";
 
 struct Memory(Source);
 
@@ -81,6 +83,8 @@ impl TallTablePage for Rows {
             2 => CellValue::Text(self.long.as_ref().into()),
             3 => CellValue::Text("first\r\nsecond".into()),
             4 if row.is_multiple_of(2) => CellValue::Null,
+            // Row 7's drawn in quotes its source doesn't hold (`searched`).
+            4 if row == 7 => CellValue::Text(format!("\"{}\"", QUOTED.replace('"', "\"\"")).into()),
             4 => CellValue::Text("odd".into()),
             // The settings' columns: an integer, a timestamp, a text that
             // grows with the source's version, one over a fill, and one a
@@ -93,6 +97,14 @@ impl TallTablePage for Rows {
             5 => CellValue::Text(self.huge.as_deref()?.into()),
             _ => return None,
         })
+    }
+
+    #[cfg(feature = "find")]
+    fn searched(&self, row: usize, column: usize) -> Option<CellValue<'_>> {
+        if (self.rows.start + row as u64, column) == (7, 4) {
+            return Some(CellValue::Text(QUOTED.into()));
+        }
+        self.value(row, column)
     }
 
     fn heap_bytes(&self) -> usize {
@@ -1117,6 +1129,28 @@ fn the_term_is_tinted_in_its_text(cx: &mut TestAppContext) {
     assert!(sheet.open_on(1, 1));
     let tints = sheet.read(|table| table.popover_state.open.as_ref().unwrap().tints.clone());
     assert!(tints.is_empty());
+}
+
+/// A text drawn in quotes is tinted where its cell is: by the source's text.
+#[cfg(feature = "find")]
+#[gpui_kit::test]
+fn a_text_drawn_in_quotes_is_tinted_by_its_value(cx: &mut TestAppContext) {
+    let mut sheet = Sheet::open(cx, WIDTH);
+    assert!(sheet.open_on(7, 4));
+    let shown = "\"a\"\"b \"";
+    assert_eq!(sheet.text(), shown);
+    let mut tints = |term: &str| {
+        sheet.update(|table, cx| table.set_find(Some(term.to_owned().into()), cx));
+        sheet.read(|table| table.popover_state.open.as_ref().unwrap().tints.clone())
+    };
+    // The quote it's drawn after is no part of a match.
+    assert!(tints("\"a").is_empty());
+    assert_eq!(tints("b "), std::iter::once(4..6).collect::<Vec<_>>());
+    // A match drawn another way: the whole text, as its cell.
+    assert_eq!(
+        tints("a\"b"),
+        std::iter::once(0..shown.len()).collect::<Vec<_>>()
+    );
 }
 
 /// A cell cut by the view's right edge: its cue at its visible end, the

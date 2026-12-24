@@ -375,9 +375,9 @@ impl Workbench {
             return;
         };
         let columns = file.columns().to_vec();
-        let width = f32::from(window.viewport_size().width);
+        let room = crate::view::Room::of(window);
         let opened = written.over(&columns).and_then(|opening| {
-            let mut view = self.made(&opening, &file, width);
+            let mut view = self.made(&opening, &file, room);
             opening.settle(&mut view)?;
             Ok((opening, view))
         });
