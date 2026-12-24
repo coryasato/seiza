@@ -39,29 +39,48 @@
 //   pivot saved as CSV, Parquet, and JSONL and read on native DuckDB, the
 //   copied SQL run there, and each file opened again. Its files stay in a
 //   folder of the system's temp directory, listed at the end.
-// - `looks` and `answers` (messy CSV): two walks through the same places at
-//   1440 by 900 and at 390 by 844, dark and light, each a screenshot to read
-//   (`--shots <folder>`; without it they are skipped): `looks` the jobs up to
-//   `sort`, `answers` the four after it.
+// - `whole` (`nested-long`, `nested-wide`, and `embeddings`, JSON Lines): rows
+//   read whole in the Row tab, each nested value opened to its last line and
+//   copied, against the file's own lines.
+// - `labels` (messy Parquet): a label's balance, nulls, and repeated rows,
+//   from the profile and from typed questions.
+// - `failures` (messy Parquet): the rows of one label, sorted by a score, the
+//   worst stepped through in the Row tab, every value of each.
+// - `categories` (messy Parquet): those rows grouped by why, a mean, least,
+//   greatest, and median of each, and the rows behind a group.
+// - `hub` (two Parquet files on huggingface.co, 21 MB and 2.1 GB): the ask,
+//   the page allowed, the file opened from its address, its first and last
+//   rows, a label's balance, and what the status bar says was read.
+// - `pasted` (messy CSV and Parquet): "Copy context", then the actions an
+//   assistant would write from it pasted in the bar, each column named as the
+//   context names it.
+// - `looks`, `answers`, and `reads`: walks through the same places at 1440 by
+//   900 and at 390 by 844, dark and light, each a screenshot to read (`--shots
+//   <folder>`; without it they are skipped): `looks` (messy CSV) the jobs up
+//   to `sort`, `answers` (messy CSV) the four after it, `reads` the six above.
 //
 // It judges nothing for the reader: a difference is printed as it's met, and
 // the run ends 1 where there are any. What each means is PLAN.md's "Found".
 //
 // Run on the release build (`just tycho preview`), after `just tycho
-// messy-files` and `just tycho drop-files x6.csv` (without that one its jobs
-// are skipped, and said). It writes `drop/messy.csv.gz` itself. A job over
-// every column is split over several pages; six pages run at once, and the
-// 1 GB CSV's, and WebKit's `away` (its profiles share one file storage), one
-// at a time after them. Never two sweeps at once: twelve pages slow each
-// other to half.
+// messy-files`, `just tycho nested-files`, and `just tycho drop-files x6.csv`
+// (a file that isn't built has its jobs skipped, and said). `hub` and `reads`
+// need the network: `hub` also fetches the smaller file whole and reads parts
+// of the larger one, on native DuckDB, into temp directories listed at the end. It writes `drop/messy.csv.gz` itself. A job over
+// every column is split over several pages; six pages run at once (`--pages`),
+// and the 1 GB CSV's, the two large JSON Lines files', and WebKit's `away` (its
+// profiles share one file storage), one at a time after them. Never more than
+// six pages in all: twelve slow each other to half, so a run split by browser
+// is three processes of `--pages 2`.
 // Usage: node apps/tycho/perf/sweep.ts [url] [--jobs open,month,...]
-//   [--files csv,parquet,gz,gcat,x6] [--browsers chromium,firefox,webkit]
-//   [--shots <folder>]
+//   [--files csv,parquet,gz,gcat,x6,embeddings,wide,long,imdb,fineweb]
+//   [--browsers chromium,firefox,webkit] [--pages 6] [--shots <folder>]
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { gzipSync } from 'node:zlib';
 import { chromium, firefox, webkit, type BrowserContext, type BrowserType, type Page } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
@@ -80,9 +99,9 @@ const list = (name: string, all: string[]) => {
   const at = process.argv.indexOf(`--${name}`);
   return at < 0 ? all : process.argv[at + 1]!.split(',');
 };
-type File = 'csv' | 'parquet' | 'gz' | 'gcat' | 'x6';
-const files = list('files', ['csv', 'parquet', 'gz', 'gcat', 'x6']) as File[];
-const jobs = list('jobs', ['cells', 'open', 'month', 'column', 'repeats', 'find', 'keep', 'sort', 'total', 'group', 'back', 'away', 'looks', 'answers']);
+type File = 'csv' | 'parquet' | 'gz' | 'gcat' | 'x6' | 'embeddings' | 'wide' | 'long' | 'imdb' | 'fineweb';
+const files = list('files', ['csv', 'parquet', 'gz', 'gcat', 'x6', 'embeddings', 'wide', 'long', 'imdb', 'fineweb']) as File[];
+const jobs = list('jobs', ['cells', 'open', 'month', 'column', 'repeats', 'find', 'keep', 'sort', 'total', 'group', 'back', 'away', 'whole', 'labels', 'failures', 'categories', 'hub', 'pasted', 'looks', 'answers', 'reads']);
 const shots = process.argv.includes('--shots') ? process.argv[process.argv.indexOf('--shots') + 1]! : null;
 const browsers = list('browsers', ['chromium', 'firefox', 'webkit']);
 const ENGINES: Record<string, BrowserType> = { chromium, firefox, webkit };
@@ -501,7 +520,13 @@ const dismiss = async (page: Page) => {
 // ------------------------------------------------------- the files, natively
 
 const drop = (name: string) => join(DATA, 'drop', name);
-const PATHS: Record<File, string> = { csv: drop('messy.csv'), gz: drop('messy.csv.gz'), parquet: drop('messy.parquet'), gcat: join(DATA, 'gcat.parquet'), x6: drop('asteroids-x6.csv') };
+const PATHS: Record<File, string> = { csv: drop('messy.csv'), gz: drop('messy.csv.gz'), parquet: drop('messy.parquet'), gcat: join(DATA, 'gcat.parquet'), x6: drop('asteroids-x6.csv'),
+  embeddings: drop('embeddings.jsonl'), wide: drop('nested-wide.jsonl'), long: drop('nested-long.jsonl'),
+  // Two public datasets, each at the commit it was read at, so its rows hold
+  // still: 21 MB, and 2.1 GB.
+  imdb: 'https://huggingface.co/datasets/stanfordnlp/imdb/resolve/e6281661ce1c48d982bc483cf8a173c1bbeb5d31/plain_text/train-00000-of-00001.parquet',
+  fineweb: 'https://huggingface.co/datasets/HuggingFaceFW/fineweb/resolve/9bb295ddab0e05d785b879661af7260fed5140fc/data/CC-MAIN-2013-20/000_00000.parquet',
+};
 const literal = (text: string) => `'${text.replaceAll("'", "''")}'`;
 // The large CSV's quotes, and its text in `pdes`, start past the rows the
 // native sniffer reads.
@@ -1917,6 +1942,632 @@ async function awayJob({ page, file, diff, note }: Visit, known: Record<string, 
   }
 }
 
+// ------------------------------------------- the ML engineer's, and an
+// assistant's: a row read whole, labels, failures, a hub, pasted actions
+
+type Json = null | string | boolean | Digits | Json[] | { [key: string]: Json };
+/** A JSON Lines file's lines at `rows` (from 0), and how many it has: read
+ *  once a run, however many browsers ask. */
+const held = new Map<File, Promise<{ count: number; lines: Map<number, Record<string, Json>> }>>();
+function linesOf(file: File): Promise<{ count: number; lines: Map<number, Record<string, Json>> }> {
+  if (!held.has(file))
+    held.set(
+      file,
+      (async () => {
+        // Its rows as recorded when it was built, held to its lines here.
+        const rows = (JSON.parse(readFileSync(join(DATA, 'MANIFEST.json'), 'utf8')) as Record<string, { rows: number }>)[`drop/${basename(PATHS[file])}`]!.rows;
+        const wanted = new Set(file === 'long' ? [...Array(rows).keys()] : [0, 1, Math.floor(rows / 2), rows - 1]);
+        const lines = new Map<number, Record<string, Json>>();
+        let count = 0;
+        for await (const line of createInterface({ input: createReadStream(PATHS[file]), crlfDelay: Infinity })) {
+          if (!line) continue;
+          if (wanted.has(count)) lines.set(count, parsed(line) as Record<string, Json>);
+          count++;
+        }
+        return { count, lines };
+      })(),
+    );
+  return held.get(file)!;
+}
+
+/** The Row tab at the view's row `row`, its values and its trees in. */
+async function rowSettled(page: Page, row: number): Promise<void> {
+  await page.waitForFunction(
+    (row) => {
+      const fields = document.querySelector('#row-view');
+      return document.querySelector('[data-row-head]')?.textContent === `Row ${(row + 1).toLocaleString('en-US')}` && !!fields?.querySelector('[data-field]') && !fields.classList.contains('opacity-60') && !fields.querySelector('[data-nested-reading]');
+    },
+    row,
+    { timeout: STEP, polling: 30 },
+  );
+}
+/** The Row tab opened on `name`'s cell of the view's row `row`. */
+async function openRow(page: Page, name: string, row: number): Promise<void> {
+  await showRow(page, row);
+  const at = await sight(page, name);
+  await press(page, at.column.x + Math.min(40, at.column.width / 2), at.top + at.rowHeight * (row - at.first + 0.5), 'double');
+  await rowSettled(page, row);
+}
+async function nextRow(page: Page, row: number): Promise<void> {
+  await page.click('[data-row-step=next]');
+  await rowSettled(page, row);
+}
+
+/** A tree as it's drawn, every twist of it open. */
+interface Tree {
+  numbers?: string;
+  ends?: string;
+  lines?: { key: string; value: string; note?: string; tree?: Tree | null }[];
+}
+/** Field `index`'s tree, each twist and each "Show all" in it pressed. */
+async function wholeTree(page: Page, index: number): Promise<{ tree: Tree | null; text: string; said: string[]; presses: number }> {
+  const field = page.locator(`#row-view [data-field="${index}"]`);
+  let presses = 0;
+  for (; presses < 300; presses++) {
+    const mark = () => field.evaluate((field) => [field.querySelectorAll('[data-twist][aria-expanded=false], [data-nested-more]').length, field.querySelectorAll('li').length, field.textContent!.length] as const);
+    const before = await mark();
+    if (before[0] === 0) break;
+    await field.locator('[data-twist][aria-expanded=false], [data-nested-more]').first().evaluate((button) => (button as HTMLElement).click());
+    const after = await until(page, mark, (now) => String(now) !== String(before));
+    if (String(after) === String(before)) throw new Error('a press in a tree changes nothing');
+  }
+  return {
+    presses,
+    ...(await field.evaluate((field) => {
+      const words = (at: Element | null | undefined) => at?.textContent ?? '';
+      const level = (at: Element): Tree | null => {
+        const kids = [...at.children];
+        const numbers = kids.find((kid) => kid.querySelector(':scope > [data-nested-numbers]'));
+        if (numbers) return { numbers: words(numbers.querySelector('[data-nested-numbers]')), ends: [...(numbers.querySelector('[data-nested-ends]')?.children ?? [])].map(words).join(' ') };
+        const list = kids.find((kid) => kid.matches('ul'));
+        if (!list) return null;
+        return {
+          lines: [...list.children].map((li) => {
+            const twist = li.querySelector(':scope > [data-twist]');
+            if (twist) return { key: words(twist.children[1]), value: words(twist.children[2]), tree: level(li) };
+            const line = li.children[0]!;
+            return { key: words(line.children[1]), value: words(line.children[2]), note: words(li.children[1]) };
+          }),
+        };
+      };
+      return { tree: level(field), text: words(field.children[1]), said: [...field.querySelectorAll('[data-nested-line]')].map(words) };
+    })),
+  };
+}
+const isNested = (value: Json | undefined): value is Json[] | { [key: string]: Json } => value !== null && typeof value === 'object' && !(value instanceof Digits);
+const plainOf = (value: Json | undefined): string => (value === null || value === undefined ? 'NULL' : value instanceof Digits ? value.digits : String(value));
+/** Where `tree` isn't the file's `value`, by the keys to it. */
+function treeOff(tree: Tree | null | undefined, value: Json, path = ''): string[] {
+  if (!isNested(value)) return [`${path}: no nested value`];
+  const entries: [string, Json][] = Array.isArray(value) ? value.map((item, at) => [String(at), item]) : Object.entries(value);
+  if (!entries.length) return tree ? [`${path}: a tree for an empty value`] : [];
+  if (!tree) return [`${path}: no tree`];
+  if (tree.numbers !== undefined) {
+    const got = tree.numbers.split(', ');
+    const want = entries.map(([, item]) => plainOf(item));
+    const finite = want.map(Number).sort((a, b) => a - b);
+    const ends = tree.ends?.match(/^least (\S+) greatest (\S+)$/);
+    const off = got.length !== want.length ? [`${path}: ${got.length} numbers for ${want.length}`] : got.flatMap((text, at) => (digits(text) === digits(want[at]!) ? [] : [`${path}[${at}]: ${text} for ${want[at]}`]));
+    if (!ends || Number(ends[1]) !== finite[0] || Number(ends[2]) !== finite.at(-1)) off.push(`${path}: ends ${short(tree.ends)}`);
+    return off;
+  }
+  const lines = tree.lines ?? [];
+  const off: string[] = [];
+  const given = new Map(entries);
+  // A key this row hasn't and others have is NULL.
+  for (const { key, value } of lines) if (!given.has(key) && value !== 'NULL') off.push(`${path}.${key}: ${short(value)}, not in the file`);
+  for (const [key, item] of entries) {
+    const at = `${path}.${key}`;
+    const line = lines.find((line) => line.key === key || (key === '' && line.key === '""'));
+    if (!line) off.push(`${at}: not drawn`);
+    else if (isNested(item)) off.push(...(Object.keys(item).length ? treeOff(line.tree, item, at) : /^no (items|fields)$/.test(line.value) ? [] : [`${at}: ${short(line.value)} for an empty value`]));
+    else if (typeof item === 'string') {
+      const text = [...item];
+      if (text.length > 10_000 ? line.value !== `"${text.slice(0, 10_000).join('')}` : line.value !== `"${item}"`) off.push(`${at}: ${line.value.length} characters ${short(line.value)} for ${item.length} ${short(item)}`);
+    } else if (item instanceof Digits ? digits(line.value) !== digits(item.digits) : line.value !== plainOf(item)) off.push(`${at}: ${short(line.value)} for ${plainOf(item)}`);
+  }
+  return off;
+}
+/** Where two JSON values aren't one, numbers by their digits. */
+function jsonOff(got: Json | undefined, want: Json | undefined, path = ''): string[] {
+  if (isNested(got) && isNested(want) && Array.isArray(got) === Array.isArray(want)) {
+    const [a, b] = [got as Record<string, Json>, want as Record<string, Json>];
+    return [...new Set([...Object.keys(a), ...Object.keys(b)])].flatMap((key) => (b[key] === undefined && a[key] === null ? [] : jsonOff(a[key], b[key], `${path}.${key}`)));
+  }
+  const alike = got instanceof Digits && want instanceof Digits ? digits(got.digits) === digits(want.digits) : got === want;
+  return alike ? [] : [`${path}: ${short(got instanceof Digits ? got.digits : got)} for ${short(want instanceof Digits ? want.digits : want)}`];
+}
+
+/** L1: a JSON Lines file opened and rows of it read whole. */
+async function wholeJob({ page, file, diff, note }: Visit): Promise<void> {
+  const took = await openFile(page, PATHS[file], 'drop');
+  const { count: lines, lines: truth } = await linesOf(file);
+  if (numbered(await countOf(page)) !== lines) diff('its rows', `${await countOf(page)}, the file has ${lines} lines`);
+  await panel(page, 'log', true);
+  note(`open in ${took.toFixed(1)} s`, `${await facts(page)} | log: ${(await logText(page)).join(' / ').slice(0, 600)}`);
+  await panel(page, 'columns', false);
+  const columns = (await view(page)).columns;
+  const keys = [...new Set([...truth.values()].flatMap((line) => Object.keys(line)))];
+  if (JSON.stringify(columns.map(({ name }) => name)) !== JSON.stringify(keys)) diff('its columns', columns.map(({ name }) => name).join(', ').slice(0, 300));
+  note('its nested columns', columns.filter(({ name }) => [...truth.values()].some((line) => isNested(line[name]))).map(({ name, type }) => `${name} ${type.slice(0, 80)}`).join('; '));
+  let read = 0;
+  for (const [at, [row, line]] of [...truth].entries()) {
+    // Its nested cells in the table, where the page holds them whole.
+    if (at === 0 || file === 'long') {
+      await showRow(page, row);
+      for (const { name } of columns.filter(({ name }) => isNested(line[name]))) {
+        const cell = (await cellsOf(page, name)).get(row);
+        if (cell === undefined) diff(`row ${row + 1}'s ${name} cell`, 'not drawn');
+        else if (cell.length < 9_000) {
+          let value: Json | undefined;
+          try {
+            value = parsed(cell) as Json;
+          } catch {
+            diff(`row ${row + 1}'s ${name} cell`, `not JSON: ${short(cell)}`);
+            continue;
+          }
+          const off = jsonOff(value, line[name]);
+          if (off.length) diff(`row ${row + 1}'s ${name} cell`, off.slice(0, 4).join('; '));
+        }
+      }
+    }
+    await openRow(page, columns[0]!.name, row);
+    const fields = await rowTab(page);
+    if (fields.length !== columns.length) diff(`row ${row + 1} in the Row tab`, `${fields.length} fields for ${columns.length}`);
+    const plainOff = fields.flatMap(({ index, text }) => {
+      const { name } = columns[index]!;
+      const want = line[name];
+      if (isNested(want)) return [];
+      read++;
+      const right = want instanceof Digits ? digits(text) === digits(want.digits) : typeof want === 'string' ? text === [...want].slice(0, 10_000).join('') : text === plainOf(want);
+      return right ? [] : [`${name} ${short(text)} for ${short(plainOf(want))}`];
+    });
+    if (plainOff.length) diff(`row ${row + 1} read whole`, plainOff.join('; ').slice(0, 900));
+    for (const { index } of fields) {
+      const { name } = columns[index]!;
+      const want = line[name];
+      if (!isNested(want)) continue;
+      read++;
+      const title = `row ${row + 1}'s ${name}`;
+      const { tree, text, said, presses } = await wholeTree(page, index);
+      if (said.length) note(title, `no tree: ${said.join(' ')} (${text.length} characters drawn)`);
+      else {
+        const off = Object.keys(want).length || tree ? treeOff(tree, want) : /^no (items|fields)$/.test(text) ? [] : [`empty, drawn ${short(text)}`];
+        if (off.length) diff(`${title} as a tree`, `${off.length}: ${off.slice(0, 5).join('; ')}`);
+        if (at === 0 || file === 'long') note(title, `${presses} presses to open it whole`);
+      }
+      const field = page.locator(`#row-view [data-field="${index}"]`);
+      await field.hover();
+      const copied = await clipboard(page, () => field.getByRole('button', { name: 'Copy this value' }).click());
+      let copy: Json | undefined;
+      try {
+        copy = parsed(copied ?? '') as Json;
+      } catch {
+        // Past the tree's limit the page says its copy is the start alone.
+        (said.some((line) => /copies the first/.test(line)) ? note : diff)(`${title} copied`, `not JSON, ${copied?.length} characters: ${short(copied)}`);
+        continue;
+      }
+      const off = jsonOff(copy, want);
+      if (off.length) diff(`${title} copied`, `${off.length}: ${off.slice(0, 5).join('; ')}`);
+    }
+  }
+  note('read whole', `${truth.size} rows, ${read} values`);
+}
+
+/** A row of the Row tab against the file's `want`, by column: what's off. */
+async function rowOff(page: Page, columns: (Shown & { read: string })[], want: Text[]): Promise<Map<string, string>> {
+  const off = new Map<string, string>();
+  for (const { index, text } of await rowTab(page)) {
+    const value = want[index]!;
+    if (value !== null && value.length > 10_000 ? text !== value.slice(0, 10_000) : !same(text, value, columns[index]!.type)) off.set(columns[index]!.read, `${short(text)} for ${short(value)}`);
+  }
+  return off;
+}
+const orderOf = (by: string, direction: 'ASC' | 'DESC') => `${quoted(by)} IS NULL, coalesce(isnan(${quoted(by)}), false), ${quoted(by)} ${direction}, id`;
+
+/** L2: the balance of a label, nulls, and rows that repeat, typed. */
+async function labelsJob({ page, file, diff, note }: Visit, known: Record<string, Known>): Promise<void> {
+  await openFile(page, PATHS[file], 'picker');
+  await panel(page, 'log', false);
+  const { table } = known[file]!;
+  /** A question typed, its answer holding each of `want`'s counts. */
+  const ask = async (line: string, want: number[]) => {
+    const said = await act(page, line);
+    const counts = new Set(said.match(/[\d,]*\d/g) ?? []);
+    const missing = want.filter((n) => !counts.has(grouped(n)));
+    (missing.length ? diff : note)(line, `${said.replace(/\s+/g, ' ')}${missing.length ? `, the file's ${want.join(', ')}` : ''}`);
+  };
+  const one = async (sql: string) => Number((await oneOf(sql))[0]);
+  const balance = async (column: string, where = 'true') => (await rowsOf(`SELECT count(*) FROM ${table} WHERE ${where} GROUP BY ${quoted(column)} ORDER BY (${quoted(column)} IS NULL), 1 DESC`)).map(([n]) => Number(n));
+  await ask('top label', await balance('label'));
+  await ask('top category', await balance('category'));
+  for (const column of ['label', 'score', 'story', 'category']) {
+    await ask(`nulls ${column}`, [await one(`SELECT count(*) FROM ${table} WHERE ${quoted(column)} IS NULL`)]);
+    await ask(`distinct ${column}`, [await one(`SELECT count(DISTINCT ${quoted(column)}) FROM ${table}${column === 'score' ? ' WHERE NOT isnan(score)' : ''}`)]);
+  }
+  // Under a filter: the balance among the rows of one category.
+  await act(page, 'filter category = refusal');
+  await ask('top label', await balance('label', "category = 'refusal'"));
+  await act(page, 'clear all');
+  // Rows that repeat, over one column and over several together.
+  for (const columns of [['story'], ['ID_1'], ['label', 'category'], ['label', 'category', 'score', 'price']]) {
+    const sql = `SELECT count(*) AS n FROM ${table} GROUP BY ${columns.map(quoted).join(', ')} HAVING n > 1`;
+    const [groups, most] = (await oneOf(`SELECT count(*), max(n) FROM (${sql})`)).map(Number);
+    const refused = await opens(page, () => act(page, `duplicates ${columns.join(', ')}`));
+    if (refused !== null) {
+      diff(`duplicates of ${columns.join(', ')}`, refused);
+      continue;
+    }
+    const count = await countOf(page);
+    const first = (await cellsOf(page, 'count')).get(0);
+    if (numbered(count) !== groups || numbered(first ?? '') !== most) diff(`duplicates of ${columns.join(', ')}`, `${count}, the first ${first} times, the file has ${groups}, ${most} times`);
+    else note(`duplicates of ${columns.join(', ')}`, `${count}, the first ${first} times`);
+    await shut(page);
+  }
+}
+
+/** L3: the failures kept, the worst score first, stepped through. */
+async function failuresJob({ page, file, diff, note }: Visit, known: Record<string, Known>): Promise<void> {
+  await openFile(page, PATHS[file], 'picker');
+  await panel(page, 'log', false);
+  await panel(page, 'columns', false);
+  const { table, columns } = known[file]!;
+  const rows = (rest: string) => texts(columns.map((column) => column.read), `FROM ${table} WHERE label = 'bad' ${rest}`);
+  await cellMenu(page, 'label', 140);
+  await runItem(page, /^Keep rows with this value$/);
+  await until(page, async () => (await view(page)).filters?.length ?? 0, (n) => n === 1);
+  await rest(page);
+  for (const direction of ['asc', 'desc'] as const) {
+    const sorts = (await columnMenu(page, 'score')).filter((item) => item.startsWith('Sort '));
+    await runItem(page, new RegExp(`^${sorts[direction === 'asc' ? 0 : 1]!}`));
+    await until(page, async () => (await view(page)).sort?.direction, (now) => now === direction);
+    await rest(page);
+    // NaN first is known (PLAN.md, "Found"): said once, the rows then held to
+    // that order, so what else is wrong shows.
+    await showRow(page, 0);
+    const nanFirst = direction === 'desc' && (await cellsOf(page, 'score')).get(0) === 'NaN';
+    if (nanFirst) diff('the failures, largest score first', 'NaN leads');
+    const want = await rows(`ORDER BY ${nanFirst ? 'score DESC NULLS LAST, id' : orderOf('score', direction === 'asc' ? 'ASC' : 'DESC')}`);
+    if (numbered(await countOf(page)) !== want.length) diff(`the failures sorted ${direction}`, `${await countOf(page)}, the file has ${want.length}`);
+    await openRow(page, 'score', 0);
+    const off = new Map<string, { n: number; first: string }>();
+    const steps = 25;
+    for (let row = 0; row < steps; row++) {
+      if (row) await nextRow(page, row);
+      for (const [column, what] of await rowOff(page, columns, want[row]!)) off.set(column, { n: (off.get(column)?.n ?? 0) + 1, first: off.get(column)?.first ?? `row ${row + 1}: ${what}` });
+    }
+    for (const [column, { n, first }] of off) diff(`${steps} rows stepped through, score ${direction}: ${titled(column)}`, `${n} rows, ${first}`);
+    const scores = [...(await cellsOf(page, 'score')).entries()].sort(([a], [b]) => a - b).slice(0, 3).map(([, text]) => text);
+    note(`score ${direction}`, `${await countOf(page)}, ${scores.join(', ')}…`);
+    await panel(page, 'log', false);
+  }
+  // Without the scores that aren't there.
+  await act(page, 'filter score not null');
+  const kept = (await rows('AND score IS NOT NULL')).length;
+  if (numbered(await countOf(page)) !== kept) diff('the failures with a score', `${await countOf(page)}, the file has ${kept}`);
+}
+
+/** L4: the failures grouped by category, and one category's rows read. */
+async function categoriesJob({ page, file, diff, note }: Visit, known: Record<string, Known>): Promise<void> {
+  await openFile(page, PATHS[file], 'picker');
+  await panel(page, 'log', false);
+  await panel(page, 'columns', false);
+  const { table: from, columns } = known[file]!;
+  await act(page, 'filter label = bad');
+  const refused = await opens(page, () => act(page, { group: { keys: ['category'], summaries: ['count', 'avg(score)', 'min(score)', 'max(score)', 'median(price)'] } }));
+  if (refused !== null) return diff('the failures by category', refused);
+  const want = (await rowsOf(`SELECT category, count(*)::VARCHAR, avg(score)::VARCHAR, min(score)::VARCHAR, max(score)::VARCHAR, median(price)::VARCHAR FROM ${from} WHERE label = 'bad' GROUP BY 1 ORDER BY count(*) DESC, 1 NULLS LAST`)) as Text[][];
+  const got = await table(page, 10);
+  // `share` is the page's own column, beside the count.
+  got.delete('share');
+  if (got.size !== 6) return diff('the failures by category', `its columns: ${[...got.keys()].join(', ')}`);
+  const off = [...got.values()].flatMap((cells, at) => unlike(cells, want.map((row) => row[at]!), (got, want) => (at ? figured(got ?? undefined, want, at === 1 ? 'BIGINT' : 'DOUBLE') : got === (want ?? 'NULL'))) ?? []);
+  if (off.length) diff('the failures by category', off.join('; '));
+  note('the failures by category', [...got].map(([name, cells]) => `${name}: ${cells.join(', ')}`).join(' | '));
+  note('its totals', JSON.stringify(await totals(page)));
+  // The largest category's rows, the lowest score first.
+  const items = await cellMenu(page, 'category', 0);
+  const behind = await opens(page, () => runItem(page, /^Show [\d,]+ rows?$/));
+  if (behind !== null) return diff("a category's rows", `${behind}; ${items.join(', ')}`);
+  await act(page, 'sort score asc');
+  const rows = await texts(columns.map((column) => column.read), `FROM ${from} WHERE label = 'bad' AND category = ${literal(want[0]![0]!)} ORDER BY ${orderOf('score', 'ASC')}`);
+  if (numbered(await countOf(page)) !== rows.length) diff("a category's rows", `${await countOf(page)}, the file has ${rows.length}`);
+  await openRow(page, 'score', 0);
+  for (let row = 0; row < 8; row++) {
+    if (row) await nextRow(page, row);
+    const id = (await rowTab(page)).find(({ index }) => columns[index]!.read === 'id')!.text;
+    if (id !== rows[row]![columns.findIndex((column) => column.read === 'id')]) diff(`a category's row ${row + 1}`, `id ${id}`);
+  }
+}
+
+/** What the status bar says was read of a remote file. */
+const whereFrom = async (page: Page) => (await page.locator('footer [data-where-from]:visible').first().innerText({ timeout: STEP })).replace(/\s+/g, ' ');
+/** A dataset's rows natively: the small one downloaded once, the large one
+ *  read by range as DuckDB does. */
+const hubs = new Map<File, Promise<{ from: string; rows: number }>>();
+const hubTruth = (file: File) => {
+  if (!hubs.has(file))
+    hubs.set(
+      file,
+      (async () => {
+        const folder = mkdtempSync(join(tmpdir(), 'tycho-sweep-hub-'));
+        left.push(folder);
+        let from = '';
+        if (file === 'imdb') {
+          const answer = await fetch(PATHS.imdb);
+          if (!answer.ok) throw new Error(`the host answered ${answer.status}`);
+          const path = join(folder, 'imdb.parquet');
+          writeFileSync(path, Buffer.from(await answer.arrayBuffer()));
+          from = `read_parquet(${literal(path)})`;
+        } else {
+          await db.run(`SET extension_directory = ${literal(folder)}`);
+          await db.run('INSTALL httpfs');
+          await db.run('LOAD httpfs');
+          from = `read_parquet(${literal(PATHS[file])})`;
+        }
+        return { from, rows: Number((await oneOf(`SELECT count(*) FROM ${from}`))[0]) };
+      })(),
+    );
+  return hubs.get(file)!;
+};
+
+/** L5: a dataset on a hub, opened by its address. */
+async function hubJob({ page, file, diff, note }: Visit): Promise<void> {
+  const { from, rows } = await hubTruth(file);
+  const name = basename(PATHS[file]);
+  const type = async (line: string) => {
+    await waitMark(page, 'tycho:engine-locked', 0, TIMEOUT);
+    const input = page.locator('#first [role=combobox]');
+    await input.click();
+    await input.fill(line);
+    await input.press('Enter');
+  };
+  // As a visitor meets it: the address typed, the ask read, and allowed.
+  await type(PATHS[file]);
+  const allow = page.locator('[data-ask-allow]');
+  await allow.waitFor({ timeout: STEP });
+  note('the ask', (await page.locator('[data-ask]').first().innerText()).replace(/\s+/g, ' ').slice(0, 700));
+  await Promise.all([page.waitForURL((to) => to.hash.length > 1, { timeout: TIMEOUT }), allow.click()]);
+  await until(page, () => page.locator('footer [data-where-from]:visible').first().innerText({ timeout: 500 }).catch(() => ''), (text) => /Read from/.test(text), TIMEOUT);
+  note('allowed, and open', `${await whereFrom(page)}; ${await countOf(page)}`);
+  // The page with its probes, the switch still on. Left once what it reads
+  // is in: WebKit says a read cut off by leaving failed.
+  let last = '';
+  await until(page, async () => [last, (last = await whereFrom(page))], ([before, now]) => before === now && now !== '' && !/· 0(\.1)? of 21 /.test(now!), STEP);
+  // wait: fixed, no read begun in this span after the last
+  await page.waitForTimeout(2000);
+  await page.goto('about:blank');
+  await page.goto(url.href);
+  const started = Date.now();
+  await type(PATHS[file]);
+  await page.waitForFunction((name) => (globalThis as CheckGlobal).__tychoWorkbench?.state === 'open' && (globalThis as CheckGlobal).__tychoWorkbench!.name === name, name, { timeout: TIMEOUT, polling: 50 });
+  await panel(page, 'log', true);
+  const asked = page.locator('[data-rows-ask-text]');
+  const settledOr = async () => {
+    await until(page, async () => (await asked.count()) > 0 || (await page.evaluate(() => (globalThis as CheckGlobal).__tychoTable?.pending === 0 && !(globalThis as CheckGlobal).__tychoViews!.tasks.length)), Boolean, LONG);
+    if (await asked.count()) {
+      note('asked first', `${(await asked.innerText()).replace(/\s+/g, ' ')} [${(await page.locator('[data-rows-ask] button').allInnerTexts().catch(() => [])).join(', ')}]`);
+      return false;
+    }
+    await rest(page, LONG);
+    return true;
+  };
+  const shown = await settledOr();
+  note(`open in ${((Date.now() - started) / 1000).toFixed(1)} s`, `${await countOf(page)}; ${await whereFrom(page)}; log: ${(await logText(page)).join(' / ').slice(0, 400)}`);
+  if (numbered(await countOf(page)) !== rows) diff('its rows', `${await countOf(page)}, the file has ${rows}`);
+  const columns = (await rowsOf(`SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM ${from})`)) as [string, string][];
+  const read = (await view(page)).columns.map((column) => [column.name, column.type]);
+  if (JSON.stringify(read) !== JSON.stringify(columns)) diff('its columns', `${JSON.stringify(read)} for ${JSON.stringify(columns)}`);
+  if (!shown) return;
+  const cellsHeld = async (what: string, offset: number) => {
+    for (const [column, type] of columns.slice(0, 6)) {
+      const cells = [...(await cellsOf(page, column))].filter(([row]) => row >= offset).sort(([a], [b]) => a - b).slice(0, 8);
+      const want = await texts([column], `FROM (SELECT * FROM ${from} LIMIT 8 OFFSET ${cells[0]?.[0] ?? 0})`);
+      const off = unlike(cells.map(([, text]) => (text.length > 9_000 ? want[0]![0]! : text)), want.slice(0, cells.length).map((row) => row[0]!), (got, value) => (value !== null && value.length > 9_000) || same(got ?? undefined, value, type));
+      if (off || !cells.length) diff(`${what}: ${column}`, off ?? 'no cell drawn');
+    }
+    note(what, await whereFrom(page));
+  };
+  await cellsHeld('its first rows', 0);
+  await act(page, `jump ${rows}`, LONG).catch((error: Error) => note('jump to its end', error.message));
+  if (await settledOr()) await cellsHeld('its last rows', rows - 8);
+  await act(page, 'jump 1', LONG).catch(() => {});
+  // One row read whole.
+  const long = columns.find(([name]) => name === 'text')![0];
+  await openRow(page, long, 0);
+  const field = page.locator(`#row-view [data-field="${columns.findIndex(([name]) => name === long)}"]`);
+  await field.hover();
+  const copied = await clipboard(page, () => field.getByRole('button', { name: 'Copy this value' }).click(), TIMEOUT);
+  const [text] = await oneOf(`SELECT ${quoted(long)} FROM ${from} LIMIT 1`);
+  if (copied !== text) diff("its first row's text copied", `${copied?.length} characters for ${text?.length}`);
+  note('one row read whole', await whereFrom(page));
+  if (file === 'imdb') {
+    // The balance of its label, and its failures' text.
+    const said = await act(page, 'top label', LONG);
+    const balance = (await rowsOf(`SELECT count(*) FROM ${from} GROUP BY label ORDER BY 1 DESC`)).map(([n]) => grouped(Number(n)));
+    (balance.every((n) => said.includes(n)) ? note : diff)('top label', `${said.replace(/\s+/g, ' ')}, the file's ${balance.join(', ')}; ${await whereFrom(page)}`);
+    await act(page, 'filter label = 1', LONG);
+    const kept = (await oneOf(`SELECT count(*) FROM ${from} WHERE label = 1`))[0];
+    if (numbered(await countOf(page)) !== Number(kept)) diff('one label kept', `${await countOf(page)}, the file has ${kept}`);
+    if (await settledOr()) note('one label kept', `${await countOf(page)}; ${await whereFrom(page)}`);
+    await act(page, 'clear all', LONG);
+  }
+  if (file === 'fineweb') {
+    // What a look at its long text says before it reads it, unpressed.
+    await panel(page, 'columns', true);
+    const at = columns.findIndex(([name]) => name === long);
+    await page.click(`#columns button[data-column="${at}"]`);
+    // wait: fixed, whatever starts unasked is drawn by then
+    await page.waitForTimeout(1500);
+    note(`${long}'s profile`, `${(await page.locator('#columns [data-profile]').innerText({ timeout: 2000 }).catch(() => 'none')).replace(/\s+/g, ' ')}; ${await whereFrom(page)}`);
+    await page.click(`#columns button[data-column="${at}"]`);
+    await panel(page, 'columns', false);
+  }
+  // What a step over every row says before it reads it: on the large file,
+  // more than may be read unasked.
+  const by = columns.find(([, type]) => type !== 'VARCHAR')![0];
+  const said = await answerTo(page, `sort ${by} desc`, TIMEOUT).catch((error: Error) => error.message.slice(0, 300));
+  if (file === 'imdb') await rest(page, LONG);
+  // wait: fixed, an ask is drawn a frame or two after its command's answer
+  await page.waitForTimeout(1500);
+  note(`sort ${by} desc`, `${said.replace(/\s+/g, ' ')} | ${await noticeOf(page)} | ${(await page.locator('#tasks').innerText({ timeout: 1000 }).catch(() => '')).replace(/\s+/g, ' ')} | ${await whereFrom(page)}`);
+}
+
+/** `line` put in the command bar as a paste is, then Enter (unless not to). */
+async function paste(page: Page, line: string, enter = true): Promise<void> {
+  const input = page.locator('#command-bar [role=combobox]');
+  for (let tries = 0; !(await input.count()); tries++) {
+    if (tries === 5) throw new Error("the command bar didn't open");
+    await page.keyboard.press('ControlOrMeta+K');
+    await input.waitFor({ timeout: 2000 }).catch(() => {});
+  }
+  await input.focus();
+  await page.evaluate((text) => {
+    const input = document.querySelector<HTMLInputElement>('#command-bar [role=combobox]')!;
+    input.dispatchEvent(new ClipboardEvent('paste', { bubbles: true }));
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, text);
+    input.setSelectionRange(text.length, text.length);
+    input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste', data: text }));
+  }, line);
+  if (enter) await page.keyboard.press('Enter');
+}
+interface Told {
+  file: { name: string; kind: string; rows: number; columns: number };
+  columns: { n: number; name: string; cut?: true; type: string; min?: number | string; max?: number | string; nulls?: number }[];
+  sample?: { columns: string[]; rows: (string | null)[][] };
+}
+/** "Copy context" from Share, its text and the JSON of the file in it. */
+async function context(page: Page, rows: boolean): Promise<{ text: string; json: string; told: Told }> {
+  const item = `#share [data-share=${rows ? 'context-rows' : 'context'}]`;
+  await page.click('[data-share-open]');
+  await page.waitForSelector(item, { state: 'visible', timeout: STEP });
+  const text = await clipboard(page, () => page.click(item));
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#share', { state: 'detached', timeout: STEP });
+  if (text === null) throw new Error('no context on the clipboard');
+  const json = text.slice(text.indexOf('## The file\n')).split('----------\n')[1] ?? '';
+  return { text, json, told: JSON.parse(json) as Told };
+}
+
+/** An assistant's route: the context copied, and actions written from it
+ *  alone, each pasted in the bar. */
+async function pastedJob({ page, file, diff, note }: Visit, known: Record<string, Known>): Promise<void> {
+  await openFile(page, PATHS[file], 'picker');
+  await panel(page, 'log', false);
+  await panel(page, 'columns', false);
+  const { table: from, columns } = known[file]!;
+  const send = async (action: object, timeout = TIMEOUT) => {
+    const answer = await answerTo(page, JSON.stringify(action), timeout, (line) => paste(page, line));
+    // One refused leaves the bar open.
+    if (await page.locator('#command-bar [role=combobox]').count()) await page.keyboard.press('Escape');
+    await rest(page);
+    return answer.replace(/\s+/g, ' ');
+  };
+  let { json, told } = await context(page, false);
+  if (file === 'parquet')
+    for (const end = Date.now() + STEP; !told.columns.some((column) => column.min !== undefined) && Date.now() < end; ) ({ json, told } = await context(page, false));
+  note('the context', `${told.columns.length} columns, ${json.length} characters; ${told.columns.map((column) => `${column.n} ${short(column.name.slice(0, 24))} ${column.type}${column.min === undefined ? '' : ` ${column.min} to ${column.max}`}${column.nulls === undefined ? '' : `, ${column.nulls} null`}`).join('; ')}`);
+  if (told.file.rows !== ROWS || told.columns.length !== columns.length) diff('the context: its file', JSON.stringify(told.file));
+  for (const [at, column] of columns.entries()) {
+    const said = told.columns[at]!;
+    const title = `the context: ${titled(column.read)}`;
+    if (said.n !== at + 1 || (said.cut ? !column.read.startsWith(said.name.replace(/…$/, '')) : said.name !== column.read)) diff(title, `${said.n} ${short(said.name)}`);
+    if (said.nulls !== undefined && said.nulls !== column.nulls) diff(`${title}'s nulls`, `${said.nulls} for ${column.nulls}`);
+    // A number's own digits, as the JSON writes them.
+    const own = (parsed(json) as { columns: { min?: Digits | string; max?: Digits | string }[] }).columns[at]!;
+    for (const [end, want] of [[own.min, column.lo], [own.max, column.hi]] as const)
+      if (end !== undefined && want !== undefined && (end instanceof Digits ? digits(end.digits) !== digits(want) : end !== want)) diff(`${title}'s range`, `${end instanceof Digits ? end.digits : end} for ${want}`);
+  }
+  /** A column as an assistant writes it: its name, or its number if cut. */
+  const ref = (name: string) => {
+    const at = columns.findIndex((column) => column.read === name);
+    const said = told.columns[at]!;
+    return said.cut ? said.n : said.name;
+  };
+  // Every column named in an action: kept where it isn't NULL, and pinned.
+  for (const column of columns) {
+    const title = `pasted, ${titled(column.read)}`;
+    // The long name's column is past what may be pinned, and the page says so.
+    const wide = column.read === LONG_NAME;
+    const answer = await send({ actions: [{ filter: { column: ref(column.read), op: 'not null' } }, ...(wide ? [] : [{ pin: { column: ref(column.read) } }])] });
+    const at = await view(page);
+    const count = numbered(await countOf(page)) || 0;
+    if (at.filters?.length !== 1 || count !== ROWS - column.nulls) diff(title, `${await countOf(page)} for ${ROWS - column.nulls}: ${answer}`);
+    if (!wide && (await placed(page)).columns.find((shown) => shown.pinned)?.name !== column.read) diff(`${title}: pinned`, answer);
+    await send({ actions: [{ clear: 'all' }, ...(wide ? [] : [{ unpin: { column: ref(column.read) } }])] });
+  }
+  // One job of each kind.
+  const one = async (sql: string) => Number((await oneOf(sql))[0]);
+  const rowsAre = async (what: string, action: object, sql: string) => {
+    const answer = await send(action);
+    const want = await one(sql);
+    ((numbered(await countOf(page)) || 0) === want ? note : diff)(what, `${await countOf(page)} for ${want}: ${answer}`);
+  };
+  const says = async (what: string, action: object, want: number[]) => {
+    const answer = await send(action);
+    (want.every((n) => answer.includes(grouped(n))) ? note : diff)(what, `${answer}, the file's ${want.join(', ')}`);
+  };
+  const opened = async (what: string, action: object, want: number) => {
+    let answer = '';
+    const refused = await opens(page, async () => (answer = await send(action)));
+    if (refused !== null) return diff(what, `${refused} ${answer}`), false;
+    ((numbered(await countOf(page)) || 0) === want ? note : diff)(what, `${await countOf(page)} for ${want}: ${answer}; ${JSON.stringify(await totals(page)).slice(0, 300)}`);
+    return true;
+  };
+  await rowsAre('a month', { actions: [{ clear: 'all' }, { filter: { column: 'at', period: 'month', op: '=', value: '2025-03-01' } }] }, `SELECT count(*) FROM ${from} WHERE date_trunc('month', "at") = '2025-03-01'`);
+  await rowsAre('a value with a line break, sorted', { actions: [{ clear: 'all' }, { filter: { column: ref('say "hi"'), op: '=', value: 'line one\nline two' } }, { sort: { column: ref('line\nbreak'), direction: 'desc' } }, { hide: [ref('last, first'), 'nothing'] }, { jump: { row: 3 } }] }, `SELECT count(*) FROM ${from} WHERE "say ""hi""" = 'line one' || chr(10) || 'line two'`);
+  const third = (await cellsOf(page, 'id')).get(2);
+  const wanted = (await oneOf(`SELECT id FROM ${from} WHERE "say ""hi""" = 'line one' || chr(10) || 'line two' ORDER BY "line${'\n'}break" DESC, id LIMIT 1 OFFSET 2`))[0];
+  if (third !== wanted) diff('a value with a line break, sorted: its third row', `id ${third} for ${wanted}`);
+  await send({ show: 'all' });
+  await rowsAre('a value with a space after it', { actions: [{ clear: 'all' }, { filter: { column: 'city', op: 'in', value: ['NY ', 'New York'] } }] }, `SELECT count(*) FROM ${from} WHERE city IN ('NY ', 'New York')`);
+  await says('the most common', { actions: [{ clear: 'all' }, { top: { column: 'city' } }] }, [2500, 1500, 1000, 500]);
+  await says('the nulls', { nulls: { column: ref('note') } }, [1200]);
+  await says('the different values', { distinct: { column: ref(LONG_NAME) } }, [50]);
+  await send({ find: 'Ticket 42:' });
+  const found = await until(page, () => page.evaluate(() => document.querySelector('#find [role=status]')?.textContent ?? ''), (text) => /match|of \d/.test(text));
+  (/^(1 match|1 of 1)/.test(found) ? note : diff)('a text found', `${found}, the file has 1`);
+  if (await page.locator('#find').count()) await page.locator('#find').getByRole('button', { name: 'Close find' }).click();
+  if (await opened('repeated pairs', { duplicates: [ref('note'), 'select'] }, await one(`SELECT count(*) FROM (SELECT 1 FROM ${from} GROUP BY note, "select" HAVING count(*) > 1)`))) await send({ undo: {} });
+  const long = ref(LONG_NAME);
+  if (await opened('grouped by the long name', { group: { keys: [{ column: long }], summaries: ['count', 'sum(price)', 'max(line\nbreak)'] } }, 50)) {
+    if (await opened("one group's rows", { rows: [7] }, 120)) await send({ undo: {} });
+    await send({ undo: {} });
+  }
+  note('the long name in a summary', await send({ group: { keys: ['label'], summaries: [`sum(${told.columns[columns.findIndex((column) => column.read === LONG_NAME)]!.name})`] } }));
+  while ((await views(page)).length > 1) await send({ undo: {} });
+  if (await opened('a pivot', { group: { keys: ['label'], across: 'city', summaries: ['sum(price)'] } }, 3)) {
+    if (await opened("a pivot row's rows", { rows: ['good'] }, 4200)) await send({ undo: {} });
+    await send({ undo: {} });
+  }
+  if (file === 'csv') {
+    note('read as text', await send({ read: { columns: [{ column: 'order_no', as: 'text' }] } }));
+    await until(page, async () => (await view(page)).columns.find((column) => column.name === 'order_no')?.type, (type) => type === 'VARCHAR', LONG);
+    await rest(page, LONG);
+    await rowsAre('an id read as text', { filter: { column: 'order_no', op: '=', value: '99999999999999990005' } }, 'SELECT 1');
+    await send({ clear: 'all' });
+  }
+  const sql = await send({ sql: {} });
+  if (!/SELECT|FROM/.test(sql)) note('the view as SQL', sql.slice(0, 300));
+  const [saved] = await Promise.all([page.waitForEvent('download', { timeout: TIMEOUT }).catch(() => null), send({ export: 'csv' })]);
+  const path = await saved?.path();
+  if (!path) diff('saved as a CSV', `no file: ${await noticeOf(page)}`);
+  else {
+    const rows = await one(`SELECT count(*) FROM read_csv(${literal(path)}, header = true, all_varchar = true, quote = '"', escape = '"')`);
+    (rows === ROWS ? note : diff)('saved as a CSV', `${saved!.suggestedFilename()}, ${rows} rows`);
+  }
+  // With rows of the file in it: each cell the file's own.
+  const { told: withRows } = await context(page, true);
+  const five = await texts(columns.map((column) => column.read), `FROM ${from} LIMIT 5`);
+  for (const [at, column] of columns.entries()) {
+    // Its columns are the view's, in the view's order: a name cut is told
+    // by its start.
+    const place = withRows.sample?.columns.findIndex((name) => name === column.read || (name.length >= 100 && column.read.startsWith(name.replace(/…$/, '')))) ?? -1;
+    const off = unlike((withRows.sample?.rows ?? []).map((row) => row[place]!), five.map((row) => row[at]!), (got, want) => (want === null ? got === null : got != null && (same(got, want, column.type) || (got.length >= 100 && want.startsWith(got.replace(/…$/, ''))))));
+    if (off) diff(`the context's sample rows: ${titled(column.read)}`, off);
+  }
+}
+
 /** In each page before the app: each text the page writes to the clipboard,
  *  kept; and no save dialog, which a script can't answer: a file saved is a
  *  download. */
@@ -1976,13 +2627,85 @@ async function looks(job: string, name: string, phone: boolean, dark: boolean): 
     if (!phone) await panel(page, 'columns', false);
     else await page.waitForSelector('#log-sheet', { state: 'detached', timeout: STEP });
   };
+  const focusRow = async (name: string, row: number) => {
+    await cellMenu(page, name, row);
+    await runItem(page, /^Focus row in panel$/);
+    await rowSettled(page, row);
+  };
+  /** The places of L1 to L5 and of an assistant's route. */
+  const reads = async () => {
+    await step('a nested row', async () => {
+      await shut();
+      await look('nested-cells');
+      await focusRow('events', 0);
+      await look('nested-row');
+      await page.locator('#row-view [data-twist][aria-expanded=false]:visible').first().click();
+      await frames(page);
+      await page.locator('#row-view [data-nested-more]:visible').first().click();
+      await look('nested-open');
+      await shut();
+    });
+    await step('the failures', async () => {
+      await page.goto('about:blank');
+      await page.goto(url.href);
+      await openFile(page, PATHS.parquet, 'picker');
+      await act(page, { actions: [{ filter: { column: 'label', op: '=', value: 'bad' } }, { sort: { column: 'score', direction: 'asc' } }, { pin: { column: 'score' } }] });
+      await shut();
+      await look('failures');
+      await focusRow('story', 0);
+      await look('failure-row');
+      await nextRow(page, 1);
+      await look('failure-next');
+      await shut();
+    });
+    await step('by category', async () => {
+      const refused = await opens(page, () => act(page, { group: { keys: ['category'], summaries: ['avg(score)', 'max(score)'] } }));
+      if (refused !== null) throw new Error(refused);
+      await shut();
+      await look('categories');
+      await act(page, 'undo');
+      await act(page, 'clear all');
+    });
+    await step('the context', async () => {
+      await page.click('[data-share-open]');
+      await page.waitForSelector('#share [data-share=context]', { state: 'visible', timeout: STEP });
+      await clipboard(page, () => page.click('#share [data-share=context]'));
+      await look('context');
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('#share', { state: 'detached', timeout: STEP });
+    });
+    await step('a pasted action', async () => {
+      await paste(page, JSON.stringify({ actions: [{ clear: 'all' }, { filter: { column: 'say "hi"', op: '=', value: 'line one\nline two' } }, { sort: { column: 'line\nbreak', direction: 'desc' } }, { hide: ['last, first'] }] }), false);
+      await look('pasted');
+      await paste(page, JSON.stringify({ group: { keys: ['label'], summaries: [`sum(${LONG_NAME.slice(0, 120)})`] } }));
+      await look('pasted-refused');
+      for (let tries = 0; tries < 2; tries++) await page.keyboard.press('Escape');
+    });
+    await step('a hub', async () => {
+      await page.goto('about:blank');
+      await page.goto(url.href);
+      await waitMark(page, 'tycho:engine-locked', 0, TIMEOUT);
+      const input = page.locator('#first [role=combobox]');
+      await input.click();
+      await input.fill(PATHS.imdb);
+      await input.press('Enter');
+      await page.locator('[data-ask-allow]').waitFor({ timeout: STEP });
+      await look('hub-ask');
+      await Promise.all([page.waitForURL((to) => to.hash.length > 1, { timeout: TIMEOUT }), page.locator('[data-ask-allow]').click()]);
+      await until(page, () => countOf(page), (text) => text === '25,000 rows', TIMEOUT);
+      // wait: fixed, the first rows' read over the network, on a page with no probes
+      await page.waitForTimeout(3000);
+      await look('hub-open');
+    });
+  };
   page.on('pageerror', (error) => lines.push(`DIFF  ${where}: a page error: ${error.message}`));
   page.on('console', (message) => message.type() === 'error' && !(shooting && message.text().startsWith('Refused to apply a stylesheet')) && lines.push(`DIFF  ${where}: a console error: ${message.text().slice(0, 300)}`));
   try {
     await page.goto(url.href);
-    await openFile(page, PATHS.csv, 'picker');
+    await openFile(page, job === 'reads' ? PATHS.long : PATHS.csv, 'picker');
     await look('open');
-    if (job === 'answers') {
+    if (job === 'reads') await reads();
+    else if (job === 'answers') {
       const views = async () => {
         if (phone) await page.locator('header button[aria-label^="Views: "]:visible').click();
         else await panel(page, 'columns', true);
@@ -2177,6 +2900,12 @@ const JOBS: Record<string, { over: File[]; parts: number; run: (visit: Visit, kn
   group: { over: ['csv', 'parquet', 'gcat'], parts: 6, run: groupJob },
   back: { over: ['csv', 'parquet', 'gcat'], parts: 1, run: backJob },
   away: { over: ['csv', 'parquet', 'gcat'], parts: 1, run: awayJob },
+  whole: { over: ['embeddings', 'wide', 'long'], parts: 1, run: wholeJob },
+  labels: { over: ['parquet'], parts: 1, run: labelsJob },
+  failures: { over: ['parquet'], parts: 1, run: failuresJob },
+  categories: { over: ['parquet'], parts: 1, run: categoriesJob },
+  hub: { over: ['imdb', 'fineweb'], parts: 1, run: hubJob },
+  pasted: { over: ['csv', 'parquet'], parts: 1, run: pastedJob },
 };
 
 /** One job over one file in one engine, in a page of its own: its lines,
@@ -2234,16 +2963,16 @@ if (jobs.includes('cells'))
 for (const [job, { over, parts: split }] of Object.entries(JOBS)) {
   if (!jobs.includes(job)) continue;
   for (const file of over.filter((file) => files.includes(file))) {
-    if (!existsSync(PATHS[file])) {
+    if (!/^https:/.test(PATHS[file]) && !existsSync(PATHS[file])) {
       console.log(`skip  ${job}, ${basename(PATHS[file])}: not built`);
       continue;
     }
     // GCAT's and the 1 GB CSV's asks are few: one page.
     const parts = file === 'gcat' || file === 'x6' ? 1 : split;
-    for (const name of browsers) for (let part = 0; part < parts; part++) (file === 'x6' || (job === 'away' && name === 'webkit') ? alone : work).push(() => visit(job, file, name, part, parts));
+    for (const name of browsers) for (let part = 0; part < parts; part++) (file === 'x6' || file === 'embeddings' || file === 'wide' || (job === 'away' && name === 'webkit') ? alone : work).push(() => visit(job, file, name, part, parts));
   }
 }
-for (const walk of ['looks', 'answers'].filter((walk) => jobs.includes(walk))) {
+for (const walk of ['looks', 'answers', 'reads'].filter((walk) => jobs.includes(walk))) {
   if (shots) for (const name of browsers) for (const phone of [false, true]) for (const dark of [false, true]) work.push(() => looks(walk, name, phone, dark));
   else console.log(`skip  ${walk}: no --shots <folder>`);
 }
@@ -2257,7 +2986,7 @@ const run = (queue: (() => Promise<number>)[], pages: number) =>
       }
     }),
   );
-await run(work, 6);
+await run(work, Number(list('pages', ['6'])[0]));
 await run(alone, 1);
 if (left.length) console.log(`left: ${left.join(' ')}`);
 console.log(differ ? `${differ} differences` : "ok  every value is the file's");

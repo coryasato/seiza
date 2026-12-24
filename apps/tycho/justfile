@@ -243,12 +243,13 @@ deps-control:
     node {{root}}/shared-web/scripts/deps.ts --control
 
 # The app used as a visitor would over the messy file (`just tycho
-# messy-files`), the sample, and the 1 GB CSV, by hand (perf/sweep.ts): each
+# messy-files`), the sample, the 1 GB CSV, nested JSON Lines files, and two
+# files on a hub (over the network), by hand (perf/sweep.ts): each
 # job's counts and figures held to native DuckDB's in three browsers. A
 # difference is printed and fails it. Many minutes whole, so name what to run,
-# one sweep at a time; on the release build's preview. The exports it saves
-# stay in temp directories, listed at the end.
-# Flags: --jobs, --files, --browsers, --shots <folder>.
+# six pages at most over every sweep running; on the release build's preview.
+# The files it saves or fetches stay in temp directories, listed at the end.
+# Flags: --jobs, --files, --browsers, --pages n, --shots <folder>.
 sweep *args:
     node {{app_dir}}/perf/sweep.ts {{args}}
 

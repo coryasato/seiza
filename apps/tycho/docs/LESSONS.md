@@ -2456,3 +2456,12 @@ Results: no results note (Tycho records no measurements).
 - **A wait that can't end hides the answer already on the page.** A refused file was refused in 0.2 s, and the script waited five minutes for it to open. And two sweeps side by side made twelve pages, each twice as slow: the queue inside one sweep is the faster way.
 
 Results: no results note (Tycho records no measurements).
+
+## M42 part B, third session: rows read whole, failures, a hub, and an assistant's route (2026-12-23)
+
+- **A label no check reads can be wrong from the day it's built.** The Row tab's "of 6,000" under a filter that keeps 1,200 was on the screen of every check that steps through rows; each read the row and its values, and none the count beside them. Reading the screenshots found it.
+- **Holding a figure to DuckDB's own can agree on the wrong answer.** A mean of NaN matched native DuckDB's, so the job passed it. It was a fault only beside the profile of the same column, which leaves NaN out: two answers of the page to one question have to be held to each other too.
+- **A figure right on a small file says nothing on a large one.** The status bar's bytes read well on 21 MB, and stayed at 0 through 41 MiB of a 2.1 GB file. One decimal of the size's unit is 100 MB there.
+- **One busy machine made a slow file look like a fault.** A 302 MB JSON Lines file opened in 20 s alone and in 130 to 200 with five other pages working. The large files have the machine to themselves now.
+
+Results: no results note (Tycho records no measurements).

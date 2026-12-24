@@ -69,7 +69,7 @@ What's next for Tycho: milestone status, the next milestone's "done when" checks
 | M39 | Nested values: a list, an object, or an embedding read whole as a tree in the Row tab, and a nested column's own answer in each feature | Done 2026-12-22 |
 | M40 | Export as JSONL: a view written as JSONL, beside CSV and Parquet, every value in its own digits | Done 2026-12-22 |
 | M41 | Compressed JSONL and CSV files: a `.jsonl.gz` or a `.csv.gz` opened as the file inside it is, a chunk at a time | Done 2026-12-23 |
-| M42 | The sweep by hand, and a messy file: the whole app used as its people would, over odd values among others, before the mutation testing and the ship | Open, 2026-12-23: Part A done; Part B, B1 and B2 done, B3 next |
+| M42 | The sweep by hand, and a messy file: the whole app used as its people would, over odd values among others, before the mutation testing and the ship | Open, 2026-12-23: Part A done; Parts A and B done, every finding sorted; Part C next |
 | Later | The roadmap below, in order | Each item becomes a milestone when it's opened |
 
 **Closing a milestone:** every "done when" check passes; new decisions are in `docs/DECISIONS.md`; a `docs/LESSONS.md` entry is written; and the milestone's spec and evidence move from here to the end of `docs/milestones.md`, leaving one row above. Tycho records no measurements (root `docs/DECISIONS.md`, "Measurement protocol", 2026-11-17); what it still checks is in M11.
@@ -158,10 +158,12 @@ Opened 2026-12-23 from the roadmap's head. Planned in five parts, eight sessions
   *Done 2026-12-23:* `perf/sweep.ts`'s eight new jobs, each run in the three engines on the release build over the messy file (CSV, gzipped, Parquet), the sample, and the 1 GB CSV. None stopped, and none met a page or console error. The sample's jobs and the 1 GB file's differed nowhere in a final count or figure; the messy file's differences are the same in each engine but for a menu that is a race, and each is in "Found" with its cause. 204 screenshots taken, 17 places at two widths in both themes in each engine: Chromium's read place by place, Firefox's and WebKit's a sample of them beside it. The `cells` job, run again, finds Part A's seven columns and no other. Nothing in the app is changed.
 - [x] **B2. Q6 to Q9,** the same way: totals, groups, cells of a pivot, a view come back, and each exported file read back.
   *Done 2026-12-23:* four more jobs in `perf/sweep.ts` (`total`, `group`, `back`, `away`), each run to its end in the three engines on the release build, over the messy CSV, the messy Parquet file, and the sample, with no page or console error. Every column was totaled and copied, used as a key, summed up, and spread as a pivot; every view kept came back, and every link was followed by another visitor; 9 files a messy file and 6 of the sample were saved in each engine and read on native DuckDB, and the copied SQL was run there. The sample differs nowhere but in an emoji in a view's name. The messy file's differences are the same in each engine but for the last digits of a sum of doubles, and each is in "Found" with its cause where it was traced. 204 screenshots taken by a second walk (`answers`), 17 places at two widths in both themes in each engine: most of Chromium's places read, Firefox's and WebKit's a sample. Nothing in the app is changed. The paste into a spreadsheet is the owner's (Part D).
-- [ ] **B3. L1 to L5,** the same way, and one job of each kind driven by an assistant's route: "Copy context" over the messy file, its odd column names used in a pasted action.
-- [ ] **B4. "Found" is written and sorted by the owner** in forms, wrong values first.
+- [x] **B3. L1 to L5,** the same way, and one job of each kind driven by an assistant's route: "Copy context" over the messy file, its odd column names used in a pasted action.
+  *Done 2026-12-23:* six more jobs in `perf/sweep.ts` (`whole`, `labels`, `failures`, `categories`, `hub`, `pasted`), each run to its end in the three engines on the release build. L1: 13 rows of three JSON Lines files read whole in the Row tab, 436 nested values opened to their last line and copied, all the file's. L2 to L4 on the messy Parquet file: the labels' balance, nulls, and repeats; the failures sorted by score, 25 rows stepped through each way; and the failures by category, with the rows behind a group. L5: two Parquet files on huggingface.co (21 MB and 2.1 GB, pinned by commit), allowed, opened, and read at both ends with no differing value, 52 MiB of the larger fetched in all by a visit that also jumped through it. The assistant's route on the messy CSV and Parquet: the context copied, then each column used in a pasted filter and pin under the name the context gives it, with sorts, questions, a grouping, a pivot, a correction, and an export. The differences are the same in each engine, and each is in "Found". No page error; one console error came and went in WebKit on the hub's files ("Range request … failed", in 3 of 5 openings by the script, in none of 5 outside it), the files opening right each time, its cause not found. 156 screenshots by a third walk (`reads`), 13 places at two widths in both themes in each engine: Chromium's read place by place, Firefox's and WebKit's a sample. Nothing in the app is changed.
+- [x] **B4. "Found" is written and sorted by the owner** in forms, wrong values first.
+  *Done 2026-12-23:* every entry of "Found" sorted in 31 questions, one a cause, wrong values first: "Sorted", at the end of "Found". Most are *fixed here*, which is Part C's list; one is in "Bugs", two are on the roadmap after the first release, three are left as limits, and one is looked at again in D3.
 
-### Part C: what it found, fixed (one session, or more by what B finds)
+### Part C: what it found, fixed (three sessions proposed, by the three groups in "Sorted", then C2 and C3)
 
 - [ ] **C1. Each finding sorted *fixed here* is fixed and looked at again** in the three engines. A wrong value found over the messy file gets a check that fails without its fix. After the last fix, `perf/sweep.ts` runs whole again in the three engines, so a fix that broke another job is seen before Part D.
 - [ ] **C2. Which browser checks take the messy file from now on** is decided and built, from where B found faults: which of `perf/sweep.ts`'s jobs move into them, and whether the rest is kept as a check by hand or goes; `perf/CLAUDE.md` and `data/CLAUDE.md` say so. The checks each fix touches pass.
@@ -172,7 +174,7 @@ Opened 2026-12-23 from the roadmap's head. Planned in five parts, eight sessions
 - [ ] **D1. Every job in full once,** in Chrome at a wide window, the owner's real files among them. Claude gives each job as a short script of presses and writes down what the owner says.
 - [ ] **D2. The short list** four times: in Firefox and in Safari at a wide window, then in Chrome at a phone's width, and in Chrome in the other theme.
 - [ ] **D3. The checks earlier milestones left** that the local release build can answer (`just tycho preview` sends the Worker's policy and headers, and answers the switch), in Chrome, Firefox, and Safari:
-  - *From Trust:* the policy's header read in each browser's tools as the Connections section says to; a connection refused from the console and shown there (in Safari, one refused in DuckDB's worker not shown, as the section says); a real copy under the `Permissions-Policy`; and, with the switch on, a file on an `https:` host that sends each read on to a CDN (Hugging Face's `resolve`, L5's file), which no browser check runs.
+  - *From Trust:* the policy's header read in each browser's tools as the Connections section says to; a connection refused from the console and shown there (in Safari, one refused in DuckDB's worker not shown, as the section says); a real copy under the `Permissions-Policy`; and, with the switch on, a file on an `https:` host that sends each read on to a CDN (Hugging Face's `resolve`, L5's file), which no browser check runs. In Safari, that file with the console open: whether "Range request … failed" shows there, as it came and went in Playwright's WebKit (B3); if it does, it goes to "Bugs".
   - *From "Views kept on the device":* a private window in Chrome and in Safari, and each one's setting that blocks a site's data; views kept and found again after the browser was quit.
   - *From JSON Lines:* an eval log of the owner's own choosing opened and one row read, its nested values opened as trees in the Row tab (L1's); and the MIME type each browser gives a dropped `.jsonl` and `.ndjson` file.
 - [ ] **D4. Two jobs with a screen reader,** VoiceOver in Safari (Q3, then Q5): what is heard and where it goes silent, written down, as the evidence for E2's first question.
@@ -200,7 +202,7 @@ Opened 2026-12-23 from the roadmap's head. Planned in five parts, eight sessions
 - **"Keep rows with this value" keeps no row, and "Leave out" leaves out none, on four kinds of cell.** In the Parquet file, from the cell's own menu: a time of day (`clock`: 0 rows for 250), bytes (`bytes`, `abc`: 0 for 1,500), an interval (`span`: 0 for 1,500), and a timestamp in nanoseconds (`nanos`: 0 for 1,500). The page says "No row matches the filters", and "Leave out" shows all 6,000 rows as if it had worked. A group's "Show rows" fails the same way: "Show 250 rows" on `clock` and "Show 1,500 rows" on `nanos` open an empty view. The causes: the filter compares DuckDB's text with the text Tycho draws (the entry above), and a nanosecond's literal is written as a `TIMESTAMP`, which holds microseconds (`filter.rs`, `literal`).
 - **The rows between two dates leave out the last day, on a column of times.** `at`, from 2025-03-01 to 2025-03-31 in the filter editor: 720 rows, where March holds 744. The end is read as its midnight, and nothing says so. `period: month` keeps the 744, and a `DATE` column is right.
 - **NaN leads a sort, largest first, and `>=` keeps it.** `score` sorted down opens with 300 NaN, `last, first` with 750; `last, first >= 1` keeps 2,250 rows for 1,500, and `score >= 0.9` 900 for 600. The owner's rule is the other way (`docs/DECISIONS.md`, "Scope", 2026-12-23).
-- **A large CSV's profile says its sample is empty.** The 1 GB CSV (9.4 M rows), every column tried: "from a 2.2% sample", then "no values", "none in the sample", and "at least 0" distinct, for the 0.1 to 1 s until every row is read. The sample holds no rows: `TABLESAMPLE … (system, 42)` over a file's chunk tables starts each table from the same seed, so each short table skips the same blocks, often all of them. On native DuckDB, 200 tables of 47,000 rows gave 0 rows at that seed, and one table of as many gave 202,752. Where it isn't empty it's the same blocks of every chunk, so no fair sample. A Parquet file isn't touched; a JSON Lines file, read in chunks too, likely is, and wasn't tried.
+- **A large CSV's profile says its sample is empty.** The 1 GB CSV (9.4 M rows), every column tried: "from a 2.2% sample", then "no values", "none in the sample", and "at least 0" distinct, for the 0.1 to 1 s until every row is read. The sample holds no rows: `TABLESAMPLE … (system, 42)` over a file's chunk tables starts each table from the same seed, so each short table skips the same blocks, often all of them. On native DuckDB, 200 tables of 47,000 rows gave 0 rows at that seed, and one table of as many gave 202,752. Where it isn't empty it's the same blocks of every chunk, so no fair sample. A Parquet file isn't touched; a JSON Lines file, read in chunks too, takes the same path, and one of 3.5 M rows had a sample that wasn't empty: some 306,000 rows under "from a 5.8% sample", which would be 203,000 (Part B's third session).
 - **`1 month` and `30 days` are one group of 3,000 rows,** `duplicates` of `span`, drawn `<interval>` like the other two; its "Show rows" is empty, as above. DuckDB calls the two equal.
 - **A rounded id's filter keeps other ids' rows,** which is what the rounding in Part A's entry costs: Keep on one `order_no` of the CSV keeps 1,808 rows for 1, `unsigned`'s keeps all 6,000 for 600, `duplicates` of `order_no`, all different, finds 2 groups, and find has no match for an id copied from the file. The way out works: "Read as text…" from the column's menu gives every digit, and `undo` takes it back.
 - **The mean of whole numbers past 2^53 is drawn to its last digit, and the last few are wrong.** `line break`: 9,004,196,354,508,845 in one run and other last digits in the next, for 9,004,196,354,509,039. The mean adds doubles (`profile.rs`, `mean`).
@@ -244,11 +246,57 @@ Opened 2026-12-23 from the roadmap's head. Planned in five parts, eight sessions
 - **The totals row cuts the tails of its letters:** the `g` and `p` of "All 3 groups", at both widths and in both themes (`totals.tsx`, a line height of 1 with the overflow hidden).
 - **A CSV's money column sums to uneven decimals:** `sum(price)` reads `765` beside `747.0` and `747`, the doubles' last digits rounded away in some cells and not others. In the Parquet file, whose prices are decimals, every cell is right.
 
+**Seen in the page** (Part B's third session, 2026-12-23: L1 to L5 and an assistant's route on the release build; Chromium, Firefox, and WebKit alike unless said), wrong values first:
+
+- **The Row tab counts the file's rows, not the view's.** With 1,200 of 6,000 rows kept, its head reads "Row 1,200 of 6,000" on the last one, and in a grouping of 4 groups "Row 4 of 6,000". Next row stays on at the last row, and does nothing. The cause: `rowview.tsx` takes `state.file.rows` for both.
+- **A few NaN hide a group's mean and greatest.** The failures by category: `timeout`'s `avg(score)` and `max(score)` are NaN, where 60 of its 600 scores are NaN and the rest average 0.275 and reach 0.45; the totals row is NaN for both too. The profile of the same column leaves NaN out of its mean and says how many it holds. The owner's rule on a sort and a filter (`docs/DECISIONS.md`, "Scope", 2026-12-23) says NaN is no number to a visitor, and doesn't speak of a summary.
+- **`distinct score` answers 19 where the profile says 18:** the typed question counts NaN as a value (`catalog.rs`), the profile counts it apart.
+- **What's read of a large remote file is shown as 0.** On the 2.1 GB file the status bar says "Read from huggingface.co · 0 of 2.1 GB" with 41.3 MiB read, and "0.1" at 52: both figures are written in the size's unit, to one decimal (`remote.rs`, `of`). It is the figure that shows the file isn't downloaded whole.
+- **The same figure passes the file's own size:** "34 of 21 MB" after a sort of the smaller file. Bytes fetched twice are counted twice, under words that read as a part of the file.
+- **What Parts A and B found of a cell goes into what an assistant is given.** The context's sample rows hold `<interval>`, `-043-03-15`, `00:30:00.500000`, and the CSV's `unsigned` as 1.8446744073709552e19, and its `note` as null for `""`. Fixed where they're read, these go too.
+
+*A step refused or failed:*
+
+- **A column whose name the context cuts can't be used in a summary.** The context cuts a long name and says to write its number instead, which a filter, a sort, a pin, and a grouping's key take. In `sum(…)` neither works, and the cut name is refused with a suggestion that reads the same: `No column "a measurement … whose name go…". Did you mean "a measurement … whose name go…"?`
+
+*Shown wrongly, or in the way:*
+
+- **A remote column's profile says "reading every row…" while it waits to be told to.** `text` of the 2.1 GB file: that line, over "The exact profile reads text whole: about 2.1 GB from huggingface.co" and its button "Read about 2.1 GB". Nothing was read in the 12 s watched.
+- **"Focus row in panel" can cover the cell it was asked from.** On a desk with the panel closed, the menu of a cell in the right quarter of the table opens the Row tab over it: the row is marked, the cell is off the table's edge until the next step brings it back.
+- **One file's size in two units:** a sort refused on the hub's file says "Tycho sorts Parquet files up to 256.0 MiB: this one is 2.0 GiB", over a status bar that says 2.0 GiB of the file and "of 2.1 GB" of its read.
+
 **Expected from the code, and what became of it:**
 
 - **A Parquet export writes `30 days` as `1 month`:** seen in Part B's second session, and `-0.0` and `0.0` merge too. `DICTIONARY_SIZE_LIMIT 1` kept the intervals apart on native DuckDB.
 - **What a pivot puts in "Other" isn't what `README.md` says** ("Pivot limits"): seen. A whole number past 15 digits that fits 64 bits has a column (`group.rs`, `exact`): `line break` across gives 24 of them, `unsigned` all 10. An infinite number has none and is in "Other" with NaN, which the limits don't say. The cells and their rows are right, so it is the words to change, or the code.
-- **The ML engineer's "text length spread" and "outliers"** (`docs/personas.md`) **have no answer of their own:** the profile gives lengths for a list, never for text (`crate/src/profile/nested.rs`), and names no outlier. The research's catalog proposes both (`tycho-workbench.md`, the Text and Numbers rows), and no roadmap item holds them. Missing features, not faults: for the owner to place on the roadmap or leave.
+- **The ML engineer's "text length spread" and "outliers"** (`docs/personas.md`) **have no answer of their own:** the profile gives lengths for a list, never for text (`crate/src/profile/nested.rs`), and names no outlier. The research's catalog proposes both (`tycho-workbench.md`, the Text and Numbers rows), and no roadmap item held them. Missing features, not faults: placed after the first release (below).
+
+**Sorted** (B4, 2026-12-23, by the owner; each entry's cause is above). *Fixed here,* in an order Part C can take a session each:
+
+1. *How a value is read and written as text:*
+   - a CSV's infinite dates, and its dates before year 1 or past 9999 (one fixed `dateformat`);
+   - a CSV's whole numbers past 64 bits, kept as text and said so;
+   - a CSV's `""` kept apart from NULL;
+   - an interval, a date before year 1, bytes, and a time of day drawn in DuckDB's own text (the engine's reader, so `just observatory bytes` after it).
+2. *What a step does with it:*
+   - Keep, Leave out, and a group's "Show rows" on any value the table draws, NaN's group included;
+   - an end date without a time takes in its whole day;
+   - NaN last in a sort, kept by no comparison, and left out of every summary and of `distinct` (`docs/DECISIONS.md`, "Scope", 2026-12-23);
+   - a summary and its total in their column's own type;
+   - a large CSV's or JSON Lines file's sample drawn fairly across its chunks, its share said as read;
+   - the profile of a time with a zone, without ICU;
+   - a column's number taken inside a summary.
+3. *What the page draws:*
+   - the Row tab's count and Next row, by the view's rows, and "Focus row in panel" keeping its cell in view;
+   - what's read of a remote file, each figure in a unit of its own and one kind of unit, in words that hold past the file's size; and a profile that waits for its button said as waiting;
+   - `NY` and `NY `, an empty value, and a space told apart wherever values are listed, a pivot's headers among them;
+   - the mean, to the digits it can hold; a sum of doubles in one form, to 15 digits;
+   - a menu that opens again by itself, and a refusal's notice that stays through the next action;
+   - a grouping's first column at a phone's width, so its count shows; the group editor's lists, given a widest width;
+   - the totals row's letters, a summary's header with a line break, "1 value repeats" on NULL, and a joined emoji in a view's name;
+   - `README.md`'s words on what a pivot puts in "Other", and the three limits below.
+
+*"Bugs":* a pivot's JSONL that Tycho won't open, its columns differing by case alone. *After the first release:* a text column's lengths, and outliers. *Left, each to be named in `README.md`:* a CSV's times are read to the microsecond; values DuckDB calls equal are one (`30 days` and `1 month` in a group and a Parquet export, `-0.0` and `0.0` in a sort and an export); and a JSONL file's dates before year 1 or past 9999 beside infinite ones come back as times.
 
 ---
 
@@ -311,6 +359,8 @@ Built locally; production stays as deployed until its last item. The order is de
 18. **The first screen drawn again,** the owner's, 2026-12-19: the files with kept views in a section of the right panel, opened as a drawer from the first screen, since a list under the box suits a phone poorly; with it, whatever arrives after the first paint keeps moving nothing (`docs/DECISIONS.md`, "Scope", 2026-12-23, "The first screen's heading never moves"). Start 5's list is built as one piece so it can move. A design session first.
 19. **A remembered file handle,** placed here by the owner, 2026-12-19, to be decided again: in Chromium a kept file could open on one press. Its price, read at kept views (`docs/DECISIONS.md`, "Scope", 2026-12-19, "Not built…"): IndexedDB as a second store, the dialog and the drop changed to hand out a handle, a pointer to the visitor's disk kept on the device, and a permission asked on return; nothing in Firefox or Safari.
 20. **A file compressed with `zstd`** (`.jsonl.zst`), refused until then in its own words (`docs/DECISIONS.md`, "Scope", 2026-12-22). No browser tried decompresses it, so it takes a decoder in Tycho's wasm: which one, its bytes, and its speed are its research. Its reading is a compressed file's, with another inflater under it.
+21. **How long a text column's values are,** in its profile: the ML engineer's "text length spread" (`docs/personas.md`), which the sweep by hand found without an answer. A list's profile already says its lengths (`crate/src/profile/nested.rs`), and is how this one could be drawn. What is open: characters or tokens, and its cost on a remote file, whose text it would read whole.
+22. **Outliers:** a number column's values far from the rest, named in its profile with a way to their rows (`docs/personas.md`; the research's catalog, the Numbers row). What counts as one is decided first. Until then a column's extremes are found by a sort each way.
 
 ---
 
@@ -324,7 +374,11 @@ What a refusal says, not whether the file opens.
 
 - **A CSV whose first line is longer than DuckDB reads fills the first screen with it** (found 2026-12-23 by M41 part D; older than it): a header over 2 MB gives "Couldn't open long-field.csv: Invalid Input Error: CSV Error on Line: 1 Original Line: …", some 10,700 characters of the file and DuckDB's options. The sniff's error is passed on as it is (`csv.rs`, `first_chunk`), where a later chunk's goes through `csv::error_summary`. To do: the first chunk's too, and words for a line over the most DuckDB reads.
 
-### 2. Checks that fail on a busy machine
+### 2. A pivot's JSONL that Tycho won't open
+
+- **A pivot whose columns differ by case alone is written as JSONL and refused when it's opened again** (found 2026-12-23 by the sweep by hand): across `city`, `NY` and `ny` are two keys of one line, which `README.md` says a JSON Lines file can't have here. The same pivot's CSV and Parquet file open, DuckDB's reader adding `_1`. To decide: whether the export writes such names apart itself, and how, or says so before it writes.
+
+### 3. Checks that fail on a busy machine
 
 The checks' fault, not the page's.
 

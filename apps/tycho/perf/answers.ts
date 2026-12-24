@@ -9,16 +9,15 @@ import type { Page } from '@playwright/test';
 /** The most of a command the kept answer shows (`KEPT_COMMAND_MOST`). */
 const SHOWN_MOST = 300;
 
-/** Sends `line` as typed in the bar (`__tychoCommand`, `?bench`'s), and
- *  waits, up to `timeout`, for the answer to it: its words once it's no
- *  longer busy (a count, a question, a grouping landed). */
-export async function answerTo(page: Page, line: string, timeout: number): Promise<string> {
-  await page.evaluate((line) => {
-    // The answer there now, marked: the page draws each answer as an element
-    // of its own, so the same line sent twice is told apart.
-    document.querySelector('[data-last-answer] [data-reply] > span')?.setAttribute('data-before', '');
-    (globalThis as { __tychoCommand?: (text: string) => number }).__tychoCommand!(line);
-  }, line);
+/** Sends `line` as typed in the bar (`__tychoCommand`, `?bench`'s, or by
+ *  `send`), and waits, up to `timeout`, for the answer to it: its words once
+ *  it's no longer busy (a count, a question, a grouping landed). */
+export async function answerTo(page: Page, line: string, timeout: number, send?: (line: string) => Promise<void>): Promise<string> {
+  // The answer there now, marked: the page draws each answer as an element
+  // of its own, so the same line sent twice is told apart.
+  await page.evaluate(() => document.querySelector('[data-last-answer] [data-reply] > span')?.setAttribute('data-before', ''));
+  if (send) await send(line);
+  else await page.evaluate((line) => void (globalThis as { __tychoCommand?: (text: string) => number }).__tychoCommand!(line), line);
   const shown = line.length > SHOWN_MOST ? `${line.slice(0, SHOWN_MOST)}…` : line;
   const kept = () =>
     page.evaluate(() => {
