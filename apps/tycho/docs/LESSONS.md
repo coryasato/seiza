@@ -2447,3 +2447,12 @@ Results: no results note (Tycho records no measurements).
 - **The script was wrong as often as the page at first.** A name wider than the window, quotes past the native sniffer's rows, backslashes written twice, and groups by hand that listed only the first few each read as a fault. A difference was written down only once native DuckDB or a trace of its own showed it.
 
 Results: no results note (Tycho records no measurements).
+
+## M42 part B, second session: totals, groups, and files taken away (2026-12-23)
+
+- **A total can be wrong under cells that are right.** The totals row reads through a type of its own, a `DOUBLE` for any number, so 9223372036854775807 in a group is …808 under it. The checks of totals hold each to its rows on GCAT, whose numbers a double holds whole.
+- **A file Tycho writes isn't always one it reads back the same.** Each export read on native DuckDB was right but for two pairs of equal values; opened again in Tycho, it lost nanoseconds, a column's dates became times, and a pivot's JSONL was refused for keys that differ by case. The export's checks set the reading's options themselves, so only a round trip through the page shows it.
+- **Two equal values that print differently come apart anywhere.** `-0.0` turned to `0.0` in a sort's table in DuckDB-Wasm alone, and to neither in native DuckDB with the same SQL: the page's own bridge had to be asked.
+- **A wait that can't end hides the answer already on the page.** A refused file was refused in 0.2 s, and the script waited five minutes for it to open. And two sweeps side by side made twelve pages, each twice as slow: the queue inside one sweep is the faster way.
+
+Results: no results note (Tycho records no measurements).

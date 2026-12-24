@@ -69,7 +69,7 @@ What's next for Tycho: milestone status, the next milestone's "done when" checks
 | M39 | Nested values: a list, an object, or an embedding read whole as a tree in the Row tab, and a nested column's own answer in each feature | Done 2026-12-22 |
 | M40 | Export as JSONL: a view written as JSONL, beside CSV and Parquet, every value in its own digits | Done 2026-12-22 |
 | M41 | Compressed JSONL and CSV files: a `.jsonl.gz` or a `.csv.gz` opened as the file inside it is, a chunk at a time | Done 2026-12-23 |
-| M42 | The sweep by hand, and a messy file: the whole app used as its people would, over odd values among others, before the mutation testing and the ship | Open, 2026-12-23: Part A done; Part B, B1 done, B2 next |
+| M42 | The sweep by hand, and a messy file: the whole app used as its people would, over odd values among others, before the mutation testing and the ship | Open, 2026-12-23: Part A done; Part B, B1 and B2 done, B3 next |
 | Later | The roadmap below, in order | Each item becomes a milestone when it's opened |
 
 **Closing a milestone:** every "done when" check passes; new decisions are in `docs/DECISIONS.md`; a `docs/LESSONS.md` entry is written; and the milestone's spec and evidence move from here to the end of `docs/milestones.md`, leaving one row above. Tycho records no measurements (root `docs/DECISIONS.md`, "Measurement protocol", 2026-11-17); what it still checks is in M11.
@@ -156,7 +156,8 @@ Opened 2026-12-23 from the roadmap's head. Planned in five parts, eight sessions
 
 - [x] **B1. Q1 to Q5 done through the page** on the release build in Chromium, Firefox, and WebKit, over each job's files but the owner's: driven as a visitor would, every figure and count held to SQL written by hand on native DuckDB (never the app's own), and screenshots read at a wide window and at a phone's width, in both themes. The jobs are written as one script by hand, `perf/sweep.ts`, kept until this closes so a later part can run them again; what becomes of it is C2's.
   *Done 2026-12-23:* `perf/sweep.ts`'s eight new jobs, each run in the three engines on the release build over the messy file (CSV, gzipped, Parquet), the sample, and the 1 GB CSV. None stopped, and none met a page or console error. The sample's jobs and the 1 GB file's differed nowhere in a final count or figure; the messy file's differences are the same in each engine but for a menu that is a race, and each is in "Found" with its cause. 204 screenshots taken, 17 places at two widths in both themes in each engine: Chromium's read place by place, Firefox's and WebKit's a sample of them beside it. The `cells` job, run again, finds Part A's seven columns and no other. Nothing in the app is changed.
-- [ ] **B2. Q6 to Q9,** the same way: totals, groups, cells of a pivot, a view come back, and each exported file read back.
+- [x] **B2. Q6 to Q9,** the same way: totals, groups, cells of a pivot, a view come back, and each exported file read back.
+  *Done 2026-12-23:* four more jobs in `perf/sweep.ts` (`total`, `group`, `back`, `away`), each run to its end in the three engines on the release build, over the messy CSV, the messy Parquet file, and the sample, with no page or console error. Every column was totaled and copied, used as a key, summed up, and spread as a pivot; every view kept came back, and every link was followed by another visitor; 9 files a messy file and 6 of the sample were saved in each engine and read on native DuckDB, and the copied SQL was run there. The sample differs nowhere but in an emoji in a view's name. The messy file's differences are the same in each engine but for the last digits of a sum of doubles, and each is in "Found" with its cause where it was traced. 204 screenshots taken by a second walk (`answers`), 17 places at two widths in both themes in each engine: most of Chromium's places read, Firefox's and WebKit's a sample. Nothing in the app is changed. The paste into a spreadsheet is the owner's (Part D).
 - [ ] **B3. L1 to L5,** the same way, and one job of each kind driven by an assistant's route: "Copy context" over the messy file, its odd column names used in a pasted action.
 - [ ] **B4. "Found" is written and sorted by the owner** in forms, wrong values first.
 
@@ -218,10 +219,35 @@ Opened 2026-12-23 from the roadmap's head. Planned in five parts, eight sessions
 - **At a phone's width the counts of `duplicates` are off the screen's edge.** `duplicates city` at 390 px: the value's column takes half the table, and the count beside it, which is the answer, shows its bar and no number until the table is scrolled sideways.
 - **"1 value repeats · find duplicates" on a column whose values are all different,** the one repeated "value" being NULL (`story`, 60 nulls beside 5,940 distinct).
 
-**Expected from the code, not yet seen in the page:**
+**Seen in the page** (Part B's second session, 2026-12-23: Q6 to Q9 on the release build; Chromium, Firefox, and WebKit alike unless said), wrong values first:
 
-- **A Parquet export likely writes `30 days` as `1 month`:** DuckDB's Parquet writer keys a dictionary by the value, and merges two it calls equal; `DICTIONARY_SIZE_LIMIT 1` kept them apart on native DuckDB. Whether `-0.0` and `0.0` merge too isn't tried. For Q9.
-- **What a pivot puts in "Other" isn't what `README.md` says** ("Pivot limits"), by the code: a whole number past 15 digits that fits 64 bits has a column (`group.rs`, `exact`), and an infinite number has none. For Q7, and the words or the code to change.
+- **The totals row rounds a whole number past 2^53, under groups that show it whole.** `max(line break)` by `label`: the group reads 9223372036854775807 and the total under it 9223372036854775808. `sum(line break)` totals `5.40161739306997e19` for 54016173930699723920, and `unsigned`'s least and greatest in the Parquet file are both `1.844674407371e19`. The cause: a summary of a number is declared a `DOUBLE` whatever its column (`group.rs`, `result_type`), and the total is cast to it. The same type refuses a filter typed on that column: `= 9223372036854775807` "isn't a number".
+- **A CSV's nanoseconds are cut to microseconds, with nothing said.** `2025-03-01 08:30:00.123456789` opens as `…123456`, and `…000000001` as no fraction at all; three rows of a CSV show it. Tycho's own CSV and JSONL exports write `nanos` whole, so a file it wrote opens again without them (3,150 of 4,200 rows). No limit names it.
+- **A Parquet export writes `30 days` as `1 month`, and `0.0` as `-0.0`.** Of the 4,200 rows exported, 1,050 of `span` and 510 of `last, first`: DuckDB's writer merges two values it calls equal, as expected below.
+- **A sort draws `-0.0` as `0.0`,** and so do a copy and a CSV or JSONL export of the sorted view (510 of the 4,200 rows filtered and sorted). The sort's own table holds it so: `ORDER BY` the column and then the row's number, in DuckDB-Wasm; a sort without the number keeps it, and native DuckDB keeps it either way. The two are equal, so no count or figure moves.
+- **A JSONL export's column of dates opens again as times** where it holds dates before year 1 or past 9999 beside infinite ones: `odd day` is a `TIMESTAMP`, `2025-03-01 00:00:00`. A plain date column (`day`) comes back a date.
+- **What Part A found of a cell goes with it into a copy, a group, and a file.** Copied, an interval is `<interval>` and a date before year 1 `-043-03-15`. In the CSV, grouping by `order_no` gives 2 groups for 6,000 and by `unsigned` 1 for 10, their `distinct` says the same, and each exported file holds the rounded ids (`99999999999999980000`). `note`'s empty strings are in NULL's group (2,400 rows for 1,200). In the Parquet file `span` has 3 groups for 4, `distinct` 2 for 3. Fixed where they're read, all of these go.
+
+*A step refused or failed:*
+
+- **"Show 1 row" on a group of zoned times is offered, then refused:** `"2025-01-01 19:30:00 UTC" isn't a time "at" holds`, as Keep is (above). A pivot of the same column by month opens its rows.
+- **A group of NaN offers no way to its rows:** 750 rows in `last, first`, and the menu has no "Show rows" and no reason why.
+- **A pivot exported as JSONL can be a file Tycho won't open:** across `city`, its keys `NY` and `ny` differ by case alone, so it is refused, in plain words. The limit is documented for a file that comes in, not for one Tycho writes. The same pivot's CSV opens with `ny_1` and `NY_1_1` for `ny` and `NY `, its Parquet with `ny_1`.
+
+*Shown wrongly, or in the way:*
+
+- **The group editor's lists of columns are as wide as the longest column's name.** With the 200-character name, "Key", "The column", and "Pivot column" open a list 1,330 px wide over the table at a desk, and at a phone it runs off the screen's right edge. The list has no widest width (`toolbar.tsx`, `Select.Popup`).
+- **A pivot's `NY` and `NY ` are two headers drawn alike,** and the cell's menu heads both `city = NY`, where the same menu's last line quotes it (`city = "NY "`). A value of one space (`note`) is a header drawn as nothing. The owner's rule is that they are told apart.
+- **A summary's header is cut at its column's line break:** `sum(line` and `max(line`, with no ellipsis, where a cell shows a break as `¶`.
+- **A cell's menu opens again by itself** after its "Show rows" view is closed, on wide pivots (17 times in each browser's run): the race above, from a cell this time.
+- **An emoji in a view's name comes apart when the view comes back,** kept or by a link: `👨‍👩‍👧` returns as three people. A name from outside has its joiners taken out (`remote.rs`, `shown_text`), which is right for a stranger's text; the visitor's own kept name takes the same road.
+- **The totals row cuts the tails of its letters:** the `g` and `p` of "All 3 groups", at both widths and in both themes (`totals.tsx`, a line height of 1 with the overflow hidden).
+- **A CSV's money column sums to uneven decimals:** `sum(price)` reads `765` beside `747.0` and `747`, the doubles' last digits rounded away in some cells and not others. In the Parquet file, whose prices are decimals, every cell is right.
+
+**Expected from the code, and what became of it:**
+
+- **A Parquet export writes `30 days` as `1 month`:** seen in Part B's second session, and `-0.0` and `0.0` merge too. `DICTIONARY_SIZE_LIMIT 1` kept the intervals apart on native DuckDB.
+- **What a pivot puts in "Other" isn't what `README.md` says** ("Pivot limits"): seen. A whole number past 15 digits that fits 64 bits has a column (`group.rs`, `exact`): `line break` across gives 24 of them, `unsigned` all 10. An infinite number has none and is in "Other" with NaN, which the limits don't say. The cells and their rows are right, so it is the words to change, or the code.
 - **The ML engineer's "text length spread" and "outliers"** (`docs/personas.md`) **have no answer of their own:** the profile gives lengths for a list, never for text (`crate/src/profile/nested.rs`), and names no outlier. The research's catalog proposes both (`tycho-workbench.md`, the Text and Numbers rows), and no roadmap item holds them. Missing features, not faults: for the owner to place on the roadmap or leave.
 
 ---
