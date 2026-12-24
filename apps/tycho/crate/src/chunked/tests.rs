@@ -466,3 +466,22 @@ fn a_compressed_files_size_is_a_fact_once_its_load_ends() {
         "212.0 MiB unzipped before it stopped"
     );
 }
+
+/// A sample's windows: each read from the tables it falls in, by their own
+/// row numbers.
+#[test]
+fn a_samples_windows_are_read_from_their_chunks() {
+    let mut chunks = Chunks::new(OwnNames::of(&[ColumnInfo::new("n", "BIGINT")]));
+    chunks.push(table(1, 0), 100);
+    chunks.push(table(1, 1), 100);
+    let sql = chunks.windows_sql(vec![10..20, 95..105]);
+    assert_eq!(sql.matches("SELECT 0 + rowid").count(), 2, "{sql}");
+    assert_eq!(sql.matches("SELECT 100 + rowid").count(), 1, "{sql}");
+    for range in [
+        "rowid >= 10 AND rowid < 20",
+        "rowid >= 95 AND rowid < 100",
+        "rowid >= 0 AND rowid < 5",
+    ] {
+        assert!(sql.contains(range), "{range}: {sql}");
+    }
+}

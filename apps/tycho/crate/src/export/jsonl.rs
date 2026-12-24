@@ -53,9 +53,6 @@ pub fn line_sql(columns: &[Column]) -> String {
     let fields = columns.iter().map(|column| {
         let value = quote_identifier(&column.sql);
         let value = match types::read(&column.data_type) {
-            Some((Type::Number(Number::Float), _)) if column.grouped => {
-                float_sql(&value, &pointed_sql(&value))
-            }
             Some((kind, _)) => value_sql(&value, &kind, 0),
             None => string_sql(&value),
         };

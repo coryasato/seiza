@@ -178,7 +178,6 @@ fn writes() -> Vec<Json> {
             sql: name.clone(),
             label: name,
             data_type,
-            grouped: false,
         })
         .collect();
     let rows = format!("SELECT * FROM read_parquet({})", string_literal(&path));

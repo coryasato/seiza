@@ -504,6 +504,9 @@ pub struct TableCalls {
     /// under their SQL names (`crate::nested::replace`), none where no
     /// column is nested.
     pub texts: Option<String>,
+    /// What a sort of each of its columns orders by, by index
+    /// (`crate::view_rows::ViewRows::set_sorted`).
+    pub sorted: Vec<crate::filter::Sorted>,
     /// A grouped view's: the page draws its totals row under the table,
     /// laid out from the table's layout and scroll (its probes on).
     pub totals: bool,
@@ -520,6 +523,7 @@ impl TableCalls {
     ) {
         table.delegate_mut().set_shade(self.shade);
         table.delegate_mut().set_texts(self.texts);
+        table.delegate_mut().set_sorted(self.sorted);
         table.delegate_mut().set_names(self.sql);
         table.set_columns(self.columns, cx);
         table.set_order(self.order, cx);
@@ -541,6 +545,7 @@ impl TableCalls {
             cx.notify();
         }
         table.delegate_mut().set_texts(self.texts);
+        table.delegate_mut().set_sorted(self.sorted);
         if columns {
             table.set_columns(self.columns, cx);
         }
@@ -727,6 +732,19 @@ impl Controller {
                     .map(|(info, name)| ColumnInfo::new(name.clone(), info.data_type.clone()))
                     .collect(),
             ),
+        }
+    }
+
+    /// What a sort of column `index` orders by.
+    pub(crate) fn sorted_as(&self, index: usize) -> crate::filter::Sorted {
+        use crate::filter::Sorted;
+        let column = &self.file[index];
+        if crate::filter::floating(column) {
+            Sorted::Floats
+        } else if column.data_type == "INTERVAL" && matches!(self.of, Some(Of::Grouping(_))) {
+            Sorted::Intervals
+        } else {
+            Sorted::Plain
         }
     }
 
@@ -1333,6 +1351,9 @@ impl Controller {
                 .map(|info| info.name.clone())
                 .collect(),
             texts: crate::nested::replace(&self.sql_columns()),
+            sorted: (0..self.columns().len())
+                .map(|index| self.sorted_as(index))
+                .collect(),
             totals: matches!(self.of, Some(Of::Grouping(_))),
         }
     }
@@ -2082,7 +2103,7 @@ mod tests {
         assert!(controller.set_sort(Some((3, Direction::Desc))));
         assert_eq!(
             controller.where_sql().unwrap().unwrap(),
-            r#"("mass" >= 90) AND (contains(lower("name"), lower('it''s')))"#
+            r#"("mass" >= 90 AND NOT isnan("mass")) AND (contains(lower("name"), lower('it''s')))"#
         );
         assert_eq!(
             controller.sort_keys(),

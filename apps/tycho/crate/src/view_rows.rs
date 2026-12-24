@@ -789,6 +789,9 @@ pub struct ViewRows<Q, R: Runner> {
     /// What a page reads in place of some columns: a `REPLACE` of the
     /// host's, written into every page's `SELECT *` ([`ViewRows::set_texts`]).
     texts: Option<String>,
+    /// What a sort of each column orders by, by index
+    /// ([`ViewRows::set_sorted`]).
+    sorted: Vec<crate::filter::Sorted>,
     filter: Option<Filtered>,
     order: Option<Ordered<R>>,
     /// The copies it shares with the host's other views.
@@ -847,6 +850,7 @@ impl<Q: RowSource + Clone + 'static, R: Runner> ViewRows<Q, R> {
             settings,
             columns,
             texts: None,
+            sorted: Vec::new(),
             filter: None,
             order: None,
             copies: Copies::default(),
@@ -897,6 +901,13 @@ impl<Q: RowSource + Clone + 'static, R: Runner> ViewRows<Q, R> {
     /// are. Pages already read are kept.
     pub fn set_texts(&mut self, texts: Option<String>) {
         self.texts = texts;
+    }
+
+    /// What a sort of each column orders by, by index: NaN last both ways,
+    /// a grouping's intervals by length (`docs/DECISIONS.md`, "Scope",
+    /// 2026-12-23). Its values by default.
+    pub fn set_sorted(&mut self, sorted: Vec<crate::filter::Sorted>) {
+        self.sorted = sorted;
     }
 
     /// What a page reads in place of some columns ([`ViewRows::set_texts`]).
@@ -2209,14 +2220,15 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
         let Some(name) = self.columns.get(key.column) else {
             return Err(SortRefused::new("There's no such column"));
         };
-        let direction = match key.direction {
-            SortDirection::Ascending => "ASC",
-            _ => "DESC",
-        };
+        let order = crate::filter::order_sql(
+            &quote_identifier(name),
+            key.direction != SortDirection::Ascending,
+            self.sorted.get(key.column).copied().unwrap_or_default(),
+        );
         Ok(CopyOf {
             rows,
             filter: filter.cloned(),
-            order: format!("{} {direction} NULLS LAST, {ROW}", quote_identifier(name)),
+            order: format!("{order}, {ROW}"),
         })
     }
 

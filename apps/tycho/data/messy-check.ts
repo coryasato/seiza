@@ -59,6 +59,12 @@ function where([op, value]: Shown['filters'][number], type: string): string {
   if (op === '!=') return `${v} IS DISTINCT FROM ${of(one)}`;
   if (op === 'in') return `${v} IN (${list.map(of).join(', ')})`;
   if (op === 'not in') return `v IS NULL OR ${v} NOT IN (${list.map(of).join(', ')})`;
+  // An end that is a date alone, over times, takes in its whole day.
+  const day = (text: string) => type.startsWith('TIMESTAMP') && /^\d{4}-\d\d-\d\d$/.test(text);
+  const after = (text: string) => `(${lit(text)}::DATE + 1)::${type}`;
+  if (op === 'between' && day(list[1]!)) return `v >= ${of(list[0]!)} AND v < ${after(list[1]!)}`;
+  if (op === '<=' && day(one)) return `v < ${after(one)}`;
+  if (op === '>' && day(one)) return `v >= ${after(one)}`;
   if (op === 'between') return `${v} BETWEEN ${of(list[0]!)} AND ${of(list[1]!)}`;
   // No comparison keeps NaN, which DuckDB counts over every number.
   return `${v} ${op} ${of(one)}${type === 'DOUBLE' ? ' AND NOT isnan(v)' : ''}`;

@@ -157,7 +157,7 @@ Everything runs in one browser tab, and the engine (DuckDB-Wasm, a 32-bit wasm b
 
 - **At most 24 columns of values,** the rest one "Other" column: a pivot's memory grows with its rows times its columns (about 20 bytes a cell; 1.57 M rows at 24 columns take about 0.8 GiB of DuckDB's), and 24 holds a day's hours and two years by month.
 - **One value** a pivot; several, and a value as its share, are later.
-- **A value Tycho can't write as a literal is counted in "Other",** never a column of its own: text holding a NUL character, a date before year 1 or past 9999, a NaN, a decimal or a whole number past 15 digits, a time finer than a microsecond.
+- **A value Tycho can't write as a literal is counted in "Other",** never a column of its own: text holding a NUL character, a date before year 1 or past 9999, NaN, a decimal or a whole number past 15 digits, a time finer than a microsecond.
 - **A cell whose rows all hold NULL reads NULL,** and a `distinct`'s or a `count(col)`'s reads 0: the stored table can't tell it from a cell with no rows, so it offers no "Show rows".
 - **A pivot's values carried in a command are checked against the column:** two the column compares as one (`1` and `1.0`) are one, and a period's value that isn't its period's start (`2024-03-15` by month) is refused.
 

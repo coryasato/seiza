@@ -106,6 +106,10 @@ pub trait Paged {
     /// (`ViewRows::set_texts`).
     fn set_texts(&mut self, _texts: Option<String>) {}
 
+    /// What a sort of each of its columns orders by from now on, by index
+    /// (`ViewRows::set_sorted`).
+    fn set_sorted(&mut self, _sorted: Vec<crate::filter::Sorted>) {}
+
     /// Its columns' SQL names, by index, are `names` now: columns added
     /// after the file's own (a JSON Lines file's late keys,
     /// `crate::view::Controller::retype`), which a sort and a find name by
@@ -120,6 +124,10 @@ impl<R: Runner> Paged for Rows<R> {
 
     fn set_texts(&mut self, texts: Option<String>) {
         self.query.set_texts(texts);
+    }
+
+    fn set_sorted(&mut self, sorted: Vec<crate::filter::Sorted>) {
+        self.query.set_sorted(sorted);
     }
 
     fn set_names(&mut self, names: Vec<String>) {
@@ -1512,6 +1520,7 @@ pub fn new(
         shade,
         sql,
         texts,
+        sorted,
         totals,
         ..
     } = view;
@@ -1530,6 +1539,7 @@ pub fn new(
     );
     Paged::set_shade(&mut delegate, shade);
     Paged::set_texts(&mut delegate, texts);
+    Paged::set_sorted(&mut delegate, sorted);
     let filtered = delegate.view().filtered();
     let mut table = RowTable::new(delegate, columns, rows, paging_for(remote, filtered), cx)
         .with_activity(seiza_tall_table::ActivityOptions::new(

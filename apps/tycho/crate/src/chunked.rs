@@ -413,34 +413,47 @@ impl Chunks {
     /// as `crate::view_rows::ROW`: each chunk table that holds some of
     /// them, read by its own row numbers, so a range reads only its chunks.
     pub fn numbered_sql(&self, rows: Option<Range<u64>>) -> String {
+        self.ranges_sql(std::slice::from_ref(&rows))
+    }
+
+    /// The rows of each of `windows` in one relation, as
+    /// [`Chunks::numbered_sql`] writes one range's: a sample's
+    /// (`crate::profile::sample_windows`).
+    pub fn windows_sql(&self, windows: Vec<Range<u64>>) -> String {
+        self.ranges_sql(&windows.into_iter().map(Some).collect::<Vec<_>>())
+    }
+
+    fn ranges_sql(&self, ranges: &[Option<Range<u64>>]) -> String {
         use crate::view_rows::ROW;
 
         let row = &self.names.row;
-        let parts: Vec<String> = self
-            .tables
-            .iter()
-            .filter_map(|(table, start, count, held)| {
-                let condition = match &rows {
-                    None => String::new(),
-                    Some(rows) => {
-                        let from = rows.start.max(*start);
-                        let to = rows.end.min(start + count);
-                        if from >= to {
-                            return None;
+        let of_table = |rows: &Option<Range<u64>>| {
+            let rows = rows.clone();
+            self.tables
+                .iter()
+                .filter_map(move |(table, start, count, held)| {
+                    let condition = match &rows {
+                        None => String::new(),
+                        Some(rows) => {
+                            let from = rows.start.max(*start);
+                            let to = rows.end.min(start + count);
+                            if from >= to {
+                                return None;
+                            }
+                            format!(
+                                " WHERE {row} >= {} AND {row} < {}",
+                                from - start,
+                                to - start
+                            )
                         }
-                        format!(
-                            " WHERE {row} >= {} AND {row} < {}",
-                            from - start,
-                            to - start
-                        )
-                    }
-                };
-                Some(format!(
-                    "SELECT {start} + {row} AS {ROW}, {} FROM {table}{condition}",
-                    self.projection(*held, *start)
-                ))
-            })
-            .collect();
+                    };
+                    Some(format!(
+                        "SELECT {start} + {row} AS {ROW}, {} FROM {table}{condition}",
+                        self.projection(*held, *start)
+                    ))
+                })
+        };
+        let parts: Vec<String> = ranges.iter().flat_map(of_table).collect();
         if parts.is_empty() {
             return match self.tables.first() {
                 Some((table, .., held)) => format!(

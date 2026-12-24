@@ -375,7 +375,6 @@ mod tests {
             sql: "v".into(),
             label: "v".into(),
             data_type: data_type.into(),
-            grouped: false,
         }
     }
 

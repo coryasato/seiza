@@ -685,7 +685,6 @@ fn print_line_checks() {
             sql: "v".into(),
             label: "v".into(),
             data_type: data_type.clone(),
-            grouped: false,
         }];
         let copy = copy_sql(
             &format!("SELECT {value} AS v"),
@@ -753,7 +752,6 @@ fn print_held_estimates() {
                 sql: label.clone(),
                 label: label.clone(),
                 data_type: data_type.clone(),
-                grouped: false,
             })
             .enumerate()
             .collect();

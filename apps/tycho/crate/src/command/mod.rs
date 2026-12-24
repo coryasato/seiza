@@ -429,7 +429,7 @@ fn json_column(value: &serde_json::Value) -> Option<Result<Name, String>> {
 
 impl Step {
     /// Every column's name the step holds, to name a column written as its
-    /// number ([`plan`]): a summary's has no number, and is left out.
+    /// number ([`plan`]), a summary's among them.
     pub(crate) fn names_mut(&mut self) -> Vec<&mut Name> {
         match self {
             Self::Pin(name) | Self::Unpin(name) => vec![name],
@@ -440,10 +440,19 @@ impl Step {
             | Self::Sort { column, .. }
             | Self::Ask { column, .. }
             | Self::Clear(Clear::Filter(column)) => vec![column],
-            Self::Group { keys, across, .. } => keys
+            Self::Group {
+                keys,
+                across,
+                summaries,
+            } => keys
                 .iter_mut()
                 .map(|key| &mut key.column)
                 .chain(across.iter_mut().map(|across| &mut across.column))
+                .chain(
+                    summaries
+                        .iter_mut()
+                        .filter_map(|summary| summary.column.as_mut()),
+                )
                 .collect(),
             Self::Read(changes) => changes
                 .iter_mut()
@@ -738,7 +747,8 @@ pub fn filter_line(
     let op = Op::read(op)?;
     let values: Vec<String> = values
         .iter()
-        .map(|value| value_written(&crate::filter::typed_value(info, value)))
+        .enumerate()
+        .map(|(at, value)| value_written(&crate::filter::typed_in(info, op, at, value)))
         .collect();
     Some(format!(
         "filter {} {op}{}",
@@ -1085,6 +1095,13 @@ pub fn parse(text: &str) -> Parsed {
     if too_long(text) {
         return Parsed::Error(TOO_LONG.into());
     }
+    parse_pressed(text)
+}
+
+/// [`parse`] for the line of a press (a menu's "Keep rows with this
+/// value", a group's "Show rows"), of any length: Tycho wrote it whole
+/// from a value the table drew, and no key reads it.
+pub(crate) fn parse_pressed(text: &str) -> Parsed {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return Parsed::Empty;
@@ -2751,9 +2768,15 @@ fn json_summaries(
                         {
                             return Err(format!("{} isn't a summary: {form}.", said(text)));
                         }
+                        // Digits are its number, as another part's are,
+                        // unless a column is named so (`plan`).
+                        let number = column
+                            .parse::<usize>()
+                            .ok()
+                            .filter(|number| *number >= 1 && number.to_string() == column);
                         out.push(SummaryWritten {
                             function,
-                            column: Some(Name::bare(column)),
+                            column: Some(number.map_or_else(|| Name::bare(column), Name::numbered)),
                         });
                     }
                     None if text.trim().eq_ignore_ascii_case("count") => out.push(SummaryWritten {
@@ -4138,6 +4161,21 @@ mod tests {
         assert_eq!(
             cut_words(&format!("No column {}. Did you mean x?", "a".repeat(70))),
             format!("No column {}…. Did you mean x?", "a".repeat(WORD_MOST)).replace("….", "…")
+        );
+    }
+
+    /// Keep on a story of 30,000 characters: a press's line is Tycho's own.
+    #[test]
+    fn a_presss_line_has_no_longest() {
+        let story = "long ".repeat(6000);
+        let columns = [seiza_duckdb::sql::ColumnInfo::new("story", "VARCHAR")];
+        let line = filter_line(&columns, 0, "=", std::slice::from_ref(&story)).unwrap();
+        assert_eq!(parse(&line), Parsed::Error(TOO_LONG.into()));
+        let Parsed::Action { steps, .. } = parse_pressed(&line) else {
+            panic!("a press's line is read");
+        };
+        assert!(
+            matches!(&steps[..], [Step::Filter { value: Given::Typed(words), .. }] if *words == [story])
         );
     }
 

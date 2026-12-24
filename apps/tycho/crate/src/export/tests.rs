@@ -59,7 +59,6 @@ fn column(sql: &str, label: &str, data_type: &str) -> Column {
         sql: sql.into(),
         label: label.into(),
         data_type: data_type.into(),
-        grouped: false,
     }
 }
 
@@ -472,7 +471,7 @@ fn the_view_as_sql_reads_the_file_by_its_name() {
         as_sql(&view, &file(), &FileRead::Parquet).unwrap(),
         format!(
             "SELECT \"name\", \"mass_kg\", \"orbit\" FROM read_parquet('gcat.parquet') WHERE {} \
-             ORDER BY \"mass_kg\" DESC NULLS LAST",
+             ORDER BY isnan(\"mass_kg\") NULLS LAST, \"mass_kg\" DESC NULLS LAST",
             view.where_sql().unwrap().unwrap()
         )
     );
@@ -651,6 +650,32 @@ fn a_grouped_view_as_sql_is_its_grouping_then_its_filters_and_order() {
         )),
         "{sql}"
     );
+}
+
+/// Its table holds an interval's text: sorted by length, exported as text.
+#[test]
+fn a_grouping_by_an_interval_sorts_it_by_length() {
+    use crate::filter::{Direction, Sorted};
+    let file = [ColumnInfo::new("span", "INTERVAL")];
+    let grouping = Grouping::new(vec![Key::column("span")], Vec::new(), Vec::<Filter>::new());
+    let of = grouping.columns(&file).unwrap();
+    assert_eq!(of[0].data_type, "INTERVAL");
+    let source = || source(SourceKind::Parquet, "spans.parquet");
+    let mut view = Controller::made_of(source(), &of, Of::Grouping(grouping));
+    assert_eq!(view.sorted_as(0), Sorted::Intervals);
+    assert_eq!(columns(&view)[0].data_type, "VARCHAR");
+    view.set_sort(Some((0, Direction::Asc)));
+    let sql = as_sql(&view, &file, &FileRead::Parquet).unwrap();
+    assert!(
+        sql.ends_with(
+            "ORDER BY TRY_CAST(\"span\" AS INTERVAL) ASC NULLS LAST, \"count\" DESC, \
+             \"span\" NULLS LAST"
+        ),
+        "{sql}"
+    );
+    // The file's own column holds intervals.
+    let view = Controller::of_file(source(), &file);
+    assert_eq!(view.sorted_as(0), Sorted::Plain);
 }
 
 #[test]

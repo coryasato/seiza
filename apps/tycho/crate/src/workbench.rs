@@ -5705,7 +5705,11 @@ impl Workbench {
         use crate::command::{Parsed, Step, plan};
         use crate::log::Reply;
 
-        let parsed = crate::command::parse(text);
+        let parsed = if origin == Origin::Click {
+            crate::command::parse_pressed(text)
+        } else {
+            crate::command::parse(text)
+        };
         if parsed == Parsed::Empty {
             return;
         }

@@ -215,7 +215,8 @@ impl Entry {
 
     /// Its SQL for `column` over the rows in view of `scan`, exact: one
     /// row for `nulls` (`n`, `nulls`, `nonfinite`) and `distinct` (`n`,
-    /// `present`, `distinct_values`); for `top`, a row a value, most first,
+    /// `present`, `distinct_values`, and `nan`, which is no value of the
+    /// count: `docs/DECISIONS.md`, "Scope", 2026-12-23); for `top`, a row a value, most first,
     /// `count` at most (`n`, `present`, `distinct_values`, `v`, `c`), or
     /// one with no value when there's none.
     pub fn sql(&self, scan: &Scan, column: &ColumnInfo, count: u64) -> String {
@@ -233,7 +234,7 @@ impl Entry {
         // A nested column's different values are its different texts, as a
         // grouping by it has them.
         let rows = scan.kept(&match self.which {
-            Which::Nulls => name,
+            Which::Nulls => crate::profile::time_sql(name, column),
             _ => crate::nested::key_sql(&name, column),
         });
         match self.which {
@@ -250,8 +251,14 @@ impl Entry {
                     "SELECT count(*) AS n, count(*) FILTER (v IS NULL) AS nulls, {nonfinite} AS nonfinite FROM ({rows})"
                 )
             }
+            Which::Distinct if crate::filter::floating(column) => format!(
+                "SELECT count(*) AS n, count(v) AS present, \
+                 count(DISTINCT v) FILTER (NOT isnan(v)) AS distinct_values, \
+                 count(*) FILTER (isnan(v)) AS nan FROM ({rows})"
+            ),
             Which::Distinct => format!(
-                "SELECT count(*) AS n, count(v) AS present, count(DISTINCT v) AS distinct_values FROM ({rows})"
+                "SELECT count(*) AS n, count(v) AS present, count(DISTINCT v) AS distinct_values, \
+                 0 AS nan FROM ({rows})"
             ),
             // Grouped once, the values ranked by their own type's order
             // among ties and written as text after.
@@ -310,11 +317,22 @@ impl Entry {
             Which::Distinct => {
                 let present = count(result, 0, 1).map_err(unreadable)?;
                 let distinct = count(result, 0, 2).map_err(unreadable)?;
+                let nan = count(result, 0, 3).map_err(unreadable)?;
+                let nulls = rows - present;
+                let besides = match (nulls, nan) {
+                    (_, 0) => nulls_besides(nulls),
+                    (0, nan) => format!(" and {} NaN", format_count(nan)),
+                    (nulls, nan) => format!(
+                        ", {} null{}, and {} NaN",
+                        format_count(nulls),
+                        if nulls == 1 { "" } else { "s" },
+                        format_count(nan)
+                    ),
+                };
                 Answer::text(format!(
-                    "{} distinct value{}{} · {of}",
+                    "{} distinct value{}{besides} · {of}",
                     format_count(distinct),
                     if distinct == 1 { "" } else { "s" },
-                    nulls_besides(rows - present)
                 ))
             }
             Which::Duplicates => unreachable!("answered above"),
@@ -550,7 +568,7 @@ mod tests {
 
     #[test]
     fn distinct_counts_values_and_says_the_nulls_besides() {
-        let answer = |n, present, distinct| {
+        let with_nan = |n, present, distinct, nan| {
             named("distinct")
                 .read(
                     "x",
@@ -558,11 +576,22 @@ mod tests {
                         ("n", ints(&[n])),
                         ("present", ints(&[present])),
                         ("distinct_values", ints(&[distinct])),
+                        ("nan", ints(&[nan])),
                     ]),
                 )
                 .unwrap()
                 .text
         };
+        let answer = |n, present, distinct| with_nan(n, present, distinct, 0);
+        // NaN is no value of the count, and is said beside it.
+        assert_eq!(
+            with_nan(10, 10, 6, 3),
+            "6 distinct values and 3 NaN · 10 rows in view"
+        );
+        assert_eq!(
+            with_nan(10, 9, 1, 3),
+            "1 distinct value, 1 null, and 3 NaN · 10 rows in view"
+        );
         assert_eq!(
             answer(29_118, 29_118, 2_369),
             "2,369 distinct values · 29,118 rows in view"

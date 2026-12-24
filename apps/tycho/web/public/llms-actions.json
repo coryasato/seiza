@@ -148,7 +148,7 @@
         "filter"
       ],
       "additionalProperties": false,
-      "description": "filter: keep the rows that match. \"op\" is one of = != > >= < <= between (a number, a date, or a timestamp), contains, starts (text, case ignored), in, not in (a list), is null, not null (no value). A true-or-false column takes =, !=, and the two nulls. A date is written \"2026-03-31\", a timestamp \"2026-03-31 14:05\". With \"period\", a date is compared by the period it falls in, written as the period's first day. Filters add up: each new one narrows the rows the last one kept."
+      "description": "filter: keep the rows that match. \"op\" is one of = != > >= < <= between (a number, a date, or a timestamp), contains, starts (text, case ignored), in, not in (a list), is null, not null (no value). A true-or-false column takes =, !=, and the two nulls. A date is written \"2026-03-31\", a timestamp \"2026-03-31 14:05\". Over timestamps, an end that is a date alone (<=, >, the second of between) takes in its whole day. With \"period\", a date is compared by the period it falls in, written as the period's first day. Filters add up: each new one narrows the rows the last one kept."
     },
     "sort": {
       "type": "object",

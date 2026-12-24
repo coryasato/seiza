@@ -23,6 +23,9 @@
 // - **A filter's `=` and a list tell case and spaces apart; `contains` and
 //   `starts` ignore case; `!=` and `not in` keep the NULLs**
 //   (`crate/src/filter.rs`, `Filter::sql`).
+// - **An end written as a date alone takes in its whole day** in a column of
+//   times (the same day): `between`'s second, `<=`'s, and `>`'s, which
+//   starts after it.
 // - **A group is one text:** `NY`, `ny`, and `NY ` are three. Groups come
 //   most rows first, ties by value, NULL after its ties.
 // - **A profile leaves NaN and the infinities out of its figures and counts
@@ -227,7 +230,12 @@ export const EXPECTED: Shown[] = [
     name: 'at', type: 'TIMESTAMP WITH TIME ZONE', cells: { 1: '2025-01-01 00:30:00 UTC', 2: '2025-01-01 01:30:00 UTC', 6000: '2025-09-07 23:30:00 UTC' },
     nulls: 0, distinct: 6000, lo: '2025-01-01 00:30:00+00', hi: '2025-09-07 23:30:00+00', median: '2025-05-06 00:00:00+00',
     groups: [['2025-01-01 00:30:00 UTC', 1], ['2025-01-01 01:30:00 UTC', 1]], asc: [1, 2, 3], desc: [6000, 5999, 5998],
-    filters: [['between', ['2025-03-01', '2025-03-31T23:59'], 744]], pivot: { month: true, columns: 9, null: 0, other: 0 },
+    // An end that is a date alone takes in its whole day; its midnight
+    // written out doesn't.
+    filters: [
+      ['between', ['2025-03-01', '2025-03-31'], 744], ['between', ['2025-03-01', '2025-03-31T23:59'], 744], ['between', ['2025-03-01', '2025-03-31 00:00'], 720],
+      ['<=', '2025-01-02', 48], ['<=', '2025-01-02 00:00', 24], ['>', '2025-09-06', 24], ['<', '2025-01-02', 24], ['>=', '2025-09-07', 24],
+    ], pivot: { month: true, columns: 9, null: 0, other: 0 },
   },
   {
     // Seven, two, and one in ten blocks of 20 rows.

@@ -9,7 +9,6 @@ fn column(sql: &str, label: &str, data_type: &str) -> Column {
         sql: sql.into(),
         label: label.into(),
         data_type: data_type.into(),
-        grouped: false,
     }
 }
 
@@ -75,19 +74,13 @@ fn a_flat_value_is_written_by_its_type() {
     assert!(json.contains(string), "{json}");
 }
 
-/// A grouping calls `min` of a `DECIMAL(2,2)` a `DOUBLE`, and its table
-/// holds the decimal, whose text is `.10`.
+/// A `DECIMAL(2,2)`'s text is `.10`, which JSON doesn't read: it gets its
+/// zero, a grouping's `min` of one too, and a float doesn't pay for it.
 #[test]
-fn a_groupings_number_is_written_with_its_zero() {
-    let of = |grouped| {
-        line_sql(&[Column {
-            grouped,
-            ..column("v", "v", "DOUBLE")
-        }])
-    };
-    assert!(of(true).contains("isfinite(\"v\") THEN regexp_replace("));
-    assert!(of(true).contains("isnan(\"v\") THEN '\"NaN\"'"));
-    assert!(!of(false).contains("regexp_replace("));
+fn a_decimals_number_is_written_with_its_zero() {
+    let of = |data_type: &str| line_sql(&[column("v", "v", data_type)]);
+    assert!(of("DECIMAL(2,2)").contains("regexp_replace("));
+    assert!(!of("DOUBLE").contains("regexp_replace("));
     assert_eq!(Measure::of("DOUBLE").bytes(".10"), 4);
     assert_eq!(Measure::of("DECIMAL(2,2)").bytes("-.05"), 5);
 }

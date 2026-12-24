@@ -94,6 +94,9 @@ pub struct Scan {
     /// Whether it's a grouping's table, which holds a nested key as its
     /// text under the type it was grouped from.
     grouped: bool,
+    /// The sample of a source kept in several tables, as a relation of its
+    /// own, and its rows ([`Scan::sampled`]); none for one DuckDB samples.
+    sample: Option<(String, u64)>,
 }
 
 impl Scan {
@@ -104,6 +107,7 @@ impl Scan {
             rows,
             condition: None,
             grouped: false,
+            sample: None,
         }
     }
 
@@ -115,6 +119,7 @@ impl Scan {
             rows,
             condition: None,
             grouped: false,
+            sample: None,
         }
     }
 
@@ -125,6 +130,15 @@ impl Scan {
             grouped: true,
             ..Self::relation(sql, rows)
         }
+    }
+
+    /// Its sample is `sql`'s `rows` rows ([`sample_windows`]), read in place
+    /// of DuckDB's own: a `TABLESAMPLE` over a union of tables draws from
+    /// each on its own, so a chunk could give none or most of the sample
+    /// (`docs/DECISIONS.md`, "Scope", 2026-12-23).
+    pub fn sampled(mut self, sql: &str, rows: u64) -> Self {
+        self.sample = Some((format!("({sql})"), rows));
+        self
     }
 
     /// The view's filters, as `filter::where_sql` writes them.
@@ -146,6 +160,9 @@ impl Scan {
         if self.rows <= SMALL_ROWS {
             return None;
         }
+        if let Some((_, rows)) = &self.sample {
+            return Some(*rows as f64 / self.rows as f64 * 100.0);
+        }
         let percent = SAMPLE_ROWS as f64 / self.rows as f64 * 100.0;
         // Two significant figures, rounded up, at least 0.01%.
         let scale = 10f64.powi(1 - percent.log10().floor() as i32);
@@ -156,14 +173,14 @@ impl Scan {
     /// the source sampled at `percent` if given. A `CASE`, never a `WHERE`
     /// on the source: see the module's note.
     fn rows_sql(&self, column: &str, percent: Option<f64>) -> String {
-        let sample = percent
-            .map(|percent| format!(" TABLESAMPLE {percent}% (system, {SEED})"))
-            .unwrap_or_default();
-        format!(
-            "SELECT {column} AS v, {} AS k FROM {}{sample}",
-            self.keep(),
-            self.from
-        )
+        let from = match (percent, &self.sample) {
+            (None, _) => self.from.clone(),
+            (Some(_), Some((sample, _))) => sample.clone(),
+            (Some(percent), None) => {
+                format!("{} TABLESAMPLE {percent}% (system, {SEED})", self.from)
+            }
+        };
+        format!("SELECT {column} AS v, {} AS k FROM {from}", self.keep())
     }
 
     /// `value` as `v` for every row in view: the source read whole, the
@@ -209,6 +226,29 @@ impl Scan {
     }
 }
 
+/// The rows of one of a sample's windows: one of DuckDB's vectors.
+const WINDOW_ROWS: u64 = 2_048;
+
+/// The windows of rows a sample of `rows` rows reads, in order: about
+/// [`SAMPLE_ROWS`] in all, one window in each equal part of the rows, at a
+/// place in it that moves from part to part (a fixed one would read the
+/// same rows of a file that repeats at the parts' length), so every
+/// stretch of the file weighs the same, however its tables fall. The same
+/// every time.
+pub fn sample_windows(rows: u64) -> Vec<std::ops::Range<u64>> {
+    let parts = SAMPLE_ROWS.div_ceil(WINDOW_ROWS).min(rows);
+    (0..parts)
+        .map(|part| {
+            let (from, to) = (part * rows / parts, (part + 1) * rows / parts);
+            let free = (to - from).saturating_sub(WINDOW_ROWS);
+            // The golden ratio's multiples fall evenly over a part.
+            let place = (part as f64 * 0.618_033_988_749_895).fract();
+            let start = from + (free as f64 * place) as u64;
+            start..to.min(start + WINDOW_ROWS)
+        })
+        .collect()
+}
+
 /// How a profile reads a column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Read {
@@ -239,7 +279,32 @@ fn value_sql(scan: &Scan, column: &ColumnInfo, read: Read) -> String {
     match read {
         Read::Values if column.data_type != "VARCHAR" => format!("CAST({name} AS VARCHAR)"),
         Read::Nested => nested::value_sql(column, scan.grouped),
+        Read::Numeric { time: true } => time_sql(name, column),
         _ => name,
+    }
+}
+
+/// `operand`, a value of `column`, with a zoned time as its UTC
+/// `TIMESTAMP`: `epoch` and `isfinite` of a `TIMESTAMPTZ` are the ICU
+/// extension's, which DuckDB-Wasm doesn't have. Any other value as it is.
+pub(crate) fn time_sql(operand: String, column: &ColumnInfo) -> String {
+    if column.data_type == ZONED {
+        format!("CAST({operand} AS TIMESTAMP)")
+    } else {
+        operand
+    }
+}
+
+const ZONED: &str = "TIMESTAMP WITH TIME ZONE";
+
+/// `end`, a figure that is one of `column`'s values, as the text DuckDB
+/// writes of the column's type: a zoned time's, read as its UTC time
+/// ([`time_sql`]), says so again.
+fn text_sql(end: &str, zoned: bool) -> String {
+    if zoned {
+        format!("CAST({end} AS VARCHAR) || '+00'")
+    } else {
+        format!("CAST({end} AS VARCHAR)")
     }
 }
 
@@ -260,6 +325,16 @@ pub(crate) fn finite(time: bool) -> &'static str {
     } else {
         "v IS NOT NULL AND isfinite(CAST(v AS DOUBLE))"
     }
+}
+
+/// The least, greatest, and middle of `column`'s finite values, as text.
+fn figures_sql(finite: &str, column: &ColumnInfo) -> [String; 3] {
+    ["min", "max", "median"].map(|function| {
+        text_sql(
+            &format!("{function}(v) FILTER ({finite})"),
+            column.data_type == ZONED,
+        )
+    })
 }
 
 /// The mean of a number's finite values, as text; none for a time.
@@ -298,13 +373,15 @@ const RANGE_ARMS: usize = 32;
 /// and joins the metadata to them, so a name with no row in it is a row of
 /// its own, with nothing known.
 pub fn footer_sql(file: &str, columns: &[ColumnInfo]) -> Option<String> {
-    // The type a range is cast to, and whether it's a time; none for no range.
-    type Cast<'a> = Option<(&'a str, bool)>;
+    // The type a range is cast to, whether it's a time, and whether a zoned
+    // one, which the footer writes in UTC (`time_sql`); none for no range.
+    type Cast<'a> = Option<(&'a str, bool, bool)>;
     // The arms in the order their first column comes, each with its names.
     let mut arms: Vec<(Cast, Vec<&str>)> = Vec::new();
     for column in columns {
         let cast = match Read::of(column) {
-            Read::Numeric { time } => Some((column.data_type.as_str(), time)),
+            Read::Numeric { time } if column.data_type == ZONED => Some(("TIMESTAMP", time, true)),
+            Read::Numeric { time } => Some((column.data_type.as_str(), time, false)),
             Read::Values | Read::Nested => None,
         }
         .filter(|cast| {
@@ -320,7 +397,7 @@ pub fn footer_sql(file: &str, columns: &[ColumnInfo]) -> Option<String> {
         .into_iter()
         .map(|(cast, names)| {
             let (lo, hi, known) = match cast {
-                Some((data_type, time)) => {
+                Some((data_type, time, zoned)) => {
                     let cast = |side: &str| format!("TRY_CAST({side} AS {data_type})");
                     // A writer records an infinite end as any other: such a
                     // range isn't the finite one the profile shows.
@@ -336,8 +413,8 @@ pub fn footer_sql(file: &str, columns: &[ColumnInfo]) -> Option<String> {
                         format!("max({})", cast("stats_max")),
                     );
                     (
-                        format!("CAST({lo} AS VARCHAR)"),
-                        format!("CAST({hi} AS VARCHAR)"),
+                        text_sql(&lo, zoned),
+                        text_sql(&hi, zoned),
                         format!(
                             "{ROW_GROUPS} > 0 AND {ROW_GROUPS} = count({}) AND {ROW_GROUPS} = count({}) AND {} AND {}",
                             cast("stats_min"),
@@ -391,13 +468,12 @@ pub fn sample_sql(scan: &Scan, column: &ColumnInfo, percent: f64) -> String {
     match read {
         Read::Numeric { time } => {
             let (finite, position) = (finite(time), position(time));
+            let [lo, hi, median] = figures_sql(finite, column);
             format!(
                 "WITH s AS MATERIALIZED ({rows}), \
                  a AS (SELECT count(*) AS n, count(v) AS present, \
                  count(*) FILTER (v IS NOT NULL AND NOT ({finite})) AS nonfinite FROM s), \
-                 b AS (SELECT CAST(min(v) FILTER ({finite}) AS VARCHAR) AS lo, \
-                 CAST(max(v) FILTER ({finite}) AS VARCHAR) AS hi, {mean} AS mean, \
-                 CAST(median(v) FILTER ({finite}) AS VARCHAR) AS median, \
+                 b AS (SELECT {lo} AS lo, {hi} AS hi, {mean} AS mean, {median} AS median, \
                  count(DISTINCT v) FILTER ({finite}) AS distinct_values, \
                  min({position}) FILTER ({finite}) AS lo_at, max({position}) FILTER ({finite}) AS hi_at FROM s), \
                  h AS (SELECT {bin} AS bin, count(*) AS c FROM s, b WHERE {finite} GROUP BY bin) \
@@ -424,12 +500,11 @@ pub fn exact_sql(scan: &Scan, column: &ColumnInfo) -> String {
     match read {
         Read::Numeric { time } => {
             let (finite, position) = (finite(time), position(time));
+            let [lo, hi, median] = figures_sql(finite, column);
             format!(
                 "SELECT count(*) AS n, count(v) AS present, \
                  count(*) FILTER (v IS NOT NULL AND NOT ({finite})) AS nonfinite, \
-                 CAST(min(v) FILTER ({finite}) AS VARCHAR) AS lo, \
-                 CAST(max(v) FILTER ({finite}) AS VARCHAR) AS hi, {mean} AS mean, \
-                 CAST(median(v) FILTER ({finite}) AS VARCHAR) AS median, \
+                 {lo} AS lo, {hi} AS hi, {mean} AS mean, {median} AS median, \
                  count(DISTINCT v) FILTER ({finite}) AS distinct_values, \
                  min({position}) FILTER ({finite}) AS lo_at, max({position}) FILTER ({finite}) AS hi_at \
                  FROM ({rows})",
@@ -2868,6 +2943,57 @@ mod tests {
         assert_eq!(
             Scan::parquet("tycho/f.parquet", 1 << 40).sample_percent(),
             Some(0.01)
+        );
+    }
+
+    #[test]
+    fn a_samples_windows_weigh_every_stretch_the_same() {
+        let rows = 13_000_000;
+        let windows = sample_windows(rows);
+        assert_eq!(windows, sample_windows(rows));
+        let read: u64 = windows.iter().map(|window| window.end - window.start).sum();
+        assert!((SAMPLE_ROWS..SAMPLE_ROWS + WINDOW_ROWS).contains(&read));
+        assert!(windows.last().unwrap().end <= rows);
+        assert!(windows.windows(2).all(|pair| pair[0].end <= pair[1].start));
+        // Each tenth of the rows gives a tenth of the sample, give or take
+        // a window at either edge.
+        for tenth in 0..10 {
+            let (from, to) = (tenth * rows / 10, (tenth + 1) * rows / 10);
+            let given: u64 = windows
+                .iter()
+                .map(|window| window.end.min(to).saturating_sub(window.start.max(from)))
+                .sum();
+            assert!(
+                given.abs_diff(read / 10) <= 2 * WINDOW_ROWS,
+                "{tenth}: {given}"
+            );
+        }
+        // Its share is what is read, and the exact stage reads every row.
+        let scan = Scan::relation("SELECT 1", rows).sampled("SELECT 2", read);
+        assert_eq!(
+            scan.sample_percent(),
+            Some(read as f64 / rows as f64 * 100.0)
+        );
+        let h = column("H", "DOUBLE");
+        let sample = sample_sql(&scan, &h, 1.5);
+        assert!(sample.contains("FROM (SELECT 2)") && !sample.contains("TABLESAMPLE"));
+        assert!(exact_sql(&scan, &h).contains("FROM (SELECT 1)"));
+    }
+
+    /// `epoch` and `isfinite` of a zoned time are the ICU extension's.
+    #[test]
+    fn a_zoned_time_is_read_as_its_utc_timestamp() {
+        let at = column("at", "TIMESTAMP WITH TIME ZONE");
+        let scan = Scan::parquet("tycho/f.parquet", 10);
+        for sql in [exact_sql(&scan, &at), sample_sql(&scan, &at, 1.0)] {
+            assert!(sql.contains("CAST(\"at\" AS TIMESTAMP) AS v"), "{sql}");
+            assert!(sql.contains("AS VARCHAR) || '+00' AS lo"), "{sql}");
+        }
+        let footer = footer_sql("tycho/f.parquet", &[at]).unwrap();
+        assert!(
+            footer.contains("TRY_CAST(stats_min AS TIMESTAMP)")
+                && footer.contains("|| '+00' AS lo"),
+            "{footer}"
         );
     }
 

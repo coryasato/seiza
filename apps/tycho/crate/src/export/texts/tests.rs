@@ -11,7 +11,6 @@ fn column_of(name: &str, data_type: &str) -> Column {
         sql: name.into(),
         label: name.into(),
         data_type: data_type.into(),
-        grouped: false,
     }
 }
 

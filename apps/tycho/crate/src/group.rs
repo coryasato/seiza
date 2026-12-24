@@ -482,10 +482,15 @@ impl Summary {
 
     /// Its operand, `value` of `column`: a distinct count's a nested
     /// value's text ([`crate::nested::key_sql`]), any other's the value.
+    /// NaN is left out of every one but `count(col)`, which counts what
+    /// isn't null (`docs/DECISIONS.md`, "Scope", 2026-12-23).
     fn operand(&self, value: String, column: &ColumnInfo) -> String {
         match self {
-            Summary::Distinct(_) => crate::nested::key_sql(&value, column),
-            _ => value,
+            Summary::Count | Summary::CountOf(_) => value,
+            Summary::Distinct(_) => {
+                crate::filter::without_nan(crate::nested::key_sql(&value, column), column)
+            }
+            _ => crate::filter::without_nan(value, column),
         }
     }
 
@@ -503,17 +508,52 @@ impl Summary {
         }
     }
 
-    /// DuckDB's type of its value over `column` (`count`'s, with none), as
-    /// far as its kind goes: what a filter on the grouped table reads it as.
+    /// DuckDB's type of its value over `column` (`count`'s, with none):
+    /// what a filter on the grouped table reads it as, and what its total
+    /// is cast to, so a whole number or a decimal keeps every digit.
     fn result_type(&self, column: Option<&ColumnInfo>) -> String {
         match (self, column) {
             (Summary::Count | Summary::CountOf(_) | Summary::Distinct(_), _) => "BIGINT".into(),
-            (Summary::Sum(_) | Summary::Avg(_), _) => "DOUBLE".into(),
-            // A median of dates falls between two: a timestamp.
+            (Summary::Sum(_), Some(column)) => sum_type(&column.data_type),
+            (Summary::Avg(_), _) => "DOUBLE".into(),
+            // A median of dates falls between two: a timestamp; of whole
+            // numbers, a double.
             (Summary::Median(_), Some(column)) if column.data_type == "DATE" => "TIMESTAMP".into(),
-            (_, Some(column)) if Kind::of(column) == Kind::Time => column.data_type.clone(),
+            (Summary::Median(_), Some(column)) if whole(&column.data_type) => "DOUBLE".into(),
+            (_, Some(column)) => column.data_type.clone(),
             _ => "DOUBLE".into(),
         }
+    }
+}
+
+/// Whether DuckDB's type `data_type` holds whole numbers.
+fn whole(data_type: &str) -> bool {
+    matches!(
+        data_type,
+        "TINYINT"
+            | "SMALLINT"
+            | "INTEGER"
+            | "BIGINT"
+            | "HUGEINT"
+            | "UTINYINT"
+            | "USMALLINT"
+            | "UINTEGER"
+            | "UBIGINT"
+            | "UHUGEINT"
+    )
+}
+
+/// DuckDB's type of a sum of `data_type`: exact for whole numbers (but an
+/// unsigned 128-bit one's) and decimals, at the widest of each.
+fn sum_type(data_type: &str) -> String {
+    let scale = data_type
+        .strip_prefix("DECIMAL(")
+        .and_then(|rest| rest.strip_suffix(')'))
+        .and_then(|rest| rest.split_once(','));
+    match scale {
+        Some((_, scale)) => format!("DECIMAL(38,{})", scale.trim()),
+        None if whole(data_type) && data_type != "UHUGEINT" => "HUGEINT".into(),
+        None => "DOUBLE".into(),
     }
 }
 
@@ -802,9 +842,9 @@ impl Across {
     /// time order. NULL's column where the rows hold one: in its place by
     /// its rows, last where it ranks under every value shown, and last
     /// for a period, whose order has no place for it. "Other" where a
-    /// value isn't shown. A value no literal can be written of exactly
-    /// ([`exact`]), or one read cut ([`crate::profile::cut`]), is passed
-    /// over: its rows are "Other"'s.
+    /// value isn't shown. A value never given a column ([`exact`]), or one
+    /// read cut ([`crate::profile::cut`]), is passed over: its rows are
+    /// "Other"'s.
     pub fn take(&mut self, read: &ValuesRead, column: &ColumnInfo) {
         let typed = self.typed(column);
         let mut picked: Vec<(Value, u64)> = Vec::new();
@@ -864,21 +904,27 @@ fn value_of(column: &ColumnInfo, text: &str) -> Value {
     crate::filter::typed_value(column, text)
 }
 
-/// Whether `text`, a value of `column` as DuckDB wrote it, comes back as
-/// itself from the literal [`value_of`]'s value is written as. Not a
-/// decimal or a huge integer of more than 15 digits, which is written as
-/// a double and may equal a neighbor or nothing; not a time finer than a
-/// microsecond, which a `TIMESTAMP` literal cuts. Any other value does.
+/// Whether `text`, a value of `column` as DuckDB wrote it, can have a
+/// pivot's column (`README.md`, "Pivot limits"). Not a decimal or a huge
+/// integer of more than 15 digits, a time finer than a microsecond, or a
+/// date before year 1 or past 9999; nor NaN, which is no number to a
+/// visitor (`docs/DECISIONS.md`, "Scope", 2026-12-23). Any other value can.
 fn exact(column: &ColumnInfo, text: &str) -> bool {
     match Kind::of(column) {
+        Kind::Number if crate::filter::is_nan(column, &Value::Text(text.to_owned())) => false,
         Kind::Number if !matches!(column.data_type.as_str(), "FLOAT" | "REAL" | "DOUBLE") => {
             text.parse::<i64>().is_ok()
                 || text.parse::<u64>().is_ok()
                 || text.bytes().filter(u8::is_ascii_digit).count() <= 15
         }
-        Kind::Time => text
-            .split_once('.')
-            .is_none_or(|(_, fraction)| fraction.len() <= 6),
+        Kind::Time => {
+            let year = text.split('-').next().unwrap_or_default();
+            (year.len() <= 4 || year == "infinity")
+                && !text.contains("(BC)")
+                && text
+                    .split_once('.')
+                    .is_none_or(|(_, fraction)| fraction.len() <= 6)
+        }
         _ => true,
     }
 }
@@ -965,6 +1011,10 @@ fn compared_as(column: &ColumnInfo, value: &Value) -> String {
             Value::Text(text) => text,
             other => other.to_string(),
         },
+        // An infinity, by the word its cell draws, however it's spelled.
+        (Kind::Number, Value::Text(_)) => {
+            crate::filter::normal_value(column, value.clone()).to_string()
+        }
         (_, value) => value.to_string(),
     }
 }
@@ -1415,6 +1465,14 @@ impl Grouping {
                                 value: text.clone(),
                                 period,
                             });
+                        }
+                        // NaN is "Other"'s, never a column ([`exact`]).
+                        if crate::filter::is_nan(&typed, value) {
+                            let refused = crate::filter::FilterRefused::Value {
+                                value: value.to_string(),
+                                kind: Kind::of(&typed),
+                            };
+                            return Err(GroupRefused::Filter(refused.to_string()));
                         }
                         // The one way a value is written into the SQL;
                         // two values written alike are one, whose second
@@ -2573,8 +2631,8 @@ impl GroupRows {
     /// are its keys and the next its count: each key's value as `rows`
     /// reads it (a null `null`, a text quoted where the grammar would read
     /// it otherwise, `"null"` among them, a `FLOAT`'s its exact value as a
-    /// double, which its filter compares). None for a row without them, or
-    /// a key that's NaN or infinite, which no filter's `=` keeps.
+    /// double, which its filter compares; NaN's and an infinity's the word
+    /// its cell draws). None for a row without them.
     pub fn of(row: &crate::row::RowValues, keys: usize) -> Option<Self> {
         let field = |index: usize| row.fields.iter().find(|field| field.index == index);
         let values = (0..keys)
@@ -2593,7 +2651,7 @@ impl GroupRows {
                     _ => text.parse().ok()?,
                 };
                 if !number.is_finite() {
-                    return None;
+                    return Some(crate::command::quote(text));
                 }
                 Some(match field.data_type.as_str() {
                     "FLOAT" | "REAL" => number.to_string(),
@@ -3257,6 +3315,16 @@ mod tests {
             ),
             Err("A pivot's values name 2024-01-01 00:00:00.0000002 twice.".into())
         );
+        // An infinity however spelled; NaN is "Other"'s.
+        assert_eq!(
+            refused("mass_kg", None, vec![text("inf"), text("Infinity")]),
+            Err("A pivot's values name Infinity twice.".into())
+        );
+        assert_eq!(
+            refused("mass_kg", None, vec![text("inf"), text("-inf")]),
+            Ok(())
+        );
+        assert!(refused("mass_kg", None, vec![text("NaN")]).is_err());
         // A command's own list merges them, as it does a value spelled
         // twice: the first spelling kept.
         let mut merged = Across::carried(
@@ -3460,7 +3528,7 @@ mod tests {
         assert!(sql.contains(
             "SELECT k0, k1, CASE WHEN s = 12 THEN 0 ELSE 1 END AS j, count(*) AS n, sum(x) AS v FROM \
              (SELECT CASE WHEN c0 IS NULL THEN NULL ELSE date_trunc('year', c0) END AS k0, c1 AS k1, \
-             CASE WHEN c2 IS NULL THEN NULL ELSE hour(c2) END AS s, c3 AS x FROM"
+             CASE WHEN c2 IS NULL THEN NULL ELSE hour(c2) END AS s, nullif(c3, 'nan'::DOUBLE) AS x FROM"
         ), "{sql}");
         assert!(
             sql.ends_with(
@@ -3747,7 +3815,7 @@ mod tests {
             by_float
                 .sql(Scan::parquet("f.parquet", 10), &floats)
                 .unwrap()
-                .contains("WHEN s = 1.100000023841858::DOUBLE THEN 0")
+                .contains("WHEN s = '1.1'::FLOAT THEN 0")
         );
         // A spread column's SQL name gives way to a key named as one.
         // (In capitals: DuckDB's names ignore case.)
@@ -4127,7 +4195,7 @@ mod tests {
             fields: vec![field(0, None), field(1, Some("null")), field(2, Some("83"))],
         };
         assert_eq!(GroupRows::of(&row, 2).unwrap().line, "rows null, \"null\"");
-        // A `FLOAT` key as its exact double; NaN or an infinity, none.
+        // A `FLOAT` key as its exact double; NaN and an infinity, their word.
         let number = |value: &str, data_type: &str| Field {
             kind: "number",
             data_type: data_type.into(),
@@ -4154,7 +4222,10 @@ mod tests {
                 row: 0,
                 fields: vec![number(value, data_type), field(1, Some("3"))],
             };
-            assert_eq!(GroupRows::of(&row, 1), None, "{value}");
+            assert_eq!(
+                GroupRows::of(&row, 1).unwrap().line,
+                format!("rows {value}")
+            );
         }
         // A count that isn't one is no group's.
         let row = RowValues {
@@ -4377,7 +4448,7 @@ mod tests {
                 .unwrap(),
             "SELECT CASE WHEN c0 IS NULL THEN NULL ELSE date_trunc('year', c0) END AS \"launch_date (year)\", \
              c1 AS \"orbit\", count(*) AS \"count\", \
-             CAST(count(*) AS DOUBLE) * 100 / sum(count(*)) OVER () AS \"share\", sum(c2) AS \"sum(mass_kg)\", median(c2) AS \"median(mass_kg)\" \
+             CAST(count(*) AS DOUBLE) * 100 / sum(count(*)) OVER () AS \"share\", sum(nullif(c2, 'nan'::DOUBLE)) AS \"sum(mass_kg)\", median(nullif(c2, 'nan'::DOUBLE)) AS \"median(mass_kg)\" \
              FROM (SELECT c0, c1, c2 FROM (SELECT \"launch_date\" AS c0, \"orbit\" AS c1, \"mass_kg\" AS c2, \
              CASE WHEN (\"object_type\" = 'Payload') THEN true ELSE false END AS k \
              FROM read_parquet('tycho/file-1.parquet')) WHERE k) GROUP BY ALL \

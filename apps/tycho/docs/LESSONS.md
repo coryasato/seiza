@@ -2475,3 +2475,16 @@ Results: no results note (Tycho records no measurements).
 - **Two readers of one file have to agree on its smallest rules.** DuckDB takes a quote after one space as opening a field, and after two as text. Tycho's scan of the records took any space as the start of text, so it would also have cut a chunk at a line break inside such a field.
 
 Results: no results note (Tycho records no measurements).
+
+## M42 part C, second session: what a step does with a value (2026-12-23)
+
+- **A rule that gives a date a new meaning splits what was one value.** A midnight typed out was held as the date alone, so the two were one filter. Once an end that is a date takes in its day, they are two, and the shared form would have turned an exact moment into a day with nothing said.
+- **A literal in range for one type fails the whole query in another.** `TIMESTAMP '2500-01-01'` beside a `TIMESTAMP_NS` column isn't false in DuckDB: it is a conversion error, and the filter dies with it.
+- **A clamp needs the type's real ends, tried in DuckDB.** The first moment a `TIMESTAMP_NS` is said to hold (1677-09-21) doesn't convert in 1.4.5, so the clamp failed the very filter it was for, and clamping by year alone moved real dates of early 2262. The code review found the second; a query of each end found the first.
+- **Changing what a key's table holds changes its sort.** Intervals kept as text sorted `1 month`, `10 days`, `2 days`; no check sorted a grouped view by one.
+- **Native DuckDB can't show what DuckDB-Wasm lacks.** It has ICU built in, so the zoned time's profile passes there with the fault in place. The browser is the check, with a test that holds the SQL's cast.
+- **The fix for one fault made another, and an unrelated job found it.** A zoned time read as its UTC time lost its `+00` in the copied context; the profile looked right, since it draws the date alone.
+- **The messy file has no `FLOAT` column, so the sweep missed that Keep on `0.1` in one kept no row.** It came out of reading how a literal is written. A generated file covers the types someone thought of.
+- **Two rulings made one at a time can't both hold.** Intervals DuckDB calls equal were left as one group, and "Show rows" was to work on any group: a merged one had 3,000 rows and opened 1,500. It showed only once both were in code.
+
+Results: no results note (Tycho records no measurements).

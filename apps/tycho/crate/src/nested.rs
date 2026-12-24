@@ -124,15 +124,16 @@ pub fn text_sql(column: &str) -> String {
     format!("left(CAST({column} AS VARCHAR), {PAGE_CHARS})")
 }
 
-/// `operand`, a value of `column`, as what tells two of its values apart: a
-/// nested value's whole text, never the page's cut (two long ones that start
+/// `operand`, a value of `column`, as what tells two of its values apart: an
+/// interval's text (DuckDB calls `1 month` and `30 days` equal), a nested
+/// value's whole text, never the page's cut (two long ones that start
 /// alike are two), any other value itself. So a group holds the rows its
 /// "Show rows" filters by that text, where DuckDB calls equal two values
 /// that print differently (`[0.0]` and `[-0.0]`; `docs/DECISIONS.md`,
 /// "Scope", 2026-12-21, "Nested values are grouped, counted, and told apart
 /// by their whole text…").
 pub fn key_sql(operand: &str, column: &ColumnInfo) -> String {
-    if nested(&column.data_type) {
+    if nested(&column.data_type) || column.data_type == "INTERVAL" {
         format!("CAST({operand} AS VARCHAR)")
     } else {
         operand.to_owned()
@@ -244,8 +245,10 @@ mod tests {
         let whole = |data_type| key_sql("c0", &ColumnInfo::new("x", data_type));
         assert_eq!(whole("DOUBLE[]"), "CAST(c0 AS VARCHAR)");
         assert_eq!(whole("JSON"), "CAST(c0 AS VARCHAR)");
-        // A UUID's, an INTERVAL's, and any flat type's: the value itself.
-        for flat in ["VARCHAR", "UUID", "INTERVAL", "DOUBLE"] {
+        // DuckDB calls `1 month` and `30 days` equal; their texts differ.
+        assert_eq!(whole("INTERVAL"), "CAST(c0 AS VARCHAR)");
+        // A UUID's and any flat type's: the value itself.
+        for flat in ["VARCHAR", "UUID", "DOUBLE"] {
             assert_eq!(whole(flat), "c0", "{flat}");
         }
     }

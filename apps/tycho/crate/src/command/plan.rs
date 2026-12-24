@@ -478,6 +478,18 @@ fn by_number(steps: &[Step], catalog: &Catalog) -> Result<Vec<Step>, Refusal> {
     let several = steps.len() > 1;
     let mut named = steps.to_vec();
     for (index, step) in named.iter_mut().enumerate() {
+        // A summary's number is text ("sum(12)"), so a column of that name
+        // is the one meant.
+        if let Step::Group { summaries, .. } = step {
+            for name in summaries
+                .iter_mut()
+                .filter_map(|summary| summary.column.as_mut())
+            {
+                if name.number.is_some() && resolve(name, catalog.view.columns()).is_ok() {
+                    name.number = None;
+                }
+            }
+        }
         let written = step.written();
         // `read` names the sniffer's columns, the file's, in any view.
         let files = matches!(step, Step::Read(_));
@@ -1052,7 +1064,8 @@ fn planned(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                     Given::Typed(words) => {
                         let mut values = words
                             .iter()
-                            .map(|word| crate::filter::typed_value(&typed_as, word));
+                            .enumerate()
+                            .map(|(at, word)| crate::filter::typed_in(&typed_as, *op, at, word));
                         match op.arity() {
                             Arity::None => Values::None,
                             Arity::One => values.next().map_or(Values::None, Values::One),
@@ -1851,7 +1864,7 @@ pub fn column_of(name: &Name, view: &Controller) -> Result<usize, String> {
 /// keys' filters). What a cell's menu says its "Show rows" opens. None
 /// for a line that isn't one, or that the plan refuses.
 pub fn rows_opened(line: &str, catalog: &Catalog) -> Option<(Filters, String)> {
-    let super::Parsed::Action { steps, .. } = super::parse(line) else {
+    let super::Parsed::Action { steps, .. } = super::parse_pressed(line) else {
         return None;
     };
     let plan = plan(&steps, catalog)
@@ -1970,6 +1983,16 @@ pub fn resolve(name: &Name, columns: &[ColumnInfo]) -> Result<usize, String> {
     }
     let near = nearest(&name.text, columns);
     let shown = said(&name.text);
+    // A name copied cut, from a context or a reply: its own column's name
+    // said back reads the same.
+    let cut = name.text.strip_suffix('…').is_some_and(|start| {
+        !start.is_empty() && columns.iter().any(|info| info.name.starts_with(start))
+    });
+    if cut || near.contains(&shown) {
+        return Err(format!(
+            "No column {shown}: that name is cut. Write it whole, or its number from a copied context."
+        ));
+    }
     Err(match (near.is_empty(), name.spaced) {
         (false, _) => format!(
             "No column {shown}. Did you mean {}?",
@@ -2565,6 +2588,30 @@ mod tests {
             run("unpin id", &catalog).unwrap_err().to_string(),
             r#""id" isn't pinned."#
         );
+    }
+
+    /// The sweep's: `Did you mean "a measurement…"?` of the same words.
+    #[test]
+    fn a_name_copied_cut_is_said_to_be() {
+        let long = "a measurement whose name goes on ".repeat(6) + "to";
+        let catalog = nested_catalog(&[ColumnInfo::new(long.clone(), "INTEGER")]);
+        for cut in [
+            long.chars().take(100).collect::<String>() + "…",
+            long.chars().take(190).collect(),
+        ] {
+            let why = run(
+                &serde_json::json!({ "pin": { "column": cut } }).to_string(),
+                &catalog,
+            )
+            .unwrap_err()
+            .why;
+            assert!(
+                why.ends_with(
+                    ": that name is cut. Write it whole, or its number from a copied context."
+                ),
+                "{why}"
+            );
+        }
     }
 
     #[test]
@@ -4545,15 +4592,29 @@ mod tests {
                 .line,
             "read zip as numbers"
         );
-        // A summary has no form for one: `sum(3)` names a column "3".
-        assert_eq!(
+        // A summary's, inside its text; a column of that name goes first.
+        let summed = |catalog: &Catalog| {
             run(
                 r#"{"group": {"keys": [4], "summaries": ["sum(3)"]}}"#,
+                catalog,
+            )
+        };
+        assert_eq!(
+            summed(&catalog).unwrap().steps[0].line,
+            "group magType sum(mag)"
+        );
+        let mut file = catalog.view.columns().to_vec();
+        file.push(ColumnInfo::new("3", "BIGINT"));
+        let own = copied(&nested_catalog(&file));
+        assert_eq!(summed(&own).unwrap().steps[0].line, "group magType sum(3)");
+        assert!(
+            run(
+                r#"{"group": {"keys": [4], "summaries": ["sum(30)"]}}"#,
                 &catalog
             )
             .unwrap_err()
-            .why,
-            r#"No column "3" in this file."#
+            .why
+            .starts_with("There's no column 30")
         );
         // The typed line has no numbers: there `3` is a column's name.
         assert_eq!(

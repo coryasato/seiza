@@ -6,7 +6,7 @@
 
 use seiza_duckdb::sql::ColumnInfo;
 
-use crate::filter::{Kind, Op, Value, iso_time, typed_value};
+use crate::filter::{Kind, Op, Value, iso_time, typed_value, whole_day};
 use crate::profile::BINS;
 
 /// For each of [`BINS`] bins over `span` (positions, as `Profile::span`
@@ -32,6 +32,13 @@ pub fn keeps(
         .iter()
         .map(|value| position(column, kind, value))
         .collect::<Option<Vec<f64>>>()?;
+    // An end that is a date alone, over times: its day's end is where the
+    // rows stop, and the next day's first moment isn't among them.
+    let day = |index: usize| {
+        values
+            .get(index)
+            .is_some_and(|value| kind == Kind::Time && whole_day(column, op, index, value))
+    };
     let whole = whole_numbers(column);
     let all = || bins(span, whole);
     let one = |test: &dyn Fn(Bin, f64) -> bool| -> Option<Vec<bool>> {
@@ -40,7 +47,9 @@ pub fn keeps(
     };
     match op {
         Op::Ge => one(&|bin, v| bin.reaches(v)),
+        Op::Gt if day(0) => one(&|bin, v| bin.reaches(v + DAY)),
         Op::Gt => one(&|bin, v| bin.max > v),
+        Op::Le if day(0) => one(&|bin, v| bin.min < v + DAY),
         Op::Le => one(&|bin, v| bin.min <= v),
         Op::Lt => one(&|bin, v| bin.min < v),
         Op::Eq => one(&|bin, v| bin.holds(v)),
@@ -57,6 +66,13 @@ pub fn keeps(
         ),
         Op::Between => {
             let (from, to) = (*at.first()?, *at.get(1)?);
+            if day(1) {
+                return Some(
+                    all()
+                        .map(|bin| bin.min < to + DAY && bin.reaches(from) && from < to + DAY)
+                        .collect(),
+                );
+            }
             // `BETWEEN` with its ends the wrong way round keeps nothing.
             Some(
                 all()
@@ -70,6 +86,9 @@ pub fn keeps(
         _ => None,
     }
 }
+
+/// A day in seconds, a time's position.
+const DAY: f64 = 86_400.0;
 
 /// The values a bin can hold: `min` up to `max`, `max` itself too unless
 /// `open` (every bin but the last, of a column whose values aren't whole).
@@ -210,7 +229,7 @@ fn position(column: &ColumnInfo, kind: Kind, text: &str) -> Option<f64> {
             Value::Number(number) => number.as_f64().filter(|value| value.is_finite()),
             _ => None,
         },
-        Kind::Time => epoch_seconds(&iso_time(text, column.data_type.starts_with("TIMESTAMP"))?),
+        Kind::Time => epoch_seconds(&iso_time(text, column)?),
         _ => None,
     }
 }
@@ -240,9 +259,15 @@ pub fn date_of(seconds: f64) -> String {
 /// An ISO date or timestamp (`iso_time`'s normal form) as seconds since
 /// 1970-01-01, read as UTC.
 fn epoch_seconds(iso: &str) -> Option<f64> {
-    let (date, time) = iso.split_once(['T', ' ']).unwrap_or((iso, ""));
+    // `0044-03-15 (BC) 10:00:00`: year 0 is 1 BC.
+    let (iso, bc) = match iso.split_once(" (BC)") {
+        Some((date, time)) => (format!("{date}{time}"), true),
+        None => (iso.to_owned(), false),
+    };
+    let (date, time) = iso.split_once(['T', ' ']).unwrap_or((&iso, ""));
     let mut parts = date.splitn(3, '-');
     let year: i64 = parts.next()?.parse().ok()?;
+    let year = if bc { 1 - year } else { year };
     let month: i64 = parts.next()?.parse().ok()?;
     let day: i64 = parts.next()?.parse().ok()?;
     // Days from the civil date (Howard Hinnant's algorithm).

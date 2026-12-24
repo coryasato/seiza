@@ -377,13 +377,14 @@ impl Filter {
     /// way they came (typed, listed, or an agent's JSON), so two
     /// spellings of one value are one filter; then [`Filter::drop_repeats`].
     pub fn normalize(&mut self, column: &ColumnInfo) {
-        let normal = |value: &mut Value| {
-            *value = normal_value(column, std::mem::replace(value, Value::Null));
+        let op = self.op;
+        let normal = |(at, value): (usize, &mut Value)| {
+            *value = normal_in(column, op, at, std::mem::replace(value, Value::Null));
         };
         match &mut self.value {
             Values::None => {}
-            Values::One(value) => normal(value),
-            Values::Many(values) => values.iter_mut().for_each(normal),
+            Values::One(value) => normal((0, value)),
+            Values::Many(values) => values.iter_mut().enumerate().for_each(normal),
         }
         self.drop_repeats();
     }
@@ -429,6 +430,13 @@ impl Filter {
     /// grouping writes it (`Period::sql`), each value read as the period's
     /// type: a year's start a date or a timestamp, a weekday or an hour a
     /// number.
+    ///
+    /// Two rules DuckDB's own comparisons don't have (`docs/DECISIONS.md`,
+    /// "Scope", 2026-12-23): **no comparison keeps NaN**, which DuckDB
+    /// counts over every number, while `=` and a list that name it do; and
+    /// **an end written as a date alone takes in its whole day** on a
+    /// column of times ([`day_after`]), so `<= 2025-03-31` and `between`
+    /// keep that day's rows and `>` starts after it.
     pub fn sql(&self, column: &ColumnInfo) -> Result<String, FilterRefused> {
         let Some(period) = self.period else {
             return self.sql_of(column, quote_identifier(&column.name));
@@ -459,6 +467,19 @@ impl Filter {
             (Arity::List, Values::One(value)) => vec![value],
             _ => return Err(FilterRefused::Values { op: self.op }),
         };
+        // NaN has no place in an order: only `=`, `!=`, and a list name it.
+        if matches!(self.op, Op::Gt | Op::Ge | Op::Lt | Op::Le | Op::Between)
+            && let Some(value) = values.iter().find(|value| is_nan(column, value))
+        {
+            return Err(FilterRefused::Value {
+                value: value.to_string(),
+                kind,
+            });
+        }
+        // The day after an end that is a date alone, over times.
+        let past = (0..values.len())
+            .find(|at| is_end(self.op, *at))
+            .and_then(|at| day_after(column, values[at]));
         // A list's `null` is said around the list.
         let listed = self.op.arity() == Arity::List;
         let null = listed && values.iter().any(|value| **value == Value::Null);
@@ -475,11 +496,23 @@ impl Filter {
             name.clone()
         };
         let one = || literals[0].as_str();
+        let numbered = if floating(column) {
+            format!(" AND NOT isnan({operand})")
+        } else {
+            String::new()
+        };
+        if let Some(past) = past {
+            return Ok(match self.op {
+                Op::Le => format!("{operand} < {past}"),
+                Op::Gt => format!("{operand} >= {past}"),
+                _ => format!("{operand} >= {} AND {operand} < {past}", one()),
+            });
+        }
         Ok(match self.op {
             Op::Eq => format!("{operand} = {}", one()),
             Op::Ne => format!("{operand} IS DISTINCT FROM {}", one()),
-            Op::Gt => format!("{operand} > {}", one()),
-            Op::Ge => format!("{operand} >= {}", one()),
+            Op::Gt => format!("{operand} > {}{numbered}", one()),
+            Op::Ge => format!("{operand} >= {}{numbered}", one()),
             Op::Lt => format!("{operand} < {}", one()),
             Op::Le => format!("{operand} <= {}", one()),
             Op::Contains => format!("contains(lower({operand}), lower({}))", one()),
@@ -803,10 +836,11 @@ pub fn list_words(op: Op, values: &[&Value], write: impl Fn(&Value) -> String) -
 
 /// `value` as a SQL literal of `column`'s type, or why it isn't one. The
 /// one place a filter's value is written into SQL: a number is written
-/// from the number JSON read (never its text), a date or a timestamp only
-/// once it reads as ISO, a boolean as `true` or `false`, and text as a
-/// string literal, its quotes doubled (no `LIKE`, so `%` and `_` are
-/// themselves).
+/// from the number JSON read (never its text), a `FLOAT`'s as the single
+/// its cells show, NaN and the infinities by the words a cell draws, a
+/// date or a timestamp only once it reads as one a cell may show
+/// ([`iso_time`]), a boolean as `true` or `false`, and text as a string
+/// literal, its quotes doubled (no `LIKE`, so `%` and `_` are themselves).
 pub fn literal(column: &ColumnInfo, value: &Value) -> Result<String, FilterRefused> {
     let kind = Kind::of(column);
     let wrong = || FilterRefused::Value {
@@ -814,6 +848,22 @@ pub fn literal(column: &ColumnInfo, value: &Value) -> Result<String, FilterRefus
         kind,
     };
     match (kind, value) {
+        (Kind::Number, Value::Text(text)) if floating(column) && not_finite(text).is_some() => {
+            let word = not_finite(text).ok_or_else(wrong)?;
+            Ok(format!("'{word}'::{}", column.data_type))
+        }
+        // `0.1` as a double is no single's value: a cell's own text would
+        // keep no row. One a single can't hold stays a double.
+        (Kind::Number, Value::Number(number))
+            if single(column)
+                && number.as_f64().is_some_and(|double| {
+                    let float = double as f32;
+                    float.is_finite() && (float != 0.0 || double == 0.0)
+                }) =>
+        {
+            let float = number.as_f64().ok_or_else(wrong)? as f32;
+            Ok(format!("'{float:?}'::{}", column.data_type))
+        }
         (Kind::Number, Value::Number(number)) => {
             if let Some(int) = number.as_i64() {
                 Ok(int.to_string())
@@ -827,14 +877,8 @@ pub fn literal(column: &ColumnInfo, value: &Value) -> Result<String, FilterRefus
             }
         }
         (Kind::Time, Value::Text(text)) => {
-            let timestamp = column.data_type.starts_with("TIMESTAMP");
-            let iso = iso_time(text, timestamp).ok_or_else(wrong)?;
-            let sql_type = match column.data_type.as_str() {
-                "DATE" => "DATE",
-                "TIMESTAMP WITH TIME ZONE" => "TIMESTAMPTZ",
-                _ => "TIMESTAMP",
-            };
-            Ok(format!("{sql_type} {}", string_literal(&iso)))
+            let iso = iso_time(text, column).ok_or_else(wrong)?;
+            Ok(time_literal(column, &iso))
         }
         (Kind::Boolean, Value::Bool(on)) => Ok(on.to_string()),
         (Kind::Text | Kind::Nested, Value::Text(text)) => {
@@ -843,7 +887,6 @@ pub fn literal(column: &ColumnInfo, value: &Value) -> Result<String, FilterRefus
             }
             Ok(string_literal(text))
         }
-        // Kept as typed by `typed_value`: a float would round it.
         // Kept as typed by `typed_value`: a float would round it, so its
         // digits go as DuckDB's exact literal (a HUGEINT, a DECIMAL).
         (Kind::Number, Value::Text(text))
@@ -878,37 +921,203 @@ pub fn typed_value(column: &ColumnInfo, text: &str) -> Value {
     }
 }
 
+/// [`typed_value`] for value `at` of an `op` filter: an end's midnight
+/// typed out stays so ([`normal_in`]).
+pub fn typed_in(column: &ColumnInfo, op: Op, at: usize, text: &str) -> Value {
+    match typed_value(column, text) {
+        Value::Text(_) => normal_in(column, op, at, Value::Text(text.to_owned())),
+        value => value,
+    }
+}
+
 /// `value` as `column` compares it, where two spellings are one value: a
 /// time in its normal form ([`time_normal`]), so two spellings of one time
 /// (`2024-03-01T12:30`, `2024-03-01 12:30:00.000`) are one filter, as their
-/// SQL is. Any other value, and a time that isn't one, as it is.
+/// SQL is; NaN and an infinity in the word a cell draws. Any other value,
+/// and a time that isn't one, as it is.
 pub fn normal_value(column: &ColumnInfo, value: Value) -> Value {
+    normal(column, value, false)
+}
+
+/// [`normal_value`] for value `at` of an `op` filter. Where it's an end
+/// ([`is_end`]), a midnight written out keeps its time: the date alone
+/// would take in the whole day.
+fn normal_in(column: &ColumnInfo, op: Op, at: usize, value: Value) -> Value {
+    normal(column, value, is_end(op, at))
+}
+
+fn normal(column: &ColumnInfo, value: Value, end: bool) -> Value {
     match (Kind::of(column), value) {
-        (Kind::Time, Value::Text(text)) => Value::Text(
-            time_normal(&text, column.data_type.starts_with("TIMESTAMP")).unwrap_or(text),
-        ),
+        (Kind::Time, Value::Text(text)) => {
+            Value::Text(time_normal(&text, column, end).unwrap_or(text))
+        }
+        (Kind::Number, Value::Text(text)) if floating(column) => {
+            Value::Text(not_finite(&text).map_or(text, str::to_owned))
+        }
         (_, value) => value,
     }
 }
 
-/// `text` as an ISO date or time ([`iso_time`]) in one form for one time:
+/// Whether `column` holds a `FLOAT`: a value typed or drawn is the single
+/// nearest it, never the double.
+fn single(column: &ColumnInfo) -> bool {
+    matches!(column.data_type.as_str(), "FLOAT" | "REAL")
+}
+
+/// Whether `column` holds floats, so NaN and the infinities.
+pub(crate) fn floating(column: &ColumnInfo) -> bool {
+    single(column) || column.data_type == "DOUBLE"
+}
+
+/// `operand`, a value of `column`, with NaN as NULL, for what leaves NaN
+/// out (a summary, `distinct`); any other type's as it is.
+pub(crate) fn without_nan(operand: String, column: &ColumnInfo) -> String {
+    if floating(column) {
+        format!("nullif({operand}, 'nan'::{})", column.data_type)
+    } else {
+        operand
+    }
+}
+
+/// `text` as the word a cell draws for a float that isn't finite (`NaN`,
+/// `inf`, `-inf`), in any case, or DuckDB's `infinity`; none for any other.
+fn not_finite(text: &str) -> Option<&'static str> {
+    let text = text.trim();
+    [
+        ("nan", "NaN"),
+        ("inf", "inf"),
+        ("infinity", "inf"),
+        ("-inf", "-inf"),
+        ("-infinity", "-inf"),
+    ]
+    .into_iter()
+    .find(|(word, _)| text.eq_ignore_ascii_case(word))
+    .map(|(_, drawn)| drawn)
+}
+
+/// What a sort of a column orders its values by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Sorted {
+    /// The values, as DuckDB orders them.
+    #[default]
+    Plain,
+    /// Floats: NaN last both ways, where DuckDB counts it over every number.
+    Floats,
+    /// A grouping's intervals, which its table holds as text
+    /// (`crate::nested::key_sql`): their lengths.
+    Intervals,
+}
+
+/// `name`'s order as every sort of Tycho's writes it, the view's and the
+/// copied SQL's: NULLs last, and before them NaN (`isnan` of a NULL is
+/// NULL), whichever way it runs.
+pub(crate) fn order_sql(name: &str, descending: bool, sorted: Sorted) -> String {
+    let direction = if descending { "DESC" } else { "ASC" };
+    match sorted {
+        Sorted::Floats if descending => {
+            format!("isnan({name}) NULLS LAST, {name} DESC NULLS LAST")
+        }
+        Sorted::Intervals => format!("TRY_CAST({name} AS INTERVAL) {direction} NULLS LAST"),
+        _ => format!("{name} {direction} NULLS LAST"),
+    }
+}
+
+/// Whether `value` is NaN, of a column of floats.
+pub(crate) fn is_nan(column: &ColumnInfo, value: &Value) -> bool {
+    matches!(value, Value::Text(text) if floating(column) && not_finite(text) == Some("NaN"))
+}
+
+/// Whether value `at` of an `op` filter is where its rows end, or, for
+/// `>`, start after: what a date alone means the whole day of.
+fn is_end(op: Op, at: usize) -> bool {
+    matches!((op, at), (Op::Le | Op::Gt, 0) | (Op::Between, 1))
+}
+
+/// The start of the day after `value`, as `column`'s literal, where it's a
+/// date alone and `column` holds times; none for any other.
+fn day_after(column: &ColumnInfo, value: &Value) -> Option<String> {
+    let Value::Text(text) = value else {
+        return None;
+    };
+    if !column.data_type.starts_with("TIMESTAMP") {
+        return None;
+    }
+    let time = Time::read(text, column).filter(|time| time.clock.is_none())?;
+    let next = time.next_day();
+    // Past a `TIMESTAMP_NS`'s last moment, which its day then takes in.
+    if column.data_type == "TIMESTAMP_NS" && (next.year, next.month, next.day) > (2262, 4, 11) {
+        return Some("TIMESTAMP_NS 'infinity'".into());
+    }
+    Some(time_literal(column, &next.date()))
+}
+
+/// Whether `text`, as value `at` of an `op` filter over `column`, takes in
+/// its whole day ([`day_after`]): what the editor's bars read.
+pub(crate) fn whole_day(column: &ColumnInfo, op: Op, at: usize, text: &str) -> bool {
+    is_end(op, at) && day_after(column, &Value::Text(text.to_owned())).is_some()
+}
+
+/// `iso` ([`iso_time`]'s) as `column`'s literal. A `TIMESTAMP_NS` is
+/// written as one, or its last three digits would be cut; a time outside
+/// what one holds, as its first or last, which DuckDB would otherwise fail
+/// to convert.
+fn time_literal(column: &ColumnInfo, iso: &str) -> String {
+    let (sql_type, iso) = match column.data_type.as_str() {
+        "DATE" => ("DATE", iso),
+        "TIMESTAMP WITH TIME ZONE" => ("TIMESTAMPTZ", iso),
+        "TIMESTAMP_NS" => {
+            const FIRST: &str = "1677-09-22";
+            const LAST: &str = "2262-04-11 23:47:16.854775806";
+            let time = Time::read(iso, column);
+            // A clock's fields are as wide as each other, so its text's
+            // order is its time's, a shorter one's zeros left out.
+            let at = time.as_ref().map(|time| {
+                let clock = time.clock.as_deref().unwrap_or_default();
+                (time.year, time.month, time.day, clock)
+            });
+            let held = match at {
+                Some(at) if at < (1677, 9, 22, "") => FIRST,
+                Some(at) if at > (2262, 4, 11, "23:47:16.854775806") => LAST,
+                _ => iso,
+            };
+            ("TIMESTAMP_NS", held)
+        }
+        _ => ("TIMESTAMP", iso),
+    };
+    format!("{sql_type} {}", string_literal(iso))
+}
+
+/// `text` as a date or time ([`iso_time`]) in one form for one time:
 /// the date; then, where the time isn't midnight, `HH:MM`; its seconds
 /// where they or their fraction aren't zero; its fraction cut to the
-/// microsecond a `TIMESTAMP` literal keeps, its trailing zeros dropped.
-/// `2024-03-01T00:00:00.000` is `2024-03-01`, `12:30:00` is `12:30`, as
-/// they're most often typed. None where [`iso_time`] has none.
-pub(crate) fn time_normal(text: &str, timestamp: bool) -> Option<String> {
-    let iso = iso_time(text, timestamp)?;
-    let Some((date, time)) = iso.split_once(' ') else {
-        return Some(iso);
+/// microsecond a `TIMESTAMP` literal keeps (a `TIMESTAMP_NS`'s kept
+/// whole), its trailing zeros dropped. `2024-03-01T00:00:00.000` is
+/// `2024-03-01`, `12:30:00` is `12:30`, as they're most often typed; with
+/// `end`, a midnight written out is `2024-03-01 00:00`. None where
+/// [`iso_time`] has none.
+fn time_normal(text: &str, column: &ColumnInfo, end: bool) -> Option<String> {
+    let Some(time) = Time::read(text, column) else {
+        return iso_time(text, column);
     };
-    let (clock, fraction) = time.split_once('.').unwrap_or((time, ""));
-    let fraction = fraction.get(..6).unwrap_or(fraction).trim_end_matches('0');
+    let date = time.date();
+    let Some(clock) = &time.clock else {
+        return Some(date);
+    };
+    let (clock, fraction) = clock.split_once('.').unwrap_or((clock, ""));
+    let most = if column.data_type == "TIMESTAMP_NS" {
+        9
+    } else {
+        6
+    };
+    let fraction = fraction
+        .get(..most)
+        .unwrap_or(fraction)
+        .trim_end_matches('0');
     let mut fields = clock.split(':');
     let (hour, minute) = (fields.next()?, fields.next()?);
     let second = fields.next().unwrap_or("00");
     Some(match (hour, minute, second, fraction) {
-        ("00", "00", "00", "") => date.to_owned(),
+        ("00", "00", "00", "") if !end => date,
         (_, _, "00", "") => format!("{date} {hour}:{minute}"),
         (_, _, _, "") => format!("{date} {hour}:{minute}:{second}"),
         _ => format!("{date} {hour}:{minute}:{second}.{fraction}"),
@@ -1016,72 +1225,155 @@ pub fn first_direction(column: &ColumnInfo) -> Direction {
     }
 }
 
-/// `text` as an ISO date (`2024-03-01`), or with `timestamp` also a date and
-/// a time (`2024-03-01T12:30`, seconds and their fraction optional, a
-/// space for the `T`): its normal form, or none. An infinite one is
-/// DuckDB's word for it, `infinity` or `-infinity`, in any case: what a
-/// cell shows, so what a group's "Show rows" names.
-pub(crate) fn iso_time(text: &str, timestamp: bool) -> Option<String> {
-    let text = text.trim();
+/// `text`, a value of `column` (a date's or a timestamp's), in the form its
+/// literal takes, or none: an ISO date (`2024-03-01`), and for a timestamp
+/// also a date and a time (`2024-03-01T12:30`, seconds and their fraction
+/// optional, a space for the `T`). **Every text a cell shows is one,** since
+/// Keep and a group's "Show rows" name it: a year before 1
+/// (`0044-03-15 (BC)`) or past 9999 (`12026-01-01`), a zoned time's ` UTC`
+/// (ISO's `Z` and `+00` too), and an infinite one, DuckDB's word for it, `infinity`
+/// or `-infinity`, in any case.
+pub(crate) fn iso_time(text: &str, column: &ColumnInfo) -> Option<String> {
+    let trimmed = text.trim();
     if ["infinity", "-infinity"]
         .iter()
-        .any(|word| text.eq_ignore_ascii_case(word))
+        .any(|word| trimmed.eq_ignore_ascii_case(word))
     {
-        return Some(text.to_ascii_lowercase());
+        return Some(trimmed.to_ascii_lowercase());
     }
-    let (date, time) = match text.split_once(['T', ' ']) {
-        Some((date, time)) if timestamp => (date, Some(time)),
-        Some(_) => return None,
-        None => (text, None),
-    };
-    let mut parts = date.splitn(3, '-');
-    let (year, month, day) = (parts.next()?, parts.next()?, parts.next()?);
-    let digits =
-        |part: &str, len: usize| part.len() == len && part.bytes().all(|b| b.is_ascii_digit());
-    if !(digits(year, 4) && digits(month, 2) && digits(day, 2)) {
-        return None;
+    let time = Time::read(trimmed, column)?;
+    Some(match &time.clock {
+        Some(clock) => format!("{} {clock}", time.date()),
+        None => time.date(),
+    })
+}
+
+/// A finite date, and its time where it's written with one.
+#[derive(Debug, Clone, PartialEq)]
+struct Time {
+    /// With a year 0, which is 1 BC.
+    year: i64,
+    month: u32,
+    day: u32,
+    /// `12:30`, `12:30:05.25`, as written.
+    clock: Option<String>,
+}
+
+impl Time {
+    fn read(text: &str, column: &ColumnInfo) -> Option<Self> {
+        let text = text.trim();
+        let timestamp = column.data_type.starts_with("TIMESTAMP");
+        let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+        let (year, rest) = text.split_once('-')?;
+        // Four digits, or more with none of them only filling it.
+        if !digits(year) || year.len() < 4 || (year.len() > 4 && year.starts_with('0')) {
+            return None;
+        }
+        let (month, rest) = rest.split_once('-')?;
+        let (day, rest) = rest.split_at_checked(2)?;
+        if month.len() != 2 || !digits(month) || !digits(day) {
+            return None;
+        }
+        let (bc, rest) = match rest.strip_prefix(" (BC)") {
+            Some(rest) => (true, rest),
+            None => (false, rest),
+        };
+        let year: i64 = year.parse().ok()?;
+        // The years DuckDB holds whole: a literal past them fails its query.
+        let (last, first) = if timestamp {
+            (294_246, 290_308)
+        } else {
+            (5_881_579, 5_877_641)
+        };
+        if year > if bc { first } else { last } || (bc && year == 0) {
+            return None;
+        }
+        let mut time = Self {
+            year: if bc { 1 - year } else { year },
+            month: month.parse().ok()?,
+            day: day.parse().ok()?,
+            clock: None,
+        };
+        if !(1..=12).contains(&time.month) || !(1..=time.days()).contains(&time.day) {
+            return None;
+        }
+        if rest.is_empty() {
+            return Some(time);
+        }
+        let clock = rest.strip_prefix(['T', ' ']).filter(|_| timestamp)?;
+        let clock = if column.data_type == "TIMESTAMP WITH TIME ZONE" {
+            clock
+                .strip_suffix(" UTC")
+                .or_else(|| clock.strip_suffix('Z'))
+                .or_else(|| clock.strip_suffix("+00:00"))
+                .or_else(|| clock.strip_suffix("+00"))
+                .unwrap_or(clock)
+        } else {
+            clock
+        };
+        let (whole, fraction) = match clock.split_once('.') {
+            Some((whole, fraction)) => (whole, Some(fraction)),
+            None => (clock, None),
+        };
+        let fields: Vec<&str> = whole.split(':').collect();
+        let limits = [23, 59, 59];
+        if !(2..=3).contains(&fields.len())
+            || fields.iter().zip(limits).any(|(field, most)| {
+                field.len() != 2
+                    || !digits(field)
+                    || field.parse::<u32>().map_or(true, |value| value > most)
+            })
+        {
+            return None;
+        }
+        if let Some(fraction) = fraction
+            && (fields.len() < 3 || fraction.len() > 9 || !digits(fraction))
+        {
+            return None;
+        }
+        time.clock = Some(clock.to_owned());
+        Some(time)
     }
-    let (year_n, month_n, day_n) = (
-        year.parse::<u32>().ok()?,
-        month.parse::<u32>().ok()?,
-        day.parse::<u32>().ok()?,
-    );
-    let leap = year_n % 4 == 0 && (year_n % 100 != 0 || year_n % 400 == 0);
-    let days = match month_n {
-        2 if leap => 29,
-        2 => 28,
-        4 | 6 | 9 | 11 => 30,
-        1..=12 => 31,
-        _ => return None,
-    };
-    if !(1..=days).contains(&day_n) {
-        return None;
+
+    /// The days of its month.
+    fn days(&self) -> u32 {
+        let year = self.year;
+        match self.month {
+            2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+            2 => 28,
+            4 | 6 | 9 | 11 => 30,
+            _ => 31,
+        }
     }
-    let Some(time) = time else {
-        return Some(date.to_owned());
-    };
-    let (clock, fraction) = match time.split_once('.') {
-        Some((clock, fraction)) => (clock, Some(fraction)),
-        None => (time, None),
-    };
-    let fields: Vec<&str> = clock.split(':').collect();
-    let limits = [23, 59, 59];
-    if !(2..=3).contains(&fields.len())
-        || fields.iter().zip(limits).any(|(field, most)| {
-            !digits(field, 2) || field.parse::<u32>().map_or(true, |v| v > most)
-        })
-    {
-        return None;
+
+    /// Its date as DuckDB writes it: `2024-03-01`, `0044-03-15 (BC)`.
+    fn date(&self) -> String {
+        let Self {
+            year, month, day, ..
+        } = self;
+        if *year > 0 {
+            format!("{year:04}-{month:02}-{day:02}")
+        } else {
+            format!("{:04}-{month:02}-{day:02} (BC)", 1 - year)
+        }
     }
-    if let Some(fraction) = fraction
-        && (fields.len() < 3
-            || fraction.is_empty()
-            || fraction.len() > 9
-            || !fraction.bytes().all(|b| b.is_ascii_digit()))
-    {
-        return None;
+
+    /// The start of the day after it.
+    fn next_day(&self) -> Self {
+        let (year, month, day) = if self.day < self.days() {
+            (self.year, self.month, self.day + 1)
+        } else if self.month < 12 {
+            (self.year, self.month + 1, 1)
+        } else {
+            (self.year + 1, 1, 1)
+        };
+        Self {
+            year,
+            month,
+            day,
+            clock: None,
+        }
     }
-    Some(format!("{date} {time}"))
 }
 
 /// The filters as one `WHERE` condition, combined with `AND` in their
@@ -1167,6 +1459,8 @@ pub struct SortView {
     pub direction: Direction,
 }
 
+#[cfg(test)]
+mod check;
 #[cfg(test)]
 mod tests {
     /// An infinite date or time is filtered by DuckDB's word for it, as a
@@ -1345,7 +1639,7 @@ mod tests {
             ),
             (
                 filter("inclination_deg", Op::Ge, n(serde_json::json!(90))),
-                r#""inclination_deg" >= 90"#,
+                r#""inclination_deg" >= 90 AND NOT isnan("inclination_deg")"#,
             ),
             (
                 filter("inclination_deg", Op::Lt, n(serde_json::json!(1e300))),
@@ -1449,6 +1743,32 @@ mod tests {
             (
                 filter("launch_time", Op::Eq, one(text("1969-07-16"))),
                 r#""launch_time" = TIMESTAMP '1969-07-16'"#,
+            ),
+            // An end that is a date alone takes in its whole day; one with
+            // its time doesn't, midnight's too.
+            (
+                filter("launch_time", Op::Le, one(text("1969-12-31"))),
+                r#""launch_time" < TIMESTAMP '1970-01-01'"#,
+            ),
+            (
+                filter("launch_time", Op::Gt, one(text("2024-02-28"))),
+                r#""launch_time" >= TIMESTAMP '2024-02-29'"#,
+            ),
+            (
+                filter("launch_time", Op::Le, one(text("1969-12-31 00:00"))),
+                r#""launch_time" <= TIMESTAMP '1969-12-31 00:00'"#,
+            ),
+            (
+                filter("launch_time", Op::Lt, one(text("1969-12-31"))),
+                r#""launch_time" < TIMESTAMP '1969-12-31'"#,
+            ),
+            (
+                filter(
+                    "launch_time",
+                    Op::Between,
+                    Values::Many(vec![text("2025-03-01"), text("2025-03-31")]),
+                ),
+                r#""launch_time" >= TIMESTAMP '2025-03-01' AND "launch_time" < TIMESTAMP '2025-04-01'"#,
             ),
             // Booleans.
             (
@@ -2147,6 +2467,135 @@ mod tests {
         assert_eq!(super::first_direction(column("crewed")), Direction::Desc);
     }
 
+    /// What a cell shows is a value its column's filter takes, or Keep and
+    /// a group's "Show rows" would be refused on it.
+    #[test]
+    fn every_value_a_cell_draws_is_a_filters() {
+        let sql = |data_type: &str, op: Op, value: &str| {
+            let column = ColumnInfo::new("c", data_type);
+            let mut filter = filter("c", op, one(super::typed_in(&column, op, 0, value)));
+            filter.normalize(&column);
+            (filter.sql(&column).ok(), filter.value.clone())
+        };
+        let kept = |data_type: &str, value: &str| sql(data_type, Op::Eq, value).0.unwrap();
+        for (data_type, value, literal) in [
+            (
+                "TIMESTAMP WITH TIME ZONE",
+                "2025-01-01 00:30:00 UTC",
+                "TIMESTAMPTZ '2025-01-01 00:30'",
+            ),
+            ("DATE", "0044-03-15 (BC)", "DATE '0044-03-15 (BC)'"),
+            ("DATE", "12026-01-01", "DATE '12026-01-01'"),
+            (
+                "TIMESTAMP",
+                "0044-03-15 (BC) 10:00:00",
+                "TIMESTAMP '0044-03-15 (BC) 10:00'",
+            ),
+            (
+                "TIMESTAMP_NS",
+                "2025-03-01 08:30:00.123456789",
+                "TIMESTAMP_NS '2025-03-01 08:30:00.123456789'",
+            ),
+            (
+                "TIMESTAMP_NS",
+                "2500-01-01",
+                "TIMESTAMP_NS '2262-04-11 23:47:16.854775806'",
+            ),
+            ("TIMESTAMP", "infinity", "TIMESTAMP 'infinity'"),
+            ("DOUBLE", "NaN", "'NaN'::DOUBLE"),
+            ("DOUBLE", "-inf", "'-inf'::DOUBLE"),
+            ("FLOAT", "0.1", "'0.1'::FLOAT"),
+            ("FLOAT", "1e300", "1e300::DOUBLE"),
+        ] {
+            assert_eq!(kept(data_type, value), format!("\"c\" = {literal}"));
+        }
+        // No order has a place for NaN, and no comparison keeps it.
+        for op in [Op::Gt, Op::Ge, Op::Lt, Op::Le] {
+            assert_eq!(sql("DOUBLE", op, "NaN").0, None);
+        }
+        assert_eq!(
+            sql("DOUBLE", Op::Gt, "-inf").0.unwrap(),
+            "\"c\" > '-inf'::DOUBLE AND NOT isnan(\"c\")"
+        );
+        // A whole number's column holds neither.
+        assert_eq!(sql("BIGINT", Op::Eq, "NaN").0, None);
+        // Years DuckDB can't hold would fail the query, not the value.
+        for (data_type, value) in [
+            ("DATE", "5881580-01-01"),
+            ("TIMESTAMP", "300000-01-01"),
+            ("DATE", "0000-01-01 (BC)"),
+            ("DATE", "2025-02-29"),
+        ] {
+            assert_eq!(sql(data_type, Op::Eq, value).0, None, "{value}");
+        }
+        // A midnight typed out is the day's start, kept so where a date
+        // alone would mean the day.
+        let value = |op, text: &str| sql("TIMESTAMP", op, text).1;
+        assert_eq!(value(Op::Eq, "2025-03-31 00:00"), one(text("2025-03-31")));
+        assert_eq!(value(Op::Ge, "2025-03-31T00:00"), one(text("2025-03-31")));
+        assert_eq!(
+            value(Op::Le, "2025-03-31T00:00:00.0"),
+            one(text("2025-03-31 00:00"))
+        );
+        assert_eq!(value(Op::Le, "2025-03-31"), one(text("2025-03-31")));
+    }
+
+    /// The type holds 1677-09-22 to 2262-04-11 23:47:16.854775806: a time
+    /// inside is itself, one outside its first or last.
+    #[test]
+    fn a_nanosecond_time_is_held_only_where_the_type_cant() {
+        let column = ColumnInfo::new("c", "TIMESTAMP_NS");
+        let sql = |op: Op, value: &str| {
+            let mut filter = filter("c", op, one(super::typed_in(&column, op, 0, value)));
+            filter.normalize(&column);
+            filter.sql(&column).unwrap()
+        };
+        for (value, literal) in [
+            ("1677-09-22", "1677-09-22"),
+            ("1677-12-31 10:00", "1677-12-31 10:00"),
+            ("2262-02-01 00:00:00", "2262-02-01"),
+            (
+                "2262-04-11 23:47:16.854775806",
+                "2262-04-11 23:47:16.854775806",
+            ),
+            ("2262-04-11 23:47:17", "2262-04-11 23:47:16.854775806"),
+            ("1677-09-21 23:59", "1677-09-22"),
+            ("0044-03-15 (BC)", "1677-09-22"),
+        ] {
+            assert_eq!(
+                sql(Op::Eq, value),
+                format!("\"c\" = TIMESTAMP_NS '{literal}'")
+            );
+        }
+        assert_eq!(
+            sql(Op::Le, "2261-12-31"),
+            "\"c\" < TIMESTAMP_NS '2262-01-01'"
+        );
+        assert_eq!(sql(Op::Le, "2262-04-11"), "\"c\" < TIMESTAMP_NS 'infinity'");
+        assert_eq!(
+            sql(Op::Gt, "2300-01-01"),
+            "\"c\" >= TIMESTAMP_NS 'infinity'"
+        );
+    }
+
+    #[test]
+    fn a_days_end_crosses_months_years_and_leap_days() {
+        let column = ColumnInfo::new("c", "TIMESTAMP");
+        for (day, next) in [
+            ("2024-02-28", "2024-02-29"),
+            ("2023-02-28", "2023-03-01"),
+            ("2025-04-30", "2025-05-01"),
+            ("9999-12-31", "10000-01-01"),
+            ("0001-12-31 (BC)", "0001-01-01"),
+        ] {
+            assert_eq!(
+                super::Time::read(day, &column).unwrap().next_day().date(),
+                next,
+                "{day}"
+            );
+        }
+    }
+
     #[test]
     fn filters_combine_with_and() {
         let filters = vec![
@@ -2161,7 +2610,7 @@ mod tests {
         assert_eq!(
             where_sql(&filters, &columns()),
             Ok(Some(
-                r#"("inclination_deg" >= 90) AND (contains(lower("name"), lower('starlink')))"#
+                r#"("inclination_deg" >= 90 AND NOT isnan("inclination_deg")) AND (contains(lower("name"), lower('starlink')))"#
                     .into()
             ))
         );

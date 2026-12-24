@@ -764,7 +764,9 @@ async function columnJob({ page, file, mine, diff, note }: Visit, known: Record<
   for (const name of mine(names)) {
     const index = shown.findIndex((column) => column.name === name);
     const hand = file === 'gcat' || file === 'x6' ? null : known[file]!.columns.find((column) => column.read === name)!;
-    const type = hand?.type ?? shown[index]!.type;
+    // Ids too long for a number are the page's text, with no range.
+    const text = hand !== null && isNumber(hand.type) && shown[index]!.type === 'VARCHAR';
+    const type = text ? 'VARCHAR' : (hand?.type ?? shown[index]!.type);
     const title = name.replace(/\s/g, ' ').slice(0, 24);
     await page.evaluate(() => {
       const seen: string[] = [];
@@ -792,7 +794,7 @@ async function columnJob({ page, file, mine, diff, note }: Visit, known: Record<
     if (hand) {
       // The values by hand, over DuckDB's own where the two are written
       // down as different (a median of nanoseconds).
-      for (const key of ['nulls', 'distinct', 'lo', 'hi', 'median', 'mean', 'repeated'] as const) if (hand[key] !== undefined) (native as unknown as Record<string, unknown>)[key] = hand[key];
+      for (const key of text ? (['nulls', 'distinct', 'repeated'] as const) : (['nulls', 'distinct', 'lo', 'hi', 'median', 'mean', 'repeated'] as const)) if (hand[key] !== undefined) (native as unknown as Record<string, unknown>)[key] = hand[key];
       native.nonfinite = hand.nonfinite ?? 0;
     }
     const wrong: string[] = [];
@@ -1021,6 +1023,7 @@ async function keepJob({ page, file, mine, diff, note }: Visit, known: Record<st
   await panel(page, 'columns', false);
   const { table } = known[file]!;
   const columns = mine(known[file]!.columns);
+  const types = new Map((await view(page)).columns.map(({ name, type }) => [name, type]));
   for (const column of columns) {
     const title = column.read.replace(/\s/g, ' ').slice(0, 24);
     for (const [id, value] of Object.entries(column.cells)) {
@@ -1053,6 +1056,9 @@ async function keepJob({ page, file, mine, diff, note }: Visit, known: Record<st
   for (const column of columns) {
     const title = column.read.replace(/\s/g, ' ').slice(0, 24);
     for (const [op, value, want] of column.filters) {
+      // A column the page reads as text (a CSV's ids too long for a number)
+      // has no order.
+      if (types.get(column.read) === 'VARCHAR' && /^[<>]|^between$/.test(op)) continue;
       const written = value === null ? { column: column.read, op } : { column: column.read, op, value: isNumber(column.type) && typeof value === 'string' ? Number(value) : value };
       // A number past 2^53 can't be a JSON number here: its text.
       if (isNumber(column.type) && typeof value === 'string' && !Number.isSafeInteger(Number(value)) && /^\d+$/.test(value)) written.value = value;
@@ -1118,10 +1124,11 @@ const titled = (name: string) => name.replace(/\s/g, ' ').slice(0, 24);
 const grouped = (n: number) => n.toLocaleString('en-US');
 
 /** A file's rows as one native relation, its columns under the page's names
- *  and the types their values mean, and its rows' count. */
+ *  and the types their values mean (ids the page reads as text, text), and
+ *  its rows' count. */
 async function relation(page: Page, file: File, known: Record<string, Known>): Promise<{ from: string; columns: Column[]; rows: number }> {
   const read = (await view(page)).columns;
-  if (file !== 'gcat') return { from: known[file]!.table, columns: known[file]!.columns.map((column, at) => ({ read: column.read, type: column.type, page: read[at]!.type })), rows: ROWS };
+  if (file !== 'gcat') return { from: known[file]!.table, columns: known[file]!.columns.map((column, at) => ({ read: column.read, type: isNumber(column.type) && read[at]!.type === 'VARCHAR' ? 'VARCHAR' : column.type, page: read[at]!.type })), rows: ROWS };
   const from = `read_parquet(${literal(PATHS.gcat)})`;
   const columns = (await rowsOf(`SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM ${from})`)) as [string, string][];
   if (JSON.stringify(read.map((column) => column.name)) !== JSON.stringify(columns.map(([name]) => name))) throw new Error('the page names the columns of GCAT otherwise');
@@ -1516,6 +1523,17 @@ async function groupJob({ page, file, mine, diff, note }: Visit, known: Record<s
       const behind = await rowsBehind(page, name, row);
       if (behind?.back) note(`grouped by ${title}`, 'the menu open again by itself');
       if (!behind || String(behind.rows) !== got.get('count')![row] || numbered(behind.item) !== behind.rows) diff(`grouped by ${title}: the rows of ${short(drawn[row])}`, `${behind ? `"${behind.item}" opens ${behind.rows}` : 'none offered'}, the group has ${got.get('count')![row]}`);
+      // Intervals, held as text, sorted by their lengths.
+      if (column.type === 'INTERVAL') {
+        for (const direction of ['asc', 'desc']) {
+          await act(page, `sort ${name} ${direction}`);
+          const want = (await rowsOf(`SELECT ${by} FROM ${from} GROUP BY ${by} ORDER BY any_value(${c}) ${direction} NULLS LAST, ${by} LIMIT 20`)).map(([value]) => value ?? 'NULL');
+          const read = (await table(page, 20)).get(name);
+          if (JSON.stringify(read) !== JSON.stringify(want)) diff(`grouped by ${title}, sorted ${direction}`, `${read?.join(', ')} for ${want.join(', ')}`);
+          else note(`grouped by ${title}, sorted ${direction}`, want.join(', '));
+        }
+        for (let sorts = 0; sorts < 2; sorts++) await act(page, 'undo');
+      }
       await shut(page);
     }
 
@@ -1525,8 +1543,10 @@ async function groupJob({ page, file, mine, diff, note }: Visit, known: Record<s
     const said = await opens(page, () => act(page, { group: { keys: [other], summaries: functions.map((f) => `${f}(${name})`) } }));
     if (said !== null) diff(`${title} summed up by ${other}`, said);
     else {
-      const sql = (f: string) => (f === 'distinct' ? `count(DISTINCT ${column.type === 'INTERVAL' ? `${c}::VARCHAR` : c})` // A mean or a median of what the page reads as doubles is a double.
-        : `${f}(${c}${column.page === 'DOUBLE' && (f === 'avg' || f === 'median') ? '::DOUBLE' : ''})`);
+      // NaN is in no summary but a count of what isn't null.
+      const v = column.type === 'DOUBLE' ? `nullif(${c}, 'nan'::DOUBLE)` : c;
+      const sql = (f: string) => (f === 'distinct' ? `count(DISTINCT ${column.type === 'INTERVAL' ? `${c}::VARCHAR` : v})` // A mean or a median of what the page reads as doubles is a double.
+        : `${f}(${f === 'count' ? c : v}${column.page === 'DOUBLE' && (f === 'avg' || f === 'median') ? '::DOUBLE' : ''})`);
       const want = (await rowsOf(`SELECT ${quoted(other)}, ${functions.map((f) => `(${sql(f)})::VARCHAR`).join(', ')} FROM ${from} GROUP BY 1 ORDER BY count(*) DESC, 1 NULLS LAST LIMIT 12`)) as Text[][];
       const whole = (await rowsOf(`SELECT ${functions.map((f) => `(${sql(f)})::VARCHAR`).join(', ')} FROM ${from}`))[0] as Text[];
       const got = await table(page, 12);
@@ -2233,12 +2253,8 @@ async function failuresJob({ page, file, diff, note }: Visit, known: Record<stri
     await runItem(page, new RegExp(`^${sorts[direction === 'asc' ? 0 : 1]!}`));
     await until(page, async () => (await view(page)).sort?.direction, (now) => now === direction);
     await rest(page);
-    // NaN first is known (PLAN.md, "Found"): said once, the rows then held to
-    // that order, so what else is wrong shows.
     await showRow(page, 0);
-    const nanFirst = direction === 'desc' && (await cellsOf(page, 'score')).get(0) === 'NaN';
-    if (nanFirst) diff('the failures, largest score first', 'NaN leads');
-    const want = await rows(`ORDER BY ${nanFirst ? 'score DESC NULLS LAST, id' : orderOf('score', direction === 'asc' ? 'ASC' : 'DESC')}`);
+    const want = await rows(`ORDER BY ${orderOf('score', direction === 'asc' ? 'ASC' : 'DESC')}`);
     if (numbered(await countOf(page)) !== want.length) diff(`the failures sorted ${direction}`, `${await countOf(page)}, the file has ${want.length}`);
     await openRow(page, 'score', 0);
     const off = new Map<string, { n: number; first: string }>();
@@ -2267,7 +2283,7 @@ async function categoriesJob({ page, file, diff, note }: Visit, known: Record<st
   await act(page, 'filter label = bad');
   const refused = await opens(page, () => act(page, { group: { keys: ['category'], summaries: ['count', 'avg(score)', 'min(score)', 'max(score)', 'median(price)'] } }));
   if (refused !== null) return diff('the failures by category', refused);
-  const want = (await rowsOf(`SELECT category, count(*)::VARCHAR, avg(score)::VARCHAR, min(score)::VARCHAR, max(score)::VARCHAR, median(price)::VARCHAR FROM ${from} WHERE label = 'bad' GROUP BY 1 ORDER BY count(*) DESC, 1 NULLS LAST`)) as Text[][];
+  const want = (await rowsOf(`SELECT category, count(*)::VARCHAR, ${['avg', 'min', 'max'].map((f) => `(${f}(score) FILTER (NOT isnan(score)))::VARCHAR`).join(', ')}, median(price)::VARCHAR FROM ${from} WHERE label = 'bad' GROUP BY 1 ORDER BY count(*) DESC, 1 NULLS LAST`)) as Text[][];
   const got = await table(page, 10);
   // `share` is the page's own column, beside the count.
   got.delete('share');
@@ -2545,7 +2561,14 @@ async function pastedJob({ page, file, diff, note }: Visit, known: Record<string
     if (await opened("one group's rows", { rows: [7] }, 120)) await send({ undo: {} });
     await send({ undo: {} });
   }
-  note('the long name in a summary', await send({ group: { keys: ['label'], summaries: [`sum(${told.columns[columns.findIndex((column) => column.read === LONG_NAME)]!.name})`] } }));
+  // Its cut name is refused with the way on, its number taken.
+  const cut = await send({ group: { keys: ['label'], summaries: [`sum(${told.columns[columns.findIndex((column) => column.read === LONG_NAME)]!.name})`] } });
+  (/its number/.test(cut) ? note : diff)('the long name, cut, in a summary', cut);
+  if (await opened('the long name in a summary', { group: { keys: ['label'], summaries: [`sum(${long})`] } }, 3)) {
+    const drawn = (await table(page, 3)).get(`sum(${LONG_NAME})`);
+    const want = (await rowsOf(`SELECT sum(${quoted(LONG_NAME)})::VARCHAR FROM ${from} GROUP BY label ORDER BY count(*) DESC`)).map(([sum]) => grouped(Number(sum)));
+    if (drawn?.map((sum) => grouped(numbered(sum ?? ''))).join() !== want.join()) diff('the long name summed', `${drawn?.join()} for ${want.join()}`);
+  }
   while ((await views(page)).length > 1) await send({ undo: {} });
   if (await opened('a pivot', { group: { keys: ['label'], across: 'city', summaries: ['sum(price)'] } }, 3)) {
     if (await opened("a pivot row's rows", { rows: ['good'] }, 4200)) await send({ undo: {} });

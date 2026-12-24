@@ -110,6 +110,14 @@ messy-files: data-deps
     node {{app_dir}}/data/messy_files.ts
     node {{app_dir}}/data/messy-check.ts
 
+# What the app does with the messy file's values, on native DuckDB: each
+# filter, Keep and Leave out on each cell and each group, a sort each way,
+# each group's count, and each summary's value and type, by the crate's own
+# SQL (crate/src/filter/check.rs, run by data/values-check.ts) against
+# data/messy-expected.ts. Needs data/drop/messy.parquet (`messy-files`).
+values-check: data-deps
+    cd {{root}} && node {{app_dir}}/data/values-check.ts
+
 # A grouping's counts on native DuckDB over the sample: each kind of key's
 # group against its "Show rows" rows, "Show all rows", `duplicates`, and
 # `in` and `not in` (the crate's SQL, printed by group.rs's ignored test,

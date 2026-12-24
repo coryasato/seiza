@@ -104,10 +104,6 @@ pub struct Column {
     pub label: String,
     /// The type of the values its table holds.
     pub data_type: String,
-    /// A grouping's: a `DOUBLE` of it is any number, since a summary's type
-    /// is said as far as its kind goes (`crate::group`) and its table keeps
-    /// DuckDB's own (`min` of a `DECIMAL(2,2)`).
-    pub grouped: bool,
 }
 
 /// The view's columns as the file holds them, in the order drawn, hidden
@@ -119,9 +115,12 @@ pub fn columns(view: &Controller) -> Vec<Column> {
         .into_iter()
         .map(|index| {
             let data_type = &sql[index].data_type;
-            // A grouping's nested key says its column's type and holds its
-            // text (`crate::group::Grouping::columns`): JSON where that is.
-            let text = grouped && data_type != "JSON" && crate::nested::nested(data_type);
+            // A grouping's nested key, or an interval's, says its column's
+            // type and holds its text (`crate::nested::key_sql`): JSON
+            // where that is.
+            let text = grouped
+                && data_type != "JSON"
+                && (crate::nested::nested(data_type) || data_type == "INTERVAL");
             Column {
                 sql: sql[index].name.clone(),
                 label: view.columns()[index].name.clone(),
@@ -130,7 +129,6 @@ pub fn columns(view: &Controller) -> Vec<Column> {
                 } else {
                     data_type.clone()
                 },
-                grouped,
             }
         })
         .collect()
@@ -868,19 +866,21 @@ pub fn as_sql(
     let columns = columns(view);
     // Each term its column's SQL name and the rest.
     let mut order: Vec<(String, &str)> = Vec::new();
+    // The view's own sort, if any, is the first term, written as the view
+    // writes it.
+    let mut sorted = None;
     if let Some((index, direction)) = view.sort() {
         let column = view.sql_columns()[index].name.clone();
-        let direction = match direction {
-            Direction::Asc => "ASC NULLS LAST",
-            Direction::Desc => "DESC NULLS LAST",
-        };
-        order.push((column, direction));
+        sorted = Some((direction == Direction::Desc, view.sorted_as(index)));
+        order.push((column, ""));
     }
     if let Some(stored) = stored_order {
         // The stored order breaks the sort's ties; with the sort its own
-        // first term, it's the order alone.
+        // first term, it's the order alone. Intervals of one length (`1
+        // month`, `30 days`) are ties their own text breaks.
+        let lengths = matches!(sorted, Some((_, crate::filter::Sorted::Intervals)));
         for (column, rest) in stored {
-            if !order.iter().any(|(written, _)| *written == column) {
+            if lengths || !order.iter().any(|(written, _)| *written == column) {
                 order.push((column, rest));
             }
         }
@@ -915,7 +915,16 @@ pub fn as_sql(
     if !order.is_empty() {
         let terms: Vec<String> = order
             .iter()
-            .map(|(column, rest)| format!("{through}{} {rest}", quote_identifier(column)))
+            .enumerate()
+            .map(|(at, (column, rest))| {
+                let name = format!("{through}{}", quote_identifier(column));
+                match sorted.filter(|_| at == 0) {
+                    Some((descending, sorted)) => {
+                        crate::filter::order_sql(&name, descending, sorted)
+                    }
+                    None => format!("{name} {rest}"),
+                }
+            })
             .collect();
         sql.push_str(&format!(" ORDER BY {}", terms.join(", ")));
     }
