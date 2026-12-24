@@ -19,7 +19,7 @@
 
 use serde::Serialize;
 
-use crate::dataset::{FileSummary, format_bytes, format_count};
+use crate::dataset::{FileSummary, format_count};
 use crate::log::LogView;
 
 /// What the frame shows, as the page reads it (`web/src/frame/state.ts`,
@@ -67,6 +67,9 @@ pub struct FrameView {
     /// the Row tab reads its row again on: another view shown, or its rows
     /// replaced, at the same row number. None with no file open.
     pub rows: Option<String>,
+    /// How many rows the table shows, which `active` counts its row in: the
+    /// view's own under a filter or in a grouping, never the file's.
+    pub row_count: u64,
     /// The open file's columns in the view's order, hidden ones included:
     /// the left panel's list. Empty with none open. Shared, so the frame's
     /// comparison every render is a pointer's while it's unchanged.
@@ -829,7 +832,7 @@ pub struct EngineView {
 pub struct FileView {
     pub name: String,
     pub sample: bool,
-    /// `Parquet · 71,413 rows · 46 columns · 33.8 MiB`.
+    /// `Parquet · 71,413 rows · 46 columns · 35 MB`.
     pub facts: String,
     /// Its rows: a CSV's so far while it reads.
     pub rows: u64,
@@ -863,7 +866,7 @@ pub struct RemoteView {
     /// Bytes read so far, and the file's size.
     pub read: u64,
     pub size: u64,
-    /// "Read from huggingface.co · 6.2 of 412 MB", the status bar's.
+    /// "Read from huggingface.co · 6.2 MB · the file is 412 MB", the status bar's.
     pub status: String,
     /// The same with "so far", the file's menu's.
     pub so_far: String,
@@ -1224,7 +1227,7 @@ pub fn facts(kind: crate::view::SourceKind, summary: &FileSummary, shown: Option
         ),
     ];
     if let Some(bytes) = summary.bytes {
-        facts.push(format_bytes(bytes));
+        facts.push(crate::remote::mb(bytes));
     }
     facts.join(" · ")
 }
@@ -2063,6 +2066,14 @@ mod web {
         send(on_workbench(move |workbench, _, cx| {
             workbench.select_cell(row as u64, column as usize, cx)
         }));
+    }
+
+    /// The active cell scrolled back into view: the page opened the right
+    /// panel over the table for its row, and the canvas is narrower
+    /// (`Workbench::show_active`).
+    #[wasm_bindgen]
+    pub fn show_active() {
+        send(on_workbench(|workbench, _, cx| workbench.show_active(cx)));
     }
 
     /// A cell's menu's "Focus row in panel": cell `row` (0-based) of column
@@ -3283,22 +3294,22 @@ mod tests {
         use crate::view::SourceKind;
         assert_eq!(
             facts(SourceKind::Parquet, &summary(Some(1), 46), None),
-            "Parquet · 71,413 rows · 46 columns · 33.8 MiB"
+            "Parquet · 71,413 rows · 46 columns · 35 MB"
         );
         assert_eq!(
             facts(SourceKind::Csv, &summary(None, 1), None),
-            "CSV · 71,413 rows · 1 column · 33.8 MiB"
+            "CSV · 71,413 rows · 1 column · 35 MB"
         );
         assert_eq!(
             facts(SourceKind::Jsonl, &summary(None, 1), None),
-            "JSONL · 71,413 rows · 1 column · 33.8 MiB"
+            "JSONL · 71,413 rows · 1 column · 35 MB"
         );
         assert_eq!(format_word(SourceKind::Url), "Parquet");
         assert_eq!(format_word(SourceKind::Sample), "Parquet");
         // Filtered: the rows in view of the file's.
         assert_eq!(
             facts(SourceKind::Parquet, &summary(Some(1), 46), Some(29_118)),
-            "Parquet · 29,118 of 71,413 rows · 46 columns · 33.8 MiB"
+            "Parquet · 29,118 of 71,413 rows · 46 columns · 35 MB"
         );
     }
 

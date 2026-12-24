@@ -41,8 +41,9 @@ const PLACEHOLDER = 'Type a command or paste an action';
 /** The first screen's: its box takes a Parquet file's address. */
 const FIRST_PLACEHOLDER = "Paste a Parquet file's URL";
 
-/** As the app writes a size (`crate/src/dataset.rs`, `format_bytes`). */
-const mebibytes = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)} MiB`;
+/** The sample's size, some megabytes, as the app writes a file's
+ *  (`crate/src/remote.rs`, `mb`). */
+const megabytes = (bytes: number) => `${(bytes / 1e6).toFixed(bytes < 9.95e6 ? 1 : 0).replace('.0', '')} MB`;
 
 /** The ways to open a file: the first screen's rows, and the end of the
  *  open bar's list. Pressed by their `data-action` (Base UI names an
@@ -59,7 +60,7 @@ function openRows(place: Place): Entry[] {
       action: 'sample',
       key: 'S',
       head: 'Try the sample',
-      sub: `${sample.title} · ${sample.rows.toLocaleString('en-US')} rows · a ${mebibytes(sample.bytes)} download`,
+      sub: `${sample.title} · ${sample.rows.toLocaleString('en-US')} rows · a ${megabytes(sample.bytes)} download`,
     },
     ...url,
   ];

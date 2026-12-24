@@ -494,10 +494,13 @@ impl Summary {
         }
     }
 
-    /// Its SQL over `operand` ([`Summary::operand`]).
-    fn sql(&self, operand: &str) -> String {
+    /// Its SQL over `operand` of `column` ([`Summary::operand`]).
+    fn sql(&self, operand: &str, column: Option<&ColumnInfo>) -> String {
         match self {
             Summary::Count => "count(*)".into(),
+            Summary::Sum(_) if column.is_some_and(crate::filter::floating) => {
+                float_sum(operand, "")
+            }
             Summary::Sum(_) => format!("sum({operand})"),
             Summary::Avg(_) => format!("avg({operand})"),
             Summary::Min(_) => format!("min({operand})"),
@@ -524,6 +527,20 @@ impl Summary {
             _ => "DOUBLE".into(),
         }
     }
+}
+
+/// A sum of floats, `operand` over the rows `filter` keeps (a `FILTER`
+/// clause, or nothing), to the 15 digits a double is sure of. A plain `sum`
+/// adds each row's rounding, so of cents it gives 746.9999999999999 in one
+/// group, 747.0 in the next, and other last digits at the next read; `fsum`
+/// carries what each addition lost. Past 15 whole digits it stays DuckDB's
+/// own, as does one with an infinite value, of which `fsum` makes NaN.
+fn float_sum(operand: &str, filter: &str) -> String {
+    format!(
+        "CASE WHEN abs(sum({operand}){filter}) < 1e15 \
+         THEN CAST(format('{{:.15g}}', fsum({operand}){filter}) AS DOUBLE) \
+         ELSE sum({operand}){filter} END"
+    )
 }
 
 /// Whether DuckDB's type `data_type` holds whole numbers.
@@ -954,7 +971,8 @@ fn in_order(a: &Value, b: &Value) -> std::cmp::Ordering {
 
 /// A spread value's header: its text; one that reads as one of Tycho's
 /// own headers (`taken`: the keys' and the count's; NULL's and "Other"'s;
-/// case ignored), holds a quote, or is empty is drawn in double quotes, a
+/// case ignored), holds a quote, or is odd (empty, or with a space at an
+/// end: [`crate::profile::odd`]) is drawn in double quotes, a
 /// quote inside it doubled as the grammar's string does, so no two headers
 /// draw alike: a number's or a boolean's too (a key named `2020` across a
 /// year). A `FLOAT`'s (`float`) is the number its column's cells show, not
@@ -968,7 +986,7 @@ fn label(value: &Value, taken: &[String], float: bool) -> String {
         Value::Text(text) => text.clone(),
         other => other.to_string(),
     };
-    if text.is_empty()
+    if crate::profile::odd(&text)
         || text.contains('"')
         || [NULL_LABEL, OTHER_LABEL]
             .into_iter()
@@ -1290,10 +1308,27 @@ impl Grouping {
     }
 
     /// How many of the source's columns it reads, its keys', its
-    /// summaries', and its spread's, each once: what its peak is estimated
-    /// from (`crate::peak::Build::Group`).
-    pub fn columns_read(&self) -> u64 {
+    /// summaries', and its spread's, each once.
+    fn columns_read(&self) -> u64 {
         self.reads().len() as u64
+    }
+
+    /// The columns its peak is estimated from: those it reads, and one more
+    /// for each sum of floats, which keeps two states a group
+    /// ([`float_sum`]). Five of them over 1.57 M groups peaked at 443 MiB,
+    /// past the 384 of the columns read (`perf/peaks.ts`, `group-x3-sums`).
+    /// A pivot's cells hold theirs in their own estimate.
+    pub fn columns_held(&self, source: &[ColumnInfo]) -> u64 {
+        let twice = |summary: &&Summary| {
+            matches!(summary, Summary::Sum(name)
+                if source.iter().any(|column| column.name == *name && crate::filter::floating(column)))
+        };
+        let sums = if self.across.is_none() {
+            self.summaries_shown().into_iter().filter(twice).count()
+        } else {
+            0
+        };
+        self.columns_read() + sums as u64
     }
 
     /// The source's columns it reads, its keys', its spread's, and its
@@ -2021,7 +2056,7 @@ impl Grouping {
             let operand = column
                 .map(|column| summary.operand(alias(&mut read, column), column))
                 .unwrap_or_default();
-            select.push(cast(summaries + at, summary.sql(&operand)));
+            select.push(cast(summaries + at, summary.sql(&operand, *column)));
         }
         let outer = |at: usize| {
             let (key, column) = checked.keys[at];
@@ -2151,6 +2186,11 @@ fn folded_columns(
                     Shown::Summary(Summary::CountOf(_))
                     | Shown::Cell(_, Summary::Count | Summary::CountOf(_)) => {
                         format!("coalesce({total}, 0)")
+                    }
+                    Shown::Summary(Summary::Sum(_)) | Shown::Cell(_, Summary::Sum(_))
+                        if column.data_type == "DOUBLE" =>
+                    {
+                        float_sum(&quote_identifier(&column.name), &within(&[kept]))
                     }
                     _ => total,
                 }
@@ -2349,7 +2389,7 @@ fn grouped_sql(checked: &Checked, scan: Scan) -> String {
             .unwrap_or_default();
         select.push(format!(
             "{} AS {}",
-            summary.sql(&operand),
+            summary.sql(&operand, *column),
             quote_identifier(&checked.columns[first + at].name)
         ));
     }
@@ -2487,7 +2527,7 @@ fn spread_column(spread: &Spread) -> String {
 fn spread_value(spread: &Spread) -> String {
     match spread.value {
         Summary::Count => String::new(),
-        summary => format!(", {} AS v", summary.sql("x")),
+        summary => format!(", {} AS v", summary.sql("x", spread.value_column)),
     }
 }
 
@@ -3513,6 +3553,27 @@ mod tests {
         // spread's.
         assert_eq!(grouping.cells(), 488);
         assert_eq!(grouping.columns_read(), 2);
+        // A sum of floats holds two columns' worth, a decimal's one, and one
+        // written twice is held once; a pivot's are its cells'.
+        let priced = [
+            ColumnInfo::new("owner", "VARCHAR"),
+            ColumnInfo::new("ratio", "FLOAT"),
+            ColumnInfo::new("price", "DECIMAL(10,2)"),
+        ];
+        let sum = |name: &str| Summary::Sum(name.into());
+        let mut held = Grouping::new(
+            vec![Key::column("owner")],
+            vec![
+                sum("ratio"),
+                sum("price"),
+                sum("ratio"),
+                Summary::Avg("ratio".into()),
+            ],
+            Vec::new(),
+        );
+        assert_eq!((held.columns_read(), held.columns_held(&priced)), (3, 4));
+        held.across = Some(Across::new("price", None));
+        assert_eq!(held.columns_held(&priced), 3);
         // A sum's cell with no rows stays NULL; a distinct's is 0. Two
         // keys, a period's spread on a timestamp.
         let mut summed = pivot(
@@ -3526,7 +3587,8 @@ mod tests {
         );
         let sql = summed.sql(scan(), &source).unwrap();
         assert!(sql.contains(
-            "SELECT k0, k1, CASE WHEN s = 12 THEN 0 ELSE 1 END AS j, count(*) AS n, sum(x) AS v FROM \
+            "SELECT k0, k1, CASE WHEN s = 12 THEN 0 ELSE 1 END AS j, count(*) AS n, \
+             CASE WHEN abs(sum(x)) < 1e15 THEN CAST(format('{:.15g}', fsum(x)) AS DOUBLE) ELSE sum(x) END AS v FROM \
              (SELECT CASE WHEN c0 IS NULL THEN NULL ELSE date_trunc('year', c0) END AS k0, c1 AS k1, \
              CASE WHEN c2 IS NULL THEN NULL ELSE hour(c2) END AS s, nullif(c3, 'nan'::DOUBLE) AS x FROM"
         ), "{sql}");
@@ -3787,6 +3849,10 @@ mod tests {
         assert_eq!(text("Count"), "\"Count\"");
         assert_eq!(text("country"), "\"country\"");
         assert_eq!(text(""), "\"\"");
+        // `NY` and `NY ` are two headers, and look it.
+        assert_eq!(text("NY"), "NY");
+        assert_eq!(text("NY "), "\"NY \"");
+        assert_eq!(text(" "), "\" \"");
         assert_eq!(text("12\" pizza"), "\"12\"\" pizza\"");
         assert_eq!(text("\"NULL\""), "\"\"\"NULL\"\"\"");
         assert_eq!(label(&Value::Null, &own, false), "NULL");
@@ -4448,7 +4514,9 @@ mod tests {
                 .unwrap(),
             "SELECT CASE WHEN c0 IS NULL THEN NULL ELSE date_trunc('year', c0) END AS \"launch_date (year)\", \
              c1 AS \"orbit\", count(*) AS \"count\", \
-             CAST(count(*) AS DOUBLE) * 100 / sum(count(*)) OVER () AS \"share\", sum(nullif(c2, 'nan'::DOUBLE)) AS \"sum(mass_kg)\", median(nullif(c2, 'nan'::DOUBLE)) AS \"median(mass_kg)\" \
+             CAST(count(*) AS DOUBLE) * 100 / sum(count(*)) OVER () AS \"share\", \
+             CASE WHEN abs(sum(nullif(c2, 'nan'::DOUBLE))) < 1e15 THEN CAST(format('{:.15g}', fsum(nullif(c2, 'nan'::DOUBLE))) AS DOUBLE) ELSE sum(nullif(c2, 'nan'::DOUBLE)) END AS \"sum(mass_kg)\", \
+             median(nullif(c2, 'nan'::DOUBLE)) AS \"median(mass_kg)\" \
              FROM (SELECT c0, c1, c2 FROM (SELECT \"launch_date\" AS c0, \"orbit\" AS c1, \"mass_kg\" AS c2, \
              CASE WHEN (\"object_type\" = 'Payload') THEN true ELSE false END AS k \
              FROM read_parquet('tycho/file-1.parquet')) WHERE k) GROUP BY ALL \

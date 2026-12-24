@@ -215,8 +215,8 @@ function Held({ profile, held }: { profile: PanelProfile; held: NonNullable<Pane
       {held.keys.map((key, i) => (
         // By its place: two keys cut to one start are drawn alike.
         <div key={i} className="flex items-center gap-2 text-[11.5px]">
-          <span data-top title={key.value} className="w-[104px] shrink-0 truncate text-foreground">
-            {key.value}
+          <span data-top title={key.shown} className="w-[104px] shrink-0 overflow-hidden text-ellipsis whitespace-pre text-foreground">
+            {key.shown}
           </span>
           <span aria-hidden="true" className="flex h-1.5 min-w-0 flex-1">
             <span style={{ width: `${Math.max(2, Math.round((key.count / Math.max(1, held.rows)) * 100))}%`, opacity: profile.sampled ? 0.32 : 0.7 }} className={`h-1.5 rounded-[2px] ${BAR.nested}`} />
@@ -240,8 +240,8 @@ function TopValues({ profile, type }: { profile: PanelProfile; type: ColumnType 
     <div className="flex flex-col gap-[5px]">
       {top.map((value) => (
         <div key={value.value} className="flex items-center gap-2 text-[11.5px]">
-          <span data-top title={value.value} className="w-[84px] shrink-0 truncate text-foreground">
-            {value.value}
+          <span data-top title={value.shown} className="w-[84px] shrink-0 overflow-hidden text-ellipsis whitespace-pre text-foreground">
+            {value.shown}
           </span>
           <span aria-hidden="true" className="flex h-1.5 min-w-0 flex-1">
             <span style={{ width: `${Math.max(2, Math.round((value.count / most) * 100))}%`, opacity: profile.sampled ? 0.32 : 0.7 }} className={`h-1.5 rounded-[2px] ${BAR[type]}`} />

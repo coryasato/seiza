@@ -75,6 +75,10 @@ pub const KEY_WIDTH: f32 = 150.0;
 /// The same in a table narrower than [`NARROW_TABLE`] (Pivot at a phone):
 /// under half the cells' width of a phone 320 px wide, so it stays pinned.
 pub const KEY_WIDTH_NARROW: f32 = 124.0;
+/// Each of a grouping's text and timestamp keys there where it has two or more: two and
+/// the count end inside a phone 390 px wide, the gutter and the scrollbar
+/// with them.
+const KEYS_WIDTH_NARROW: f32 = 108.0;
 /// The page's phone breakpoint (`web/src/frame/log.tsx`, `usePhone`: 40rem).
 pub const NARROW_TABLE: f32 = 640.0;
 
@@ -314,6 +318,15 @@ struct Look {
     /// A period key's column: its dates drawn as their period (`2025`,
     /// `2025 Q1`), the stored value still the period's start.
     date: Option<seiza_tall_table::DateFormat>,
+    /// A text key's column: an odd value drawn in quotes
+    /// (`table::Paint::listed`).
+    listed: bool,
+}
+
+/// Whether `column`'s values are listed as text, an odd one in quotes: a
+/// nested one's own quotes and brackets tell its values apart.
+fn listed(column: &ColumnInfo) -> bool {
+    crate::filter::Kind::of(column) == crate::filter::Kind::Text
 }
 
 /// The table's form for a key's period: none for a day (a date's own
@@ -387,7 +400,7 @@ impl Look {
                 bar: true,
                 muted: Muted::Never,
                 shade: false,
-                date: None,
+                ..Self::default()
             },
             Shown::Share => Self {
                 format: Some(Format {
@@ -398,7 +411,7 @@ impl Look {
                 bar: false,
                 muted: Muted::Always,
                 shade: false,
-                date: None,
+                ..Self::default()
             },
             // A pivot's cell draws as its value does.
             Shown::Summary(summary) | Shown::Cell(_, summary) if holds_numbers(info) => Self {
@@ -417,7 +430,7 @@ impl Look {
                 muted: Muted::AtZero,
                 // A value that isn't a number is never shaded.
                 shade: matches!(shown, Shown::Cell(..)),
-                date: None,
+                ..Self::default()
             },
             Shown::Summary(_) | Shown::Cell(..) => Self::default(),
         }
@@ -602,7 +615,7 @@ pub struct Controller {
     /// SQL and their labels everywhere else ([`Controller::labeled`]).
     sql: Option<Vec<String>>,
     shade: Shade,
-    /// Whether [`Controller::fit_pivot`] fitted it, and for a narrow table
+    /// Whether [`Controller::fit_to_table`] fitted it, and for a narrow table
     /// (`Some(true)`): what tells the widths and the pin Tycho set as the
     /// view opened from the visitor's ([`Controller::as_opened`]). Never
     /// written down.
@@ -869,17 +882,46 @@ impl Controller {
     /// its kind's width is wider than half a phone's, so without it the
     /// key scrolls away with the spread columns; at a phone only the keys
     /// are pinned, leaving the cells room. Set as the view opens, never
-    /// after: a width or a pin the visitor changes is theirs. Nothing for
-    /// a view that isn't a pivot's.
-    pub fn fit_pivot(&mut self, table_width: f32) {
+    /// after: a width or a pin the visitor changes is theirs. A grouping
+    /// without a spread is fitted at a phone alone: its text keys and its
+    /// count to the same widths, so the count shows, nothing pinned. Nothing
+    /// for a view of rows.
+    pub fn fit_to_table(&mut self, table_width: f32) {
         let Some(Of::Grouping(grouping)) = &self.of else {
             return;
         };
+        let narrow = table_width < NARROW_TABLE;
         if grouping.across.is_none() {
+            // A text key took half a phone's table, and the count beside it,
+            // which is the answer, had its number past the edge.
+            if narrow {
+                self.fitted = Some(true);
+                let keys = grouping.keys.len().min(self.file.len());
+                let width = if keys > 1 {
+                    KEYS_WIDTH_NARROW
+                } else {
+                    KEY_WIDTH_NARROW
+                };
+                for at in 0..keys {
+                    // A timestamp's own width is a text's; it gives way only
+                    // beside another key.
+                    let kind = crate::filter::Kind::of(&self.file[at]);
+                    let timed = keys > 1
+                        && matches!(
+                            self.file[at].tall_table_column().kind(),
+                            seiza_tall_table::ColumnKind::Timestamp
+                        );
+                    if kind.is_text() || timed {
+                        self.widths[at] = Some(width);
+                    }
+                }
+                if let Some(count) = self.widths.get_mut(keys) {
+                    *count = Some(COUNT_WIDTH);
+                }
+            }
             return;
         }
         let keys = grouping.keys.len();
-        let narrow = table_width < NARROW_TABLE;
         self.fitted = Some(narrow);
         if let Some(width) = self.widths.first_mut() {
             *width = Some(if narrow { KEY_WIDTH_NARROW } else { KEY_WIDTH });
@@ -932,13 +974,18 @@ impl Controller {
 
     /// Column `index`'s value `text` as its cells draw it, where that
     /// isn't the text itself: a period key's start date as its period
-    /// (`2025-01-01` drawn `2025`). What the row view says beside the
-    /// exact value.
+    /// (`2025-01-01` drawn `2025`), a text key's odd one in quotes
+    /// ([`crate::profile::listed`]), a line break in it as the cell's `¶`.
+    /// What the row view says beside the exact
+    /// value.
     pub fn drawn_as(&self, index: usize, text: &str) -> Option<String> {
         let Some(Of::Grouping(grouping)) = &self.of else {
             return None;
         };
-        let period = grouping.keys.get(index)?.period?;
+        let Some(period) = grouping.keys.get(index)?.period else {
+            return (listed(self.file.get(index)?) && crate::profile::odd(text))
+                .then(|| crate::profile::one_line(&crate::profile::listed(text)));
+        };
         date_form(period)?;
         Some(period.label(text)).filter(|drawn| drawn != text)
     }
@@ -967,8 +1014,9 @@ impl Controller {
             .zip(&self.file)
             .map(|(shown, info)| Look::of(shown, info))
             .collect();
-        for (look, key) in looks.iter_mut().zip(&grouping.keys) {
+        for ((look, key), info) in looks.iter_mut().zip(&grouping.keys).zip(&self.file) {
             look.date = key.period.and_then(date_form);
+            look.listed = key.period.is_none() && listed(info);
         }
         // A pivot's count is plain numbers: the shade is its one encoding
         // (Pivot 1; `docs/DECISIONS.md`, "Scope", 2026-12-07).
@@ -990,6 +1038,7 @@ impl Controller {
             most,
             muted: looks.iter().map(|look| look.muted).collect(),
             shade: looks.iter().map(|look| look.shade).collect(),
+            listed: looks.iter().map(|look| look.listed).collect(),
             cell,
         }))
     }
@@ -998,7 +1047,7 @@ impl Controller {
     /// columns, before the visitor arranges anything: the file's own
     /// ([`Controller::of_file`]), or a grouped view's with its formats,
     /// its sort, and a pivot's pin and fitted widths
-    /// ([`Controller::made_of`], [`Controller::fit_pivot`] as this one was
+    /// ([`Controller::made_of`], [`Controller::fit_to_table`] as this one was
     /// fitted, `fit_labels`). What a written view leaves out is what this
     /// has already (`crate::written`; `docs/DECISIONS.md`, "Scope",
     /// 2026-12-19, "A view is written in a short form of its own…").
@@ -1010,7 +1059,7 @@ impl Controller {
         opened.sql.clone_from(&self.sql);
         opened.unsortable.clone_from(&self.unsortable);
         if let Some(narrow) = self.fitted {
-            opened.fit_pivot(if narrow { 0.0 } else { NARROW_TABLE });
+            opened.fit_to_table(if narrow { 0.0 } else { NARROW_TABLE });
         }
         if let Some(first) = opened.spread_from() {
             opened.fit_labels(first);
@@ -2904,14 +2953,14 @@ mod tests {
         // Its first key and its count open at its boards' widths, a
         // phone's key narrower so it fits the half the table pins within;
         // the count is pinned beside the key where the table is wide, and
-        // only the key at a phone. A grouping's are left.
+        // only the key at a phone.
         assert_eq!(view.width(0), None);
-        view.fit_pivot(390.0);
+        view.fit_to_table(390.0);
         assert_eq!(
             (view.width(0), view.width(1), view.pinned()),
             (Some(super::KEY_WIDTH_NARROW), Some(super::COUNT_WIDTH), 1)
         );
-        view.fit_pivot(832.0);
+        view.fit_to_table(832.0);
         assert_eq!(
             (view.width(0), view.width(1), view.pinned()),
             (Some(super::KEY_WIDTH), Some(super::COUNT_WIDTH), 2)
@@ -2924,7 +2973,58 @@ mod tests {
             &plain.columns(&file()).unwrap(),
             Of::Grouping(plain),
         );
-        grouped.fit_pivot(832.0);
+        // A grouping's text key and its count, at a phone alone, so the
+        // count shows; it's as it opened, so a kept view writes no width.
+        let mut narrow = grouped.clone();
+        narrow.fit_to_table(390.0);
+        assert_eq!(
+            (narrow.width(0), narrow.width(1), narrow.pinned()),
+            (Some(super::KEY_WIDTH_NARROW), Some(super::COUNT_WIDTH), 0)
+        );
+        assert_eq!(narrow.as_opened().view(), narrow.view());
+        // Two keys and the count fit a phone too.
+        let pair = Grouping::new(
+            vec![Key::column("name"), Key::column("id")],
+            Vec::new(),
+            Vec::new(),
+        );
+        let columns = pair.columns(&file()).unwrap();
+        let mut two = Controller::made_of(source(), &columns, Of::Grouping(pair));
+        two.fit_to_table(390.0);
+        assert_eq!(two.width(0), Some(super::KEYS_WIDTH_NARROW));
+        assert_eq!(two.width(2), Some(super::COUNT_WIDTH));
+        // So do a nested key and a timestamp, each as wide as a text by
+        // itself; a timestamp alone keeps its width, which is its value.
+        let typed = vec![
+            ColumnInfo::new("tags", "VARCHAR[]"),
+            ColumnInfo::new("at", "TIMESTAMP"),
+        ];
+        let opened = |keys: &[&str]| {
+            let keys = keys.iter().map(|key| Key::column(*key)).collect();
+            let grouping = Grouping::new(keys, Vec::new(), Vec::new());
+            let columns = grouping.columns(&typed).unwrap();
+            let mut view = Controller::made_of(source(), &columns, Of::Grouping(grouping));
+            view.fit_to_table(390.0);
+            view
+        };
+        let both = opened(&["tags", "at"]);
+        assert_eq!(
+            (both.width(0), both.width(1), both.width(2)),
+            (
+                Some(super::KEYS_WIDTH_NARROW),
+                Some(super::KEYS_WIDTH_NARROW),
+                Some(super::COUNT_WIDTH)
+            )
+        );
+        assert_eq!(opened(&["tags"]).width(0), Some(super::KEY_WIDTH_NARROW));
+        assert_eq!(opened(&["at"]).width(0), None);
+        // A text key's odd value is drawn in quotes, and only that.
+        assert_eq!(grouped.drawn_as(0, "NY ").as_deref(), Some("\"NY \""));
+        assert_eq!(grouped.drawn_as(0, "NY\n").as_deref(), Some("\"NY¶\""));
+        assert_eq!(grouped.drawn_as(0, "NY"), None);
+        assert_eq!(grouped.drawn_as(1, " "), None);
+        assert_eq!(grouped.paint(1, 0.0).unwrap().listed[..2], [true, false]);
+        grouped.fit_to_table(832.0);
         assert_eq!(
             (grouped.width(0), grouped.width(1), grouped.pinned()),
             (None, None, 0)

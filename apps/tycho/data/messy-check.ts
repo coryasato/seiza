@@ -132,7 +132,9 @@ for (const kind of ['csv', 'parquet'] as const) {
           : type === 'TIMESTAMP_NS'
             ? 'epoch_ns(s) % 1000 = 0'
             : number
-              ? 'length(regexp_replace(s::VARCHAR, \'\\D\', \'\', \'g\')) <= 15'
+              ? type === 'HUGEINT' // Read as text.
+                ? 'true'
+                : 'length(regexp_replace(s::VARCHAR, \'\\D\', \'\', \'g\')) <= 15 OR (s = trunc(s) AND s BETWEEN -9223372036854775808 AND 18446744073709551615)'
               : 'true';
     const [spread] = await rows(
       `WITH g AS (SELECT ${value} AS s, count(*) AS n FROM c GROUP BY 1), p AS (SELECT s, n FROM g WHERE s IS NOT NULL AND (${literal}) ORDER BY n DESC, s LIMIT 24)

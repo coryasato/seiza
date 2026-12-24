@@ -211,8 +211,12 @@ function broken(gz: Buffer): Buffer {
   bytes[10] = 0x07;
   return bytes;
 }
-/** A size as the page says it (`dataset::format_bytes`), under a GiB. */
-const sizeSaid = (bytes: number) => (bytes < 1024 ? `${bytes} B` : bytes / 1024 < 1023.95 ? `${(bytes / 1024).toFixed(1)} KiB` : `${(bytes / (1 << 20)).toFixed(1)} MiB`);
+/** A size as the page says it (`remote::mb`), under a GB. */
+const sizeSaid = (bytes: number) => {
+  if (bytes < 1000) return `${bytes} B`;
+  const [value, unit] = bytes < 999_500 ? [bytes / 1e3, 'kB'] : [bytes / 1e6, 'MB'];
+  return `${value < 9.95 ? value.toFixed(1).replace('.0', '') : value.toFixed(0)} ${unit}`;
+};
 
 /** The cases of `data/jsonl-expected.ts` the page reads (the crate's
  *  `crate/src/jsonl/check.rs` names each one's files; a read again's are
@@ -1903,7 +1907,7 @@ async function ends(page: Page, check: Check): Promise<void> {
     const menu = await facts(page);
     check(`${name}: its menu says it, and the load's words`, menu.text.includes(notice) && status.test(menu.text), menu.text);
     const size = menu.rows['Compressed with gzip'] ?? null;
-    check(`${name}: the unzipped size among its facts`, gzip ? (why ? /^[\d.,]+ ([KM]i)?B unzipped before it stopped$/ : /^[\d.,]+ ([KM]i)?B unzipped$/).test(size ?? '') : size === null, `${size}; ${Object.keys(menu.rows).join(', ')}`);
+    check(`${name}: the unzipped size among its facts`, gzip ? (why ? /^[\d.]+ [kM]?B unzipped before it stopped$/ : /^[\d.]+ [kM]?B unzipped$/).test(size ?? '') : size === null, `${size}; ${Object.keys(menu.rows).join(', ')}`);
     check(`${name}: the status bar says it`, status.test((await page.locator('footer').first().innerText()).replace(/\s+/g, ' ')), (await page.locator('footer').first().innerText()).replace(/\s+/g, ' '));
     if (why) {
       const answer = await command(page, 'sql');
@@ -1929,7 +1933,7 @@ async function ends(page: Page, check: Check): Promise<void> {
   await idle(page);
   const done = await facts(page);
   const facted = Object.keys(done.rows);
-  check('once whole: its unzipped size, after what it was read as', done.rows['Compressed with gzip'] === `${(log.length / (1 << 20)).toFixed(1)} MiB unzipped` && facted.indexOf('Compressed with gzip') === 1, `${done.rows['Compressed with gzip']}; ${facted.join(', ')}`);
+  check('once whole: its unzipped size, after what it was read as', done.rows['Compressed with gzip'] === `${sizeSaid(log.length)} unzipped` && facted.indexOf('Compressed with gzip') === 1, `${done.rows['Compressed with gzip']}; ${facted.join(', ')}`);
   check('and the late columns alone in the notice', /^\d keys? appeared after the first lines/.test(await noticeText(page)), await noticeText(page));
 
   // Kept with a filter on a late column, then the same name cut before it.

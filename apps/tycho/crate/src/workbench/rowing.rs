@@ -324,7 +324,13 @@ impl Workbench {
             // The visitor acted: a refusal's line goes, and the line that
             // said DuckDB was started again.
             Said::Cleared => {
-                self.clear_notice_about(&[About::Refused, About::Back, About::Recovered]);
+                self.clear_notice_about(&[
+                    About::Refused,
+                    About::Back,
+                    About::Click,
+                    About::Copy,
+                    About::Recovered,
+                ]);
             }
             Said::Landed => self.clear_notice_about(&[About::NoRows]),
             // A filter that leaves no row is applied, and said. A view

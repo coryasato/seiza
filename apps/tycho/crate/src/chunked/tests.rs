@@ -396,7 +396,7 @@ fn a_loads_end_is_said_in_the_notice_and_the_log() {
     for (note, reply) in [
         (
             crate::csv::stopped_words(22_140, &full),
-            "DuckDB stored no rows from the last 8.0 MiB it read: it's out of memory. The rows before it are shown.",
+            "DuckDB stored no rows from the last 8.4 MB it read: it's out of memory. The rows before it are shown.",
         ),
         (
             crate::jsonl::stopped_words(22_140, "a line after it isn't JSON", None),
@@ -460,10 +460,10 @@ fn a_compressed_files_size_is_a_fact_once_its_load_ends() {
         labels("Delimiter"),
         ["Compressed with gzip", "Delimiter", "Read"]
     );
-    assert_eq!(unzipped.fact(false).value, "212.0 MiB unzipped");
+    assert_eq!(unzipped.fact(false).value, "222 MB unzipped");
     assert_eq!(
         unzipped.fact(true).value,
-        "212.0 MiB unzipped before it stopped"
+        "222 MB unzipped before it stopped"
     );
 }
 

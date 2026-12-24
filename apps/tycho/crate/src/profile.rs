@@ -77,6 +77,34 @@ pub fn shown_value(value: &str) -> String {
     }
 }
 
+/// Whether text `value` can't be told from another where a column's values
+/// are listed: empty, or with white space at an end (`NY` and `NY `); or in
+/// quotes of its own, as those are drawn.
+pub fn odd(value: &str) -> bool {
+    let edge = |char: Option<char>| char.is_none_or(char::is_whitespace);
+    edge(value.chars().next())
+        || edge(value.chars().next_back())
+        || (value.len() > 1 && value.starts_with('"') && value.ends_with('"'))
+}
+
+/// `value` as a list of a text column's values draws it (a profile, the
+/// filter's checklist, `top`'s answer, a grouping's keys, a pivot's
+/// headers): an odd one ([`odd`]) in double quotes, a quote inside written
+/// twice, as the command bar writes it (`docs/DECISIONS.md`, "Scope",
+/// 2026-12-23).
+pub fn listed(value: &str) -> std::borrow::Cow<'_, str> {
+    if odd(value) {
+        format!("\"{}\"", value.replace('"', "\"\"")).into()
+    } else {
+        value.into()
+    }
+}
+
+/// `drawn` on one line: a line break as the table's `¶`.
+pub fn one_line(drawn: &str) -> String {
+    drawn.replace("\r\n", "¶").replace(['\n', '\r'], "¶")
+}
+
 /// The sample's seed, so a stage read twice reads the same rows.
 const SEED: u32 = 42;
 
@@ -337,12 +365,14 @@ fn figures_sql(finite: &str, column: &ColumnInfo) -> [String; 3] {
     })
 }
 
-/// The mean of a number's finite values, as text; none for a time.
+/// The mean of a number's finite values, as text; none for a time. By
+/// `favg`, which carries what each addition of doubles lost: `avg` was off
+/// from the 13th digit over 6,000 whole numbers near 2^63.
 fn mean(time: bool, finite: &str) -> String {
     if time {
         "CAST(NULL AS VARCHAR)".into()
     } else {
-        format!("CAST(avg(CAST(v AS DOUBLE)) FILTER ({finite}) AS VARCHAR)")
+        format!("CAST(favg(CAST(v AS DOUBLE)) FILTER ({finite}) AS VARCHAR)")
     }
 }
 

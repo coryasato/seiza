@@ -67,7 +67,7 @@ export function TopValues({ values }: { values: TopValue[] }) {
       <tbody>
         {values.map((value, index) => (
           <tr key={index} className="border-t border-border-subtle first:border-t-0">
-            <td className="max-w-0 truncate py-0.5 pr-3 text-foreground" title={value.value}>
+            <td className="max-w-0 overflow-hidden py-0.5 pr-3 text-ellipsis whitespace-pre text-foreground" title={value.value}>
               {value.value}
             </td>
             <td className="w-px py-0.5 pr-2 text-right whitespace-nowrap text-foreground-muted">{value.count}</td>

@@ -851,17 +851,30 @@ struct Notice {
     parts: Vec<Self>,
 }
 
+thread_local! {
+    /// The last notice's number ([`Notice::id`]).
+    static NOTICES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 impl Notice {
+    /// Whether the visitor's next action clears it, one said after notice
+    /// `last` apart: a refusal, which was about the step before.
+    #[cfg(any(target_family = "wasm", test))]
+    fn answered(&self, last: u32) -> bool {
+        self.id <= last
+            && matches!(
+                self.about,
+                About::Click | About::Copy | About::Refused | About::Back
+            )
+    }
+
     #[cfg_attr(
         not(any(target_family = "wasm", test)),
         expect(dead_code, reason = "only the web build sets one")
     )]
     fn new(text: SharedString, error: bool, about: About) -> Self {
-        thread_local! {
-            static SAID: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-        }
-        let id = SAID.get() + 1;
-        SAID.set(id);
+        let id = NOTICES.get() + 1;
+        NOTICES.set(id);
         Self {
             text,
             error,
@@ -1112,14 +1125,16 @@ enum About {
     /// A way back refused: cleared by the visitor's next action on the
     /// rows, or the next way back that works.
     Back,
-    /// A copy refused: cleared by the next that starts.
+    /// A copy refused: cleared by the next that starts, or the visitor's
+    /// next action.
     Copy,
     /// A menu's or the column list's command refused (a click's, which no
-    /// bar is open to answer): cleared by the next click's command.
+    /// bar is open to answer): cleared by the visitor's next action, a
+    /// command that isn't refused ([`Notice::answered`]) or one on the rows.
     Click,
     /// A filter or a sort that couldn't be made: cleared by the visitor's
-    /// next action on the rows (`rows::Notice::Cleared`), never by rows
-    /// landing after it.
+    /// next action, a command that isn't refused or one on the rows
+    /// (`rows::Notice::Cleared`), never by rows landing after it.
     Refused,
     /// No row matches the filters: cleared by the next rows to land.
     NoRows,
@@ -3360,7 +3375,7 @@ impl Workbench {
         let progress = match (&load.state, load.finished_at) {
             (IngestState::Done, Some(finished)) => format!(
                 "{} in {:.1} s · {:.1} MB/s",
-                format_bytes(load.bytes),
+                crate::remote::mb(load.bytes),
                 (finished - load.started_at) / 1000.0,
                 load.throughput(finished)
             ),
@@ -4566,21 +4581,18 @@ impl Workbench {
         // Bytes transferred, not distinct bytes: DuckDB reads a range again
         // once its readahead buffer has moved on, so past the file's size
         // a share would be meaningless.
+        use crate::remote::mb;
         let read = match (read, size) {
             (Some(read), Some(size)) if read > size => {
-                format!(
-                    "{} transferred · file {}",
-                    format_bytes(read),
-                    format_bytes(size)
-                )
+                format!("{} transferred · file {}", mb(read), mb(size))
             }
             (Some(read), Some(size)) if size > 0 => format!(
                 "{} of {} ({:.1}%)",
-                format_bytes(read),
-                format_bytes(size),
+                mb(read),
+                mb(size),
                 read as f64 * 100.0 / size as f64
             ),
-            (Some(read), _) => format_bytes(read),
+            (Some(read), _) => mb(read),
             (None, _) => "—".into(),
         };
         seiza::perf::set_metric(cx, READ_METRIC, read);
@@ -5068,6 +5080,10 @@ impl Workbench {
             rows: self.rows_name(cx),
             #[cfg(not(target_family = "wasm"))]
             rows: None,
+            row_count: match &self.load {
+                Load::Open { table, .. } => table.read(cx).rows(),
+                _ => 0,
+            },
             columns: self.columns.clone(),
             find: self.find.facts(match &self.load {
                 // A match in a column hidden since has no place: not
@@ -5285,6 +5301,25 @@ impl Workbench {
                 cx,
             )
         });
+    }
+
+    /// The selected cell scrolled into view the least distance
+    /// (`crate::frame`'s `show_active`): the right panel, opened over the
+    /// table's right end for that cell's row, had covered it. A range stays
+    /// where it is: it needn't have been in view whole.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn show_active(&mut self, cx: &mut Context<Self>) {
+        use seiza_tall_table::TallTableSelection;
+
+        let Load::Open { table, .. } = &self.load else {
+            return;
+        };
+        let selection = table.read(cx).selection();
+        if let Some(TallTableSelection::Cells { anchor, head }) = selection
+            && anchor == head
+        {
+            table.update(cx, |table, cx| table.select_in_view(selection, cx));
+        }
     }
 
     /// A cell's menu's "Focus row in panel" (`crate::frame`'s `open_row`):
@@ -5668,15 +5703,20 @@ impl Workbench {
             self.asking = 0;
             return;
         }
-        if origin == Origin::Click
-            && self
-                .notice
-                .as_ref()
-                .is_some_and(|notice| notice.about == About::Click)
-        {
-            self.notice = None;
+        if origin == Origin::Click {
+            self.clear_notice_about(&[About::Click]);
         }
+        let last = NOTICES.get();
         self.run_command(text, origin, window, cx);
+        // The visitor went on: a refusal of a step before goes, and one this
+        // command said stays.
+        if !self
+            .answer
+            .as_ref()
+            .is_some_and(|answer| answer.ask == ask && (answer.error || answer.kind == "refused"))
+        {
+            self.clear_notice_where(|notice| notice.answered(last));
+        }
         // A click's command comes from a menu or the column list, where no
         // bar is open: a refusal is said in the frame's line instead.
         if origin == Origin::Click
@@ -6428,13 +6468,14 @@ impl Workbench {
         let engine = cx.global::<seiza_duckdb::Engine>().clone();
         let (request, result) = engine.query_background(&sql);
         let (question, shown) = (ask.entry, ask.shown);
+        let text_values = crate::filter::Kind::of(column) == crate::filter::Kind::Text;
         let task = cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             // DuckDB's own message, whole, in one pair of quotes.
             let result = result
                 .await
                 .map_err(|error| crate::command::said_whole(&error.to_string()));
             let _ = this.update(cx, |this, cx| {
-                let answer = result.and_then(|result| question.read(&shown, &result));
+                let answer = result.and_then(|result| question.read(&shown, text_values, &result));
                 this.answered(entry, answer, cx);
             });
         });
@@ -7141,7 +7182,19 @@ fn outlives_switch(
 
 #[cfg(test)]
 mod line_tests {
-    use super::{About, Notice, outlives_switch};
+    use super::{About, NOTICES, Notice, outlives_switch};
+
+    #[test]
+    fn a_refusal_goes_with_the_next_action_and_one_that_action_said_stays() {
+        let notice = |about| Notice::new("Said.".to_owned().into(), true, about);
+        let before = [About::Click, About::Copy, About::Refused, About::Back].map(notice);
+        let waits = [About::Fetch, About::StopExport, About::Down, About::Ended].map(notice);
+        let last = NOTICES.get();
+        let after = notice(About::Click);
+        assert!(before.iter().all(|notice| notice.answered(last)));
+        assert!(!waits.iter().any(|notice| notice.answered(last)));
+        assert!(!after.answered(last));
+    }
 
     #[test]
     fn an_exports_end_keeps_the_recoverys_notice_and_no_other_by_its_tone() {

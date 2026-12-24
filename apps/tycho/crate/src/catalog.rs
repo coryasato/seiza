@@ -275,9 +275,15 @@ impl Entry {
         }
     }
 
-    /// Its answer from what [`Entry::sql`] returned, for `column` written
-    /// as `shown`.
-    pub fn read(&self, shown: &str, result: &QueryResult) -> Result<Answer, String> {
+    /// Its answer from what [`Entry::sql`] returned, for a column written
+    /// as `shown`, one of text where `text_values` (its odd values in
+    /// quotes, `crate::profile::listed`).
+    pub fn read(
+        &self,
+        shown: &str,
+        text_values: bool,
+        result: &QueryResult,
+    ) -> Result<Answer, String> {
         let unreadable = |Unreadable(why): Unreadable| format!("Its answer isn't readable: {why}.");
         if result.num_rows() == 0 {
             return Err("It answered nothing.".into());
@@ -343,7 +349,11 @@ impl Entry {
                     .filter_map(|row| {
                         let value = text(result, row, 3)?;
                         Some(count(result, row, 4).map(|c| TopValue {
-                            value: crate::command::said_bare(&value),
+                            value: if text_values {
+                                crate::command::said_bare(&crate::profile::listed(&value))
+                            } else {
+                                crate::command::said_bare(&value)
+                            },
                             count: format_count(c),
                             share: percent(c, rows),
                         }))
@@ -544,6 +554,7 @@ mod tests {
             named("nulls")
                 .read(
                     "end_date",
+                    false,
                     &result(vec![
                         ("n", ints(&[n])),
                         ("nulls", ints(&[nulls])),
@@ -572,6 +583,7 @@ mod tests {
             named("distinct")
                 .read(
                     "x",
+                    false,
                     &result(vec![
                         ("n", ints(&[n])),
                         ("present", ints(&[present])),
@@ -604,6 +616,31 @@ mod tests {
     }
 
     #[test]
+    fn tops_odd_texts_are_in_quotes_and_nothing_elses() {
+        let answered = |text_values: bool| {
+            let values = [Some("NY"), Some("NY "), Some(""), Some("\"a\"")];
+            let of = |value: i64| ints(&[value; 4]);
+            let answer = named("top")
+                .read(
+                    "state",
+                    text_values,
+                    &result(vec![
+                        ("n", of(10)),
+                        ("present", of(10)),
+                        ("distinct_values", of(4)),
+                        ("v", strings(&values)),
+                        ("c", ints(&[4, 3, 2, 1])),
+                    ]),
+                )
+                .unwrap();
+            let values = answer.values.into_iter();
+            values.map(|top| top.value).collect::<Vec<_>>()
+        };
+        assert_eq!(answered(true), ["NY", "\"NY \"", "\"\"", "\"\"\"a\"\"\""]);
+        assert_eq!(answered(false), ["NY", "NY ", "", "\"a\""]);
+    }
+
+    #[test]
     fn top_lists_values_most_first_with_counts_and_shares() {
         let read = |n: i64, present: i64, distinct: i64, values: &[(Option<&str>, i64)]| {
             let rows = values.len().max(1);
@@ -616,6 +653,7 @@ mod tests {
             named("top")
                 .read(
                     "orbit",
+                    true,
                     &result(vec![
                         ("n", pad(n)),
                         ("present", pad(present)),

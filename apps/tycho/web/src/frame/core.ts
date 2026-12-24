@@ -253,6 +253,8 @@ export interface App {
   /** The Row tab's Previous and Next row: the table's selection made cell
    *  `row` of column `column` (its index), scrolled into view. */
   select: (row: number, column: number) => void;
+  /** Moves the one selected cell into view, if it's out of it. */
+  show_active: () => void;
   /** A cell menu's "Focus row in panel": cell `row` of column `column` (its
    *  index) selected alone, then an `open` press for it, sent after the
    *  frame that carries the selection; refused in the notice where the
@@ -945,6 +947,7 @@ export function dropRowFocus(row: number): void {
  *  goes to that cell's field once it's drawn. Only the shown one turns: the
  *  other keeps the tab it was left on (the sheet's Columns first). */
 export function openRow(focus: { row: number; column: number } | null, phone: boolean): void {
+  if (!phone && !logOpen) showActiveAfterResize();
   rowFocus = focus;
   if (focus) {
     rowFocusAsks++;
@@ -953,6 +956,20 @@ export function openRow(focus: { row: number; column: number } | null, phone: bo
   if (phone) setSheetTab('row');
   else setPanelTab('row');
   setLogOpen(true);
+}
+
+/** The active cell brought back into view once the canvas is narrower: the
+ *  panel about to open takes the table's right end. An observer hears its
+ *  first size after GPUI's own, made before it, has drawn the table at that
+ *  size. */
+function showActiveAfterResize(): void {
+  const canvas = document.querySelector('#table-slot > canvas');
+  if (!canvas) return;
+  const observer = new ResizeObserver(() => {
+    observer.disconnect();
+    call((app) => app.show_active());
+  });
+  observer.observe(canvas);
 }
 
 /** DuckDB's memory read again (`App.holds_read`): the Engine tab asks as

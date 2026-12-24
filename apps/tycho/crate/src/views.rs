@@ -84,11 +84,11 @@ impl Name {
     /// A name as a written view holds it (`crate::written`): `text` as
     /// the list drew it, its number part of the text, so one met again
     /// takes the list's next number as any does. Text from outside: its
-    /// hidden characters taken out (`crate::remote::shown_text`), trimmed,
-    /// and cut at [`NAME_MOST`]; none with no letter or digit, where the
+    /// hidden characters taken out but what joins an emoji
+    /// (`crate::remote::shown_words`), trimmed, and cut at [`NAME_MOST`]; none with no letter or digit, where the
     /// view takes its automatic name.
     pub fn written(text: &str, renamed: bool, of_values: bool) -> Option<Self> {
-        let text = crate::remote::shown_text(text);
+        let text = crate::remote::shown_words(text);
         if !text.chars().any(char::is_alphanumeric) {
             return None;
         }
@@ -97,7 +97,7 @@ impl Name {
                 .chars()
                 .take(NAME_MOST)
                 .collect::<String>()
-                .trim_end()
+                .trim_end_matches(|c: char| c.is_whitespace() || c == crate::remote::JOINER)
                 .to_owned(),
             number: None,
             renamed,

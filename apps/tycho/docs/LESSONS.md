@@ -2488,3 +2488,16 @@ Results: no results note (Tycho records no measurements).
 - **Two rulings made one at a time can't both hold.** Intervals DuckDB calls equal were left as one group, and "Show rows" was to work on any group: a merged one had 3,000 rows and opened 1,500. It showed only once both were in code.
 
 Results: no results note (Tycho records no measurements).
+
+## M42 part C, third session: what the page draws (2026-12-23)
+
+- **A header's name is data, and the drawing is the table's.** Writing `¶` into the column's name fixed the header and would have put it in a copied header line and broken every lookup by name. The table draws a cell's break so; its header only had to do the same.
+- **DuckDB's own functions differ on the same doubles.** `avg` of whole numbers near 2^63 is off from the 13th digit where `favg` isn't, and `fsum` gives NaN where one value is infinite and `sum` gives infinity. Each had to be tried over the messy file.
+- **Two of a sum's digits are noise, and equal groups show it.** Over 1,000 groups of cents the plain sum differed from the decimals' in 817, so a filter `= 747` missed groups that read as 747.
+- **A share of a file can pass 100%.** The count of bytes read is of what was fetched, and a range is fetched again once DuckDB has let it go.
+- **The sweep's own expectations had to be corrected as the app was.** It noted two values drawn alike, and only a note can't fail; each is a difference now. The pivot's values by hand followed the README's words, which were the fault.
+- **A header's words are a key somewhere.** A pivot's kept settings find its columns by their labels, so quoting a label lost them; the code review found it, not a check, since each check writes and reads with the same build.
+- **A second aggregate is a second state a group.** `fsum` beside `sum` fit the reserve once and passed it five times over.
+- **A width that fits one key doesn't fit two.** The phone's first fix was for a grouping by one column; the screenshots of the sweep's grouping by two showed `15` for 150.
+
+Results: no results note (Tycho records no measurements).

@@ -19,6 +19,7 @@ struct Shown {
     name: String,
     #[serde(rename = "type")]
     data_type: String,
+    mean: Option<String>,
     cells: std::collections::BTreeMap<u32, Option<String>>,
     groups: Vec<(Option<String>, u64)>,
     asc: Vec<u32>,
@@ -219,6 +220,23 @@ fn print_value_checks() {
                 ),
             );
         }
+        // Its mean, to the 15 digits a double holds: by hand from the file's
+        // script, or the values added as decimals, which lose nothing.
+        if Kind::of(info) == Kind::Number {
+            let digits = |mean: &str| format!("format('{{:.15g}}', CAST({mean} AS DOUBLE))");
+            let hand = match &column.mean {
+                Some(mean) => digits(&string_literal(mean)),
+                None => digits(&format!(
+                    "CAST(sum(CAST({name} AS DECIMAL(38, 4))) AS DOUBLE) / count({name})"
+                )),
+            };
+            let profile = crate::profile::exact_sql(&Scan::parquet(&file, 6000), info);
+            line(
+                format!("{short:?} mean"),
+                format!("SELECT {hand} FROM {from}").into(),
+                format!("SELECT {} FROM ({profile})", digits("mean")),
+            );
+        }
         // Each summary by category: its type the one its column is read
         // as, and its value DuckDB's own of the values but NaN.
         for function in Summary::FUNCTIONS {
@@ -278,6 +296,28 @@ fn print_value_checks() {
             format!("SELECT distinct_values FROM ({distinct})"),
         );
     }
+    // A sum of doubles is the decimals' own, whatever order it adds in:
+    // `746.9999999999999` and `747.0000000000001` were 747.
+    let sums = Grouping::new(
+        vec![Key::column("category")],
+        vec![Summary::Sum("score".into())],
+        Vec::new(),
+    );
+    let sql = sums.sql(Scan::parquet(&file, 6000), &columns).unwrap();
+    let listed = |sum: &str, from: &str| {
+        format!(
+            "SELECT string_agg(CAST(s AS VARCHAR), ', ' ORDER BY category) FROM (SELECT category, {sum} AS s FROM {from})"
+        )
+    };
+    line(
+        "score sum, every digit".into(),
+        listed(
+            "CAST(sum(CAST(nullif(score, 'nan'::DOUBLE) AS DECIMAL(18, 2))) AS DOUBLE)",
+            &format!("{from} GROUP BY category"),
+        )
+        .into(),
+        listed("\"sum(score)\"", &format!("({sql})")),
+    );
     // What a comparison and a list keep of NaN, written by hand.
     let score = shown
         .iter()

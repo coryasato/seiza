@@ -659,7 +659,7 @@ export function Choice<T extends string | number>({
       </Select.Trigger>
       <Select.Portal>
         <Select.Positioner side="bottom" align="start" sideOffset={4} alignItemWithTrigger={false} collisionPadding={8} className="z-40 outline-none">
-          <Select.Popup className="max-h-[min(320px,var(--available-height))] min-w-[var(--anchor-width)] overflow-y-auto rounded-[10px] border border-border-strong bg-surface p-1 shadow-[0_16px_40px_var(--shadow)] outline-none select-none">
+          <Select.Popup className="max-w-[min(360px,var(--available-width))] max-h-[min(320px,var(--available-height))] min-w-[var(--anchor-width)] overflow-y-auto rounded-[10px] border border-border-strong bg-surface p-1 shadow-[0_16px_40px_var(--shadow)] outline-none select-none">
             <Select.List>
               {items.map((item) => (
                 <Fragment key={item.value}>
@@ -669,7 +669,9 @@ export function Choice<T extends string | number>({
                     className={`flex cursor-pointer items-center gap-2 rounded-md px-2 text-foreground outline-none data-[highlighted]:bg-surface-active data-[selected]:text-accent ${big ? 'h-11 text-sm' : 'h-7 text-[12.5px]'}`}
                   >
                     {item.badge && <Badge kind={item.badge} />}
-                    <Select.ItemText className="whitespace-nowrap">{item.label}</Select.ItemText>
+                    <Select.ItemText className="min-w-0 truncate" title={item.label}>
+                      {item.label}
+                    </Select.ItemText>
                     {item.detail && <span className="ml-auto pl-4 text-[11.5px] whitespace-nowrap text-foreground-subtle">{item.detail}</span>}
                   </Select.Item>
                 </Fragment>
@@ -794,8 +796,8 @@ function Checklist({ values, checked, query, onToggle, phone }: { values: NonNul
         return (
           <label key={value.value} className={`flex cursor-pointer items-center gap-2 px-0.5 ${phone ? 'h-11' : 'h-7'}`}>
             <input type="checkbox" checked={on} onChange={() => onToggle(value.value)} className="m-0 size-3.5 shrink-0 cursor-pointer accent-[var(--accent-fill)]" />
-            <span title={value.value} className="w-[108px] shrink-0 truncate text-[12.5px] text-foreground">
-              {value.value}
+            <span title={value.shown} className="w-[108px] shrink-0 overflow-hidden text-[12.5px] text-ellipsis whitespace-pre text-foreground">
+              {value.shown}
             </span>
             <span aria-hidden="true" className="flex h-1.5 min-w-0 flex-1">
               <span style={{ width: `${Math.max(1, (value.count / most) * 100)}%`, opacity: on ? 0.8 : 0.35 }} className="h-1.5 rounded-[2px] bg-type-text" />

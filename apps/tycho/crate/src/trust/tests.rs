@@ -354,7 +354,7 @@ fn the_remote_page_never_makes_the_strict_promise() {
         &counts,
         Context {
             remote: true,
-            remote_read: Some(("huggingface.co", "6.2 of 412 MB")),
+            remote_read: Some(("huggingface.co", "6.2 MB · the file is 412 MB")),
             ..strict()
         },
         None,
@@ -365,7 +365,7 @@ fn the_remote_page_never_makes_the_strict_promise() {
     let read = view.remote_read.expect("the host's reads");
     assert_eq!(
         (read.label.as_str(), read.value.as_str()),
-        ("Read from huggingface.co", "6.2 of 412 MB")
+        ("Read from huggingface.co", "6.2 MB · the file is 412 MB")
     );
     assert_eq!(read.note.as_deref(), Some(REDIRECT));
     assert_eq!(

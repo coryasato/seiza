@@ -1722,7 +1722,7 @@ impl Reading {
             None => "For a column of numbers Tycho kept as text.".into(),
         };
         let all = match bytes {
-            Some(bytes) => format!("Reads all {} again", crate::dataset::format_bytes(bytes)),
+            Some(bytes) => format!("Reads all {} again", crate::remote::mb(bytes)),
             None => "Reads the whole file again".into(),
         };
         let closes = if views > 1 {
@@ -2767,11 +2767,11 @@ mod tests {
         );
         assert_eq!(
             editor.cost,
-            "Reads all 61.2 MiB again, about as long as it took to open. The rows come back when it ends."
+            "Reads all 64 MB again, about as long as it took to open. The rows come back when it ends."
         );
         assert_eq!(
             editor.anew_delimiter,
-            "Reads all 61.2 MiB again. A new delimiter makes new columns, so the file opens anew: its 3 views close and the log starts again."
+            "Reads all 64 MB again. A new delimiter makes new columns, so the file opens anew: its 3 views close and the log starts again."
         );
         // One view: no count to say.
         assert_eq!(

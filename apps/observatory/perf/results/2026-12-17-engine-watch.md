@@ -103,3 +103,13 @@ Each change Tycho makes to the engine until M35 closes, one line: what it is, wh
   | TanStack contender, every level | | unchanged | none |
 
   Named for the re-measure: the GPUI contender's first-paint wasm at each level, and its cells' text on a file with dates or times. `just duckdb check` and `just observatory fixtures` passed; the observatory's check was not run.
+- **2026-12-23, a header's line break drawn as `¶`** (Tycho M42 part C): the tall table draws a column's name on one line, a line break in it as a cell's `¶` (`components/tall-table/src/state.rs`, `header_text`), where the name ended at the break. **Code the GPUI contender calls:** each header drawn is read for a line break first, and its data files' names hold none, so what it draws is unchanged.
+
+  | | Before (the line above) | After | Change |
+  |---|---|---|---|
+  | GPUI contender, the wasm (first paint), base | 9,232,881 B, 2,477,361 B brotli | 9,233,091 B, 2,475,304 B brotli, SHA-256 `d58db17199ac2bbc…` | +210 B raw, −2,057 B brotli |
+  | GPUI contender, the wasm, wide, market, tail, and wall | 9,307,058 B, 9,297,816 B, 9,301,513 B, 9,311,596 B | 9,307,264 B, 9,298,021 B, 9,301,716 B, 9,311,797 B | +206, +205, +203, and +201 B raw |
+  | GPUI contender, the entry, the fonts chunk, and `index.html` | | | the wasm's hashed name alone |
+  | TanStack contender, every level | | unchanged | none |
+
+  Named for the re-measure: the GPUI contender's first-paint wasm at each level. `just observatory fixtures` passed; the observatory's check was not run.

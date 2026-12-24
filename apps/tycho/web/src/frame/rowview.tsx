@@ -190,7 +190,7 @@ function FieldRow({ field, drawn, view, presses, onRead, active, menu }: { field
         <Badge kind={field.type} />
         <span className="min-w-0 truncate text-[11.5px] text-foreground-muted">{field.name}</span>
         {field.hidden && <span className="shrink-0 text-[10.5px] whitespace-nowrap text-foreground-subtle select-none">hidden in the table</span>}
-        {field.shown && <span className="shrink-0 text-[10.5px] whitespace-nowrap text-foreground-subtle select-none">drawn as {field.shown}</span>}
+        {field.shown && <span data-drawn-as className="min-w-0 shrink-[100] overflow-hidden text-[10.5px] text-ellipsis whitespace-pre text-foreground-subtle select-none">drawn as {field.shown}</span>}
         <span className="flex-1" />
         {nested?.kind === 'tree' && <OwnCount drawn={drawn} view={view} column={field.index} name={field.name} presses={presses} />}
         <div className={`flex shrink-0 items-center gap-0.5 ${menu ? '' : 'opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 has-[[data-done]]:opacity-100 [@media(hover:none)]:opacity-100'}`}>
@@ -278,7 +278,7 @@ function lateWords(values: RowValues, nested: NestedValues): string {
 /** The tab's body, while a file is open. */
 export function RowView({ state }: { state: FrameState }) {
   const active = state.active;
-  const rows = state.file?.rows ?? 0;
+  const rows = state.rowCount;
   const [drawn, setDrawn] = useState<DrawnRow | null>(null);
   const values = drawn?.values ?? null;
   /** Said once by the live region: nested values that came late. */

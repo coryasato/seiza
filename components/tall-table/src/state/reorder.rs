@@ -565,7 +565,7 @@ impl<D: TallTableDelegate> TallTableState<D> {
                 cell.line_height(sizes.row())
                     .when(column.kind.numeric(), |cell| cell.text_right())
                     .truncate()
-                    .child(column.name.clone())
+                    .child(super::header_text(&column.name))
             });
         // Each column's icon, at rest (`header-icon`).
         #[cfg(feature = "header-icon")]

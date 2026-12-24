@@ -154,12 +154,17 @@ const CASES: Case[] = [
   // where they're many (1.57 M, every pdes three times).
   { name: 'group-x3-few', file: 'asteroids-x3.parquet', setup: [], build: 'group class count median(H)' },
   { name: 'group-x3-many', file: 'asteroids-x3.parquet', setup: [], build: 'group pdes count avg(H)' },
+  // A sum of floats keeps two states a group (`group.rs`, `float_sum`).
+  { name: 'group-x3-sum', file: 'asteroids-x3.parquet', setup: [], build: 'group pdes sum(H)' },
+  { name: 'group-x3-sums', file: 'asteroids-x3.parquet', setup: [], build: 'group pdes sum(H) sum(a) sum(e) sum(i) sum(q)' },
   { name: 'group-x3-median', file: 'asteroids-x3.parquet', setup: [], build: 'group pdes count median(H)' },
   // A pivot: its peak follows its row keys by its columns (`peak.rs`,
   // `PIVOT_CELL`), its values read before the build, then admitted by its
   // cells. Few row keys, and 1.57 M by a spread of few values and by one
   // over the cap (24 years, NULL's, "Other").
   { name: 'pivot-x3-few', file: 'asteroids-x3.parquet', setup: [], build: 'group class across first_obs by year median(H)' },
+  { name: 'pivot-x3-avgs', file: 'asteroids-x3.parquet', setup: [], build: 'group pdes across class avg(H)' },
+  { name: 'pivot-x3-sum', file: 'asteroids-x3.parquet', setup: [], build: 'group pdes across class sum(H)' },
   { name: 'pivot-x3-many', file: 'asteroids-x3.parquet', setup: [], build: 'group pdes across class' },
   { name: 'pivot-x3-capped', file: 'asteroids-x3.parquet', setup: [], build: 'group pdes across first_obs by year' },
   { name: 'duplicates-x3-few', file: 'asteroids-x3.parquet', setup: [], build: 'duplicates class' },

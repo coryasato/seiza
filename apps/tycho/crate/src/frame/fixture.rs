@@ -162,6 +162,7 @@ fn column() -> ColumnFacts {
 fn shown() -> crate::panel::TopShown {
     crate::panel::TopShown {
         value: "Payload".into(),
+        shown: "Payload".into(),
         count: 12_031,
         words: "12,031 · 16.8%".into(),
     }
@@ -252,7 +253,7 @@ fn frame() -> FrameView {
         file: Some(FileView {
             name: "launches.parquet".into(),
             sample: true,
-            facts: "Parquet · 71,431 rows · 46 columns · 1.7 MiB".into(),
+            facts: "Parquet · 71,431 rows · 46 columns · 1.8 MB".into(),
             rows: 71_431,
             load: Some("Read 3 of 9 chunks".into()),
             credit: Some("GCAT, Jonathan McDowell".into()),
@@ -261,8 +262,8 @@ fn frame() -> FrameView {
                 shown: "example.com/data/launches.parquet".into(),
                 read: 6_200_000,
                 size: 412_000_000,
-                status: "Read from example.com · 6.2 of 412 MB".into(),
-                so_far: "6.2 of 412 MB so far".into(),
+                status: "Read from example.com · 6.2 MB · the file is 412 MB".into(),
+                so_far: "6.2 MB so far · the file is 412 MB".into(),
                 fragment: "#url=https://example.com/data/launches.parquet".into(),
                 learns: "example.com learns your address.".into(),
                 footer: Some(1_200_000),
@@ -338,6 +339,7 @@ fn frame() -> FrameView {
         }),
         active: Some(ActiveCell { row: 5, column: 2 }),
         rows: Some("4294967297.3".into()),
+        row_count: 1_200,
         columns: Rc::from(vec![column()]),
         tools: Tools {
             filters: vec![FilterFacts {
@@ -604,7 +606,7 @@ fn trust() -> crate::trust::TrustView {
             engine_ready: true,
             sample_path: "/assets/gcat.parquet",
             device: Some(("orders.csv", 64_000_000)),
-            remote_read: Some(("huggingface.co", "6.2 of 412 MB")),
+            remote_read: Some(("huggingface.co", "6.2 MB · the file is 412 MB")),
             stored: crate::trust::Stored {
                 files: &[crate::trust::KeptViews {
                     key: "tycho:views:device:gcat.parquet".into(),

@@ -94,6 +94,7 @@ import init, {
   group_rows,
   keep_value,
   select,
+  show_active,
   set_density,
   set_setting,
   set_theme,
@@ -342,6 +343,7 @@ const hydrate = () => {
     // Typed by the crate (`group::CellRows`).
     group_rows: (rows, index, column) => group_rows(rows, index, column) as Promise<CellRows | null>,
     select,
+    show_active,
     open_row,
     keep_value,
     find,

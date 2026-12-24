@@ -391,7 +391,7 @@ fn hold(text: &str, file: &[ColumnInfo], tally: &mut Tally) -> Result<(), String
     };
     let mut view = opening.made(source);
     if opening.is_pivot() {
-        view.fit_pivot(1_200.0);
+        view.fit_to_table(1_200.0);
     }
     opening
         .settle(&mut view)

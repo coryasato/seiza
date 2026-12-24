@@ -765,24 +765,29 @@ fn a_step_says_its_cost() {
     );
     assert_eq!(
         read_from(host, 6_200_000, 412_000_000),
-        "Read from huggingface.co · 6.2 of 412 MB"
+        "Read from huggingface.co · 6.2 MB · the file is 412 MB"
     );
     assert_eq!(
         read_so_far(host, 6_200_000, 412_000_000),
-        "Read from huggingface.co · 6.2 of 412 MB so far"
+        "Read from huggingface.co · 6.2 MB so far · the file is 412 MB"
     );
     assert_eq!(
         read_from(host, 0, 1_017_000_000),
-        "Read from huggingface.co · 0 of 1 GB"
+        "Read from huggingface.co · 0 B · the file is 1 GB"
     );
-    // A small file, never "0 of 0 MB".
+    // Past the file's size: a range read twice counts twice.
+    assert_eq!(
+        read_from(host, 2_140_000_000, 2_100_000_000),
+        "Read from huggingface.co · 2.1 GB · the file is 2.1 GB"
+    );
+    // A small file, never "0 MB".
     assert_eq!(
         read_from(host, 4_231, 4_231),
-        "Read from huggingface.co · 4.2 of 4.2 kB"
+        "Read from huggingface.co · 4.2 kB · the file is 4.2 kB"
     );
     assert_eq!(
         read_so_far(host, 1_850, 45_000),
-        "Read from huggingface.co · 1.9 of 45 kB so far"
+        "Read from huggingface.co · 1.9 kB so far · the file is 45 kB"
     );
     // URL 11: find, by the file's size.
     assert_eq!(
@@ -860,8 +865,8 @@ fn a_read_that_fails_later() {
 #[test]
 fn sizes() {
     for (bytes, text) in [
-        (0, "0 kB"),
-        (989, "1 kB"),
+        (0, "0 B"),
+        (989, "989 B"),
         (4_231, "4.2 kB"),
         (12_000, "12 kB"),
         (999_400, "999 kB"),
@@ -1048,6 +1053,25 @@ fn a_step_asks_by_what_its_queries_fetch_or_the_files_size() {
 }
 
 #[test]
+fn an_emoji_in_a_views_name_stays_joined() {
+    // A joiner and a color's selector stay where they make an emoji.
+    let family = "\u{1f469}\u{200d}\u{1f680} crew \u{2764}\u{fe0f}\u{200d}\u{1f525}";
+    assert_eq!(shown_words(family), family);
+    assert_eq!(
+        shown_text("\u{1f469}\u{200d}\u{1f680}"),
+        "\u{1f469}\u{1f680}"
+    );
+    // Anywhere else they go, as every other hidden character does.
+    assert_eq!(shown_words("a\u{200d}b\u{fe0f}c\u{202e}d"), "abcd");
+    assert_eq!(shown_words("\u{1f469}\u{200d}"), "\u{1f469}");
+    assert_eq!(shown_words("\u{200d}\u{1f469}\u{200d}x"), "\u{1f469}x");
+    assert_eq!(
+        shown_words("\u{1f469}\u{200d}\u{200d}\u{1f680}"),
+        "\u{1f469}\u{1f680}"
+    );
+}
+
+#[test]
 fn a_links_one_press_and_what_a_screen_reader_hears() {
     let address = Address::parse("https://example.com/data/a.parquet?token=x").unwrap();
     // On the page in its remote state a link's file waits for one press,
@@ -1080,7 +1104,13 @@ fn a_links_one_press_and_what_a_screen_reader_hears() {
         "a.parquet is open. Parquet · 3 rows"
     );
     let view = crate::frame::RemoteView::of(&address, 2_000_000, 412_000_000);
-    assert_eq!(view.so_far, format!("{} so far", view.status));
+    assert_eq!(
+        (view.status.as_str(), view.so_far.as_str()),
+        (
+            "Read from example.com · 2 MB · the file is 412 MB",
+            "Read from example.com · 2 MB so far · the file is 412 MB"
+        )
+    );
     assert_eq!(view.fragment, address.fragment());
 }
 

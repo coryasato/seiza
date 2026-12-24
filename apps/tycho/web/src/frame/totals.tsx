@@ -88,7 +88,9 @@ function Cell({ cell, left, width, pad }: { cell: TotalCell; left: number; width
       className={`absolute inset-y-0 flex items-center ${cell.end ? 'justify-end' : ''} ${cell.muted ? 'text-foreground-muted' : ''}`}
       style={{ left, width, paddingInline: pad }}
     >
-      <span ref={text} className="min-w-0 truncate">
+      {/* A line of its own height: at the row's 1, the overflow cut the
+          tails of its letters. */}
+      <span ref={text} className="min-w-0 truncate leading-[1.4]">
         {cell.text}
       </span>
     </span>

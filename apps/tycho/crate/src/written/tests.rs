@@ -93,7 +93,7 @@ fn pivot_opened(
 ) -> Controller {
     let columns = grouping.columns(file).unwrap();
     let mut view = Controller::made_of(source(), &columns, Of::Grouping(grouping.clone()));
-    view.fit_pivot(width);
+    view.fit_to_table(width);
     spread(&mut view, &mut grouping, file, read);
     view
 }
@@ -131,7 +131,7 @@ fn opened(
     let opening = written.over(file)?;
     let mut view = opening.made(source());
     if opening.is_pivot() {
-        view.fit_pivot(width);
+        view.fit_to_table(width);
     }
     opening.settle(&mut view)?;
     if let Some(Of::Grouping(grouping)) = &opening.of
@@ -417,6 +417,33 @@ fn a_pivot_writes_its_column_and_reads_its_values_again() {
 }
 
 #[test]
+fn a_pivot_written_before_its_odd_labels_were_quoted_keeps_its_settings() {
+    let read = ValuesRead {
+        values: vec![("LEO".into(), 500), ("GEO ".into(), 400)],
+        nulls: 0,
+        of: 2,
+        groups: 40,
+    };
+    let mut pivot = pivot_opened(by_country_across_orbit(), &file(), WIDE, &read);
+    let odd = pivot
+        .columns()
+        .iter()
+        .position(|info| info.name == "\"GEO \"")
+        .unwrap();
+    pivot.set_column(odd, Some(180.0), None, false);
+    pivot
+        .add_filter(filter("\"GEO \"", Op::Gt, Values::One(number(1))))
+        .unwrap();
+    pivot.set_sort(Some((odd, Direction::Desc)));
+    let now = Written::linked(&pivot, None);
+    let text = serde_json::to_string(&now).unwrap();
+    let before = text.replace("\\\"GEO \\\"", "GEO ");
+    assert_ne!(before, text);
+    let before: Written = serde_json::from_str(&before).unwrap();
+    assert_eq!(opened(&before, &file(), WIDE, &read).unwrap(), pivot);
+}
+
+#[test]
 fn a_pivots_settings_are_matched_by_label_after_its_values_are_read() {
     let mut pivot = pivot_opened(by_country_across_orbit(), &file(), WIDE, &orbits());
     let geo = pivot
@@ -432,7 +459,7 @@ fn a_pivots_settings_are_matched_by_label_after_its_values_are_read() {
     let opening = widened.over(&file()).unwrap();
     assert!(opening.is_pivot());
     let mut view = opening.made(source());
-    view.fit_pivot(WIDE);
+    view.fit_to_table(WIDE);
     assert_eq!(opening.settle(&mut view), Ok(()));
     assert_eq!(view.columns().len(), 2);
 
@@ -1518,7 +1545,7 @@ fn what_the_visitor_changes_while_a_pivots_values_are_read_stays() {
 
     let opening = written.over(&file()).unwrap();
     let mut view = opening.made(source());
-    view.fit_pivot(WIDE);
+    view.fit_to_table(WIDE);
     opening.settle(&mut view).unwrap();
     assert_eq!(view.width(0), Some(300.0));
     assert_eq!(view.filters().len(), 1, "the count's; GEO's waits");

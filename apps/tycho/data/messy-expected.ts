@@ -32,8 +32,11 @@
 //   them** (`docs/DECISIONS.md`, "Scope", 2026-11-27). `repeated` is how many
 //   values are in more than one row, NULL among them, for text and booleans.
 // - **A pivot** (`README.md`, "Pivot limits"): at most 24 values are
-//   columns, the most rows first and ties by value; the rest, and a value no
-//   literal can be written of, are "Other"; NULL is a column of its own.
+//   columns, the most rows first and ties by value; the rest, and a value
+//   Tycho can't compare exactly, are "Other"; NULL is a column of its own.
+// - **A text value in a list** that is empty or has white space at an end is
+//   drawn in quotes (`docs/DECISIONS.md`, "Scope", 2026-12-23): the value
+//   itself is what is written here.
 
 /** Longer than any cell or menu: 200 characters. */
 export const LONG_NAME = 'a measurement whose name goes on '.repeat(6) + 'to';
@@ -167,21 +170,22 @@ export const EXPECTED: Shown[] = [
     nulls: 1, distinct: 5999, lo: '-9223372036854775808', hi: '9223372036854775807', median: '9007199254743992', sum: '54016173930699723920',
     groups: [['-9223372036854775808', 1], ['9007199254740993', 1]], asc: [3001, 1, 2], desc: [101, 6000, 5999],
     filters: [['=', '9007199254740994', 1], ['>', '9007199254746991', 2], ['between', ['9007199254740993', '9007199254741002'], 10]],
-    // "A decimal or a whole number past 15 digits" is "Other"'s.
-    pivot: { columns: 0, null: 1, other: 5999 },
+    // A whole number that fits 64 bits has a column, whatever its digits.
+    pivot: { columns: 24, null: 1, other: 5975 },
   },
   {
     name: 'unsigned', type: 'UBIGINT', cells: { 1: '18446744073709551615', 2: '18446744073709551614', 10: '18446744073709551606' },
     nulls: 0, distinct: 10, lo: '18446744073709551606', hi: '18446744073709551615', sum: '110680464442257309663000',
     groups: [['18446744073709551606', 600], ['18446744073709551607', 600]], asc: [10, 20, 30], desc: [1, 11, 21],
-    filters: [['=', '18446744073709551615', 600], ['<', '18446744073709551607', 600]], pivot: { columns: 0, null: 0, other: 6000 },
+    filters: [['=', '18446744073709551615', 600], ['<', '18446744073709551607', 600]], pivot: { columns: 10, null: 0, other: 0 },
   },
   {
-    // 20 digits: a double would keep about 16 of them.
+    // 20 digits: a double would keep about 16 of them, so a CSV's column of
+    // them is text, and so are its pivot's values.
     name: 'order_no', only: 'csv', type: 'HUGEINT', cells: { 1: '99999999999999990000', 2: '99999999999999990001', 6000: '99999999999999995999' },
     nulls: 0, distinct: 6000, lo: '99999999999999990000', hi: '99999999999999995999',
     groups: [['99999999999999990000', 1], ['99999999999999990001', 1]], asc: [1, 2, 3], desc: [6000, 5999, 5998],
-    filters: [['=', '99999999999999990005', 1]], pivot: { columns: 0, null: 0, other: 6000 },
+    filters: [['=', '99999999999999990005', 1]], pivot: { columns: 24, null: 0, other: 5976 },
   },
   {
     // 0.00 to 9.99, six rows each.

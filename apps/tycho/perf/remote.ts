@@ -904,7 +904,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       if (size.width >= 640) {
         await page.getByRole('button', { name: /x3\.parquet/ }).first().click();
         const soFar = await page.waitForSelector('[data-remote-read]', { timeout: 5000 }).then((e) => e.innerText()).catch(() => null);
-        say('the file\'s menu: "so far"', !!soFar?.endsWith('so far'), soFar);
+        say('the file\'s menu: "so far"', / so far · the file is [\d.]+ [kMG]B$/.test(soFar ?? ''), soFar);
         await page.keyboard.press('Escape');
       }
       // A scroll to the end.
@@ -1432,12 +1432,12 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       const w = await openRemote(page, 'tiny.parquet');
       say('its rows', w.rows === 8, w.rows);
       const status = await whereFrom(page);
-      const said = /^Read from (\S+) · ([\d.]+) of 0\.4 kB$/.exec(status ?? '');
-      say('the status bar: kB, never "0 of 0 MB"', said?.[1] === HOST && Number(said[2]) > 0, status);
-      say('…no more read than its size', !!said && Number(said[2]) <= 0.4, { status, served: bytesAsked() });
+      const said = /^Read from (\S+) · (\d+) B · the file is (\d+) B$/.exec(status ?? '');
+      say('the status bar: bytes, never "0 MB"', said?.[1] === HOST && Number(said[2]) > 0, status);
+      say('…no more read than its size', !!said && Number(said[2]) <= Number(said[3]), { status, served: bytesAsked() });
       await page.getByRole('button', { name: /tiny\.parquet/ }).first().click();
       const soFar = await page.waitForSelector('[data-remote-read]', { timeout: 5000 }).then((e) => e.innerText()).catch(() => null);
-      say("the file's menu: the same", /[\d.]+ of 0\.4 kB so far$/.test(soFar ?? ''), soFar);
+      say("the file's menu: the same", /· \d+ B so far · the file is \d+ B$/.test(soFar ?? ''), soFar);
     },
   },
 
@@ -1550,7 +1550,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await page.waitForSelector('#command-bar [role=combobox]', { timeout: 5000 });
       await page.keyboard.type('sort e asc');
       await page.keyboard.press('Enter');
-      const sortWords = /Sorting reads the whole file into memory, and Tycho sorts Parquet files up to 256\.0 MiB: this one is 969\.7 MiB\./;
+      const sortWords = /Sorting reads the whole file into memory, and Tycho sorts Parquet files up to 268 MB: this one is 1 GB\./;
       const sorted = await until('the sort refused', async () => `${await page.locator('#command-bar').innerText().catch(() => '')} ${(await notice(page)) ?? ''}`, (t) => sortWords.test(t), 10_000).then((t) => t, async () => null);
       const seen = sorted ?? `${await page.locator('#command-bar').innerText().catch(() => '(closed)')} | ${(await notice(page)) ?? ''}`;
       say('the sort refused in its words', !!sorted, seen.slice(0, 400));

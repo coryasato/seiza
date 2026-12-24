@@ -249,8 +249,43 @@ impl Address {
 /// none at either end. Never refused: what an emoji in a real file's name
 /// is joined with is among the characters taken out.
 pub(crate) fn shown_text(text: &str) -> String {
+    shown_of(text, false)
+}
+
+/// [`shown_text`] with an emoji kept whole, for a view's name, which the
+/// visitor may have written: the joiner stays between two emoji, and the
+/// selector of an emoji's color after one, where neither can hide or spell
+/// anything.
+pub(crate) fn shown_words(text: &str) -> String {
+    shown_of(text, true)
+}
+
+/// What joins emoji into one (`U+200D`).
+pub(crate) const JOINER: char = '\u{200d}';
+
+/// Whether `c` is drawn as an emoji, or may be in one joined.
+fn emoji(c: char) -> bool {
+    matches!(c as u32, 0x2190..=0x21ff | 0x2300..=0x23ff | 0x2600..=0x27bf | 0x2b00..=0x2bff | 0x1f000..=0x1faff)
+}
+
+fn shown_of(text: &str, joined: bool) -> String {
+    const COLORED: char = '\u{fe0f}';
+    let chars: Vec<char> = text.chars().collect();
+    let stays = |at: usize| {
+        let c = chars[at];
+        let before = |back: usize| at.checked_sub(back).map(|at| chars[at]);
+        let after_emoji = before(1).is_some_and(emoji)
+            || (before(1) == Some(COLORED) && before(2).is_some_and(emoji));
+        !hidden(c)
+            || (joined
+                && match c {
+                    COLORED => before(1).is_some_and(emoji),
+                    JOINER => after_emoji && chars.get(at + 1).copied().is_some_and(emoji),
+                    _ => false,
+                })
+    };
     let mut shown = String::new();
-    for c in text.chars().filter(|&c| !hidden(c)) {
+    for c in (0..chars.len()).filter(|&at| stays(at)).map(|at| chars[at]) {
         if c.is_whitespace() {
             if !shown.is_empty() && !shown.ends_with(' ') {
                 shown.push(' ');
@@ -1199,20 +1234,26 @@ pub fn learns(host: &str) -> String {
 pub const STAYS: &str = "Stays in this tab";
 
 /// The status bar's words with a remote file open (URL 2): "Read from
-/// huggingface.co · 6.2 of 412 MB".
+/// huggingface.co · 6.2 MB · the file is 412 MB". Two facts, each in its
+/// own unit, never a share: what's fetched counts a range read twice twice,
+/// so it passes the file's size (`docs/DECISIONS.md`, "Scope", 2026-12-23).
 pub fn read_from(host: &str, read: u64, size: u64) -> String {
-    format!("Read from {host} · {}", of(read, size))
+    format!("Read from {host} · {}", read_of(read, size))
 }
 
-/// What's been read of the file, and its size, in the size's unit: "6.2 of
+/// What's been read of the file, and its size: "6.2 MB · the file is
 /// 412 MB" (the Connections section's line, `crate::trust`).
 pub fn read_of(read: u64, size: u64) -> String {
-    of(read, size)
+    format!("{} · the file is {}", mb(read), mb(size))
 }
 
-/// The same in the file's menu (URL 10), "so far" after it.
+/// The same in the file's menu (URL 10), "so far" after what's read.
 pub fn read_so_far(host: &str, read: u64, size: u64) -> String {
-    format!("{} so far", read_from(host, read, size))
+    format!(
+        "Read from {host} · {} so far · the file is {}",
+        mb(read),
+        mb(size)
+    )
 }
 
 /// The most a step reads of a remote file before it asks first, in what
@@ -1516,19 +1557,14 @@ fn listed(columns: &[&str]) -> String {
     }
 }
 
-/// A remote file's sizes, in decimal units: three figures at most, one
-/// decimal under ten ("4.2 kB", "6.2 MB", "318 MB", "1.4 GB").
+/// A file's size, or what's read of one, a remote file's or not, in decimal units: three figures at most, one
+/// decimal under ten ("353 B", "4.2 kB", "6.2 MB", "318 MB", "1.4 GB").
 pub fn mb(bytes: u64) -> String {
+    if bytes < 1_000 {
+        return format!("{bytes} B");
+    }
     let (value, unit) = in_unit(bytes, unit_of(bytes));
     format!("{value} {unit}")
-}
-
-/// "6.2 of 412 MB": `done` in the unit of `whole`.
-fn of(done: u64, whole: u64) -> String {
-    let unit = unit_of(whole);
-    let (done, _) = in_unit(done, unit);
-    let (whole, name) = in_unit(whole, unit);
-    format!("{done} of {whole} {name}")
 }
 
 const UNITS: [(u64, &str); 4] = [

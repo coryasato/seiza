@@ -396,6 +396,16 @@ fn shaped_width(text: SharedString, font: &Font, font_size: Pixels, window: &Win
     )
 }
 
+/// What a header shows of its column's name: one line, a line break as a
+/// cell's `¶` ([`cell_text`]); drawn as it is, the name ended at the break.
+fn header_text(name: &SharedString) -> SharedString {
+    if name.contains(['\n', '\r']) {
+        name.replace("\r\n", "¶").replace(['\n', '\r'], "¶").into()
+    } else {
+        name.clone()
+    }
+}
+
 /// What a loaded cell shows. It differs from the value's exact text (the
 /// tooltip's) when a float is rounded, or when text has line breaks: a cell
 /// is one line, so they show as `¶` (U+21B5 `↵` isn't in IBM Plex Sans).
@@ -2665,7 +2675,7 @@ impl<D: TallTableDelegate> TallTableState<D> {
                 .line_height(sizes.row())
                 .when(column.kind.numeric(), |cell| cell.text_right())
                 .truncate()
-                .child(column.name.clone());
+                .child(header_text(&column.name));
             // Where the name starts and how it's aligned, for the tests.
             #[cfg(all(test, feature = "header-icon"))]
             let cell = {
@@ -4014,6 +4024,9 @@ mod tests {
         };
         let text = |value: &str| cell_text(&column, CellValue::Text(value.into()));
         assert_eq!(text("a\r\nb\nc\rd"), "a¶b¶c¶d");
+        // Its header's the same, on one line.
+        assert_eq!(super::header_text(&"sum(a\r\nb\nc)".into()), "sum(a¶b¶c)");
+        assert_eq!(super::header_text(&"mass".into()), "mass");
         assert_eq!(text("plain"), "plain");
     }
 }

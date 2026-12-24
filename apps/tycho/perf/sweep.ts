@@ -60,8 +60,12 @@
 //   <folder>`; without it they are skipped): `looks` (messy CSV) the jobs up
 //   to `sort`, `answers` (messy CSV) the four after it, `reads` the six above.
 //
-// It judges nothing for the reader: a difference is printed as it's met, and
-// the run ends 1 where there are any. What each means is PLAN.md's "Found".
+// A difference is printed as it's met, and the run ends 1 where there are any.
+// What the messy file loses by a limit `README.md` names is printed as one and
+// fails nothing, each by its exact rows (`LIMITS`).
+//
+// `--messy` (`just tycho messy`) is the check: every job over the messy file,
+// in Chromium unless `--browsers` names others. The rest is run by hand.
 //
 // Run on the release build (`just tycho preview`), after `just tycho
 // messy-files`, `just tycho nested-files`, and `just tycho drop-files x6.csv`
@@ -101,10 +105,13 @@ const list = (name: string, all: string[]) => {
   return at < 0 ? all : process.argv[at + 1]!.split(',');
 };
 type File = 'csv' | 'parquet' | 'gz' | 'gcat' | 'x6' | 'embeddings' | 'wide' | 'long' | 'imdb' | 'fineweb';
-const files = list('files', ['csv', 'parquet', 'gz', 'gcat', 'x6', 'embeddings', 'wide', 'long', 'imdb', 'fineweb']) as File[];
+// The check over the messy file alone (`just tycho messy`): every job that
+// reads it, in Chromium unless named.
+const onlyMessy = process.argv.includes('--messy');
+const files = list('files', onlyMessy ? ['csv', 'parquet', 'gz'] : ['csv', 'parquet', 'gz', 'gcat', 'x6', 'embeddings', 'wide', 'long', 'imdb', 'fineweb']) as File[];
 const jobs = list('jobs', ['cells', 'open', 'month', 'column', 'repeats', 'find', 'keep', 'sort', 'total', 'group', 'back', 'away', 'whole', 'labels', 'failures', 'categories', 'hub', 'pasted', 'looks', 'answers', 'reads']);
 const shots = process.argv.includes('--shots') ? process.argv[process.argv.indexOf('--shots') + 1]! : null;
-const browsers = list('browsers', ['chromium', 'firefox', 'webkit']);
+const browsers = list('browsers', onlyMessy ? ['chromium'] : ['chromium', 'firefox', 'webkit']);
 const ENGINES: Record<string, BrowserType> = { chromium, firefox, webkit };
 
 type Text = string | null;
@@ -558,6 +565,12 @@ const equal = (column: { read: string; type: string }, value: Text) => {
   if (column.type.startsWith('TIMESTAMP WITH')) return `${name} = ${literal(value.replace(' UTC', '+00'))}::TIMESTAMPTZ`;
   return `${name}::VARCHAR = ${literal(value)}`;
 };
+/** A text value as Tycho lists it: in quotes where it's empty, has white
+ *  space at an end, or is in quotes of its own. */
+const listed = (text: string) => (text === '' || text !== text.trim() || (text.length > 1 && text.startsWith('"') && text.endsWith('"')) ? quoted(text) : text);
+/** The same on the page's one line. */
+const lined = (text: string) => listed(text).replace(/\r\n|\n|\r/g, '¶');
+
 const short = (text: unknown) => JSON.stringify(text)?.slice(0, 90) ?? 'nothing';
 
 // ------------------------------------------------------------------ the jobs
@@ -749,6 +762,8 @@ const drawnProfile = (page: Page) =>
 function rounds(written: string | undefined, value: Text | undefined): boolean {
   if (written === undefined || value === undefined || value === null) return written === '…' || written === undefined;
   const plain = written.replaceAll(',', '');
+  // Past what a double holds: a figure of whole numbers to its 15 digits.
+  if (/e\+/.test(plain)) return Number(plain) === Number(Number(value).toPrecision(15));
   if (/^-?\d+$/.test(value)) return digits(plain) === digits(value) || (value.length > 16 && Number(plain) === Number(value));
   const [a, b] = [Number(plain), Number(value)];
   return Math.abs(a - b) <= Math.max(0.00501, Math.abs(b) * 1e-12) && (Math.abs(b) >= 1 || Math.abs(a - b) <= Math.abs(b) * 0.00501);
@@ -816,12 +831,13 @@ async function columnJob({ page, file, mine, diff, note }: Visit, known: Record<
     } else {
       // Ties are the page's to order: each value's own count, most first.
       const all = new Map(await rowsOf(`SELECT coalesce(${quoted(name)}::VARCHAR, ''), count(*) FROM ${from} WHERE ${quoted(name)} IS NOT NULL GROUP BY 1`) as [string, bigint][]);
-      const each = at.top.every(([value, words]) => [...all].some(([text, n]) => Number(n) === numbered(words!) && (value === text || (value!.endsWith('…') && text.startsWith(value!.slice(0, -1))))));
+      const each = at.top.every(([value, words]) => [...all].some(([text, n]) => Number(n) === numbered(words!) && (value === lined(text) || (value!.endsWith('…') && lined(text).startsWith(value!.slice(0, -1))))));
       if (!each || JSON.stringify(at.top.map(([, words]) => numbered(words!))) !== JSON.stringify(native.top!.map(([, n]) => n))) wrong.push(`values ${short(at.top)} for ${short(native.top)}`);
-      if (new Set(at.top.map(([value]) => value!.trim())).size < at.top.length) note(`${title}: values drawn alike`, JSON.stringify(at.top));
-      if (at.top.some(([value]) => value!.trim() === '')) note(`${title}: a value drawn as nothing`, JSON.stringify(at.top));
-      const repeats = /^([\d,]+) values? repeats?/.exec(at.lead)?.[1];
-      if (at.lead && (repeats ? numbered(repeats) : 0) !== native.repeated) wrong.push(`lead ${short(at.lead)} for ${native.repeated}`);
+      if (new Set(at.top.map(([value]) => value!)).size < at.top.length) diff(`${title}: values drawn alike`, JSON.stringify(at.top));
+      if (at.top.some(([value]) => value!.trim() === '')) diff(`${title}: a value drawn as nothing`, JSON.stringify(at.top));
+      const [, repeats] = /^(?:([\d,]+) values?|Only)(?: and)?(?: NULL)? repeats?/.exec(at.lead) ?? [];
+      const nulls = /NULL/.test(at.lead) ? 1 : 0;
+      if (at.lead && (repeats ? numbered(repeats) : 0) + nulls !== native.repeated) wrong.push(`lead ${short(at.lead)} for ${native.repeated}`);
     }
     if (wrong.length) diff(`${title}'s profile (${shown[index]!.type}, its values ${type})`, wrong.join('; '));
     if (file !== 'csv' && file !== 'parquet') note(`${title}'s profile`, `${at.line}; ${JSON.stringify(at.figures)} ${at.range.join(' to ')} ${JSON.stringify(at.top)} ${at.lead}`);
@@ -829,7 +845,7 @@ async function columnJob({ page, file, mine, diff, note }: Visit, known: Record<
   }
 }
 
-async function repeatsJob({ page, file, mine, diff, note }: Visit, known: Record<string, Known>): Promise<void> {
+async function repeatsJob({ page, file, mine, diff }: Visit, known: Record<string, Known>): Promise<void> {
   await openFile(page, PATHS[file], 'picker');
   await panel(page, 'log', false);
   const from = file === 'gcat' ? `read_parquet(${literal(PATHS.gcat)})` : known[file]!.table;
@@ -857,7 +873,7 @@ async function repeatsJob({ page, file, mine, diff, note }: Visit, known: Record
       const got = Array.from({ length: top }, (_, row) => `${keys.get(row)}: ${numbered(counts.get(row) ?? '')}`);
       // Ties are one order here and may be another's there: the counts, and
       // each drawn key among the file's with that count.
-      const all = new Set(groups.map(([value, n]) => `${value === null ? 'NULL' : type.startsWith('TIMESTAMP WITH') ? value.replace(/\+00$/, ' UTC') : value}: ${n}`));
+      const all = new Set(groups.map(([value, n]) => `${value === null ? 'NULL' : type.startsWith('TIMESTAMP WITH') ? value.replace(/\+00$/, ' UTC') : type === 'VARCHAR' || type === 'BLOB' ? listed(value) : value}: ${n}`));
       const stray = got.filter((line) => !all.has(line));
       if (stray.length && isNumber(type)) {
         const numbers = new Set(groups.map(([value, n]) => `${value === null ? 'NULL' : digits(value)}: ${n}`));
@@ -865,7 +881,7 @@ async function repeatsJob({ page, file, mine, diff, note }: Visit, known: Record
       }
       if (stray.length) diff(`${title}'s groups`, `${short(stray)}, the file's ${short(groups.slice(0, 4).map(([value, n]) => `${value}: ${n}`))}`);
       const drawn = Array.from({ length: Math.min(20, groups.length) }, (_, row) => keys.get(row) ?? '').filter(Boolean);
-      if (new Set(drawn.map((text) => text.trim())).size < drawn.length) note(`${title}: groups drawn alike`, JSON.stringify(drawn));
+      if (new Set(drawn).size < drawn.length) diff(`${title}: groups drawn alike`, JSON.stringify(drawn));
       // The first group's rows.
       const items = await cellMenu(page, name, 0);
       const item = items.find((item) => /^Show [\d,]+ rows?$/.test(item));
@@ -1424,8 +1440,8 @@ async function rowsBehind(page: Page, name: string, row: number): Promise<{ item
   if (refused !== null) return { item: `${item}, then: ${refused}`, rows: NaN };
   const count = await countOf(page);
   await shut(page);
-  // The menu can open again by itself as its view closes (PLAN.md, "Found"),
-  // and takes the wheel from the steps after it.
+  // A menu open again by itself as its view closes takes the wheel from
+  // the steps after it.
   const back = (await page.locator('[data-menu]').count()) > 0;
   if (back) await dismiss(page);
   return { item, rows: numbered(count) || 0, back };
@@ -1468,7 +1484,7 @@ async function groupJob({ page, file, mine, diff, note }: Visit, known: Record<s
       const want = (await rowsOf(`SELECT ${quoted(key!)}, count(*)::VARCHAR, sum(${total})::VARCHAR FROM ${from} GROUP BY 1 ORDER BY count(*) DESC, 1 NULLS LAST LIMIT 12`)) as Text[][];
       const got = await table(page, 12);
       for (const [at, name] of [key!, 'count', `sum(${total})`].entries()) {
-        const off = unlike(got.get(name) ?? [], want.map((row) => row[at]!), (got, want) => figured(got ?? undefined, want, at === 0 ? 'VARCHAR' : at === 1 ? 'BIGINT' : sumOf(total)));
+        const off = unlike(got.get(name) ?? [], want.map((row) => row[at]!), (got, want) => figured(got ?? undefined, at === 0 && want !== null ? listed(want) : want, at === 0 ? 'VARCHAR' : at === 1 ? 'BIGINT' : sumOf(total)));
         if (off) diff(`grouped by the editor: ${name}`, off);
       }
       note('grouped by the editor', `${await countOf(page)}; ${JSON.stringify(await totals(page))}`);
@@ -1511,7 +1527,7 @@ async function groupJob({ page, file, mine, diff, note }: Visit, known: Record<s
       // Ties are the page's to order: each drawn group among the file's.
       const drawn = got.get(name) ?? got.values().next().value!;
       for (const [row, key] of drawn.entries()) {
-        const found = groups.find(([value, n, sum]) => (value === null ? key === 'NULL' : same(key, value, column.type) || (column.type === 'DOUBLE' && Number(key) === Number(value))) && got.get('count')![row] === n && figured(got.get(`sum(${total})`)?.[row], sum, sumOf(total)));
+        const found = groups.find(([value, n, sum]) => (value === null ? key === 'NULL' : same(key, column.type === 'VARCHAR' || column.type === 'BLOB' ? listed(value) : value, column.type) || (column.type === 'DOUBLE' && Number(key) === Number(value))) && got.get('count')![row] === n && figured(got.get(`sum(${total})`)?.[row], sum, sumOf(total)));
         if (!found) wrong.push(`${short(key)} ${got.get('count')![row]} ${got.get(`sum(${total})`)?.[row]}`);
       }
       if (wrong.length) diff(`grouped by ${title}: groups not the file's`, `${wrong.length} of ${drawn.length}: ${wrong.slice(0, 5).join('; ')}, the file's ${groups.slice(0, 5).map((group) => `${short(group[0])} ${group[1]} ${group[2]}`).join('; ')}`);
@@ -1521,7 +1537,7 @@ async function groupJob({ page, file, mine, diff, note }: Visit, known: Record<s
       // The NULL group's rows, or the last one's drawn.
       const row = drawn.indexOf('NULL') >= 0 ? drawn.indexOf('NULL') : drawn.length - 1;
       const behind = await rowsBehind(page, name, row);
-      if (behind?.back) note(`grouped by ${title}`, 'the menu open again by itself');
+      if (behind?.back) diff(`grouped by ${title}`, 'the menu open again by itself');
       if (!behind || String(behind.rows) !== got.get('count')![row] || numbered(behind.item) !== behind.rows) diff(`grouped by ${title}: the rows of ${short(drawn[row])}`, `${behind ? `"${behind.item}" opens ${behind.rows}` : 'none offered'}, the group has ${got.get('count')![row]}`);
       // Intervals, held as text, sorted by their lengths.
       if (column.type === 'INTERVAL') {
@@ -1586,7 +1602,7 @@ async function groupJob({ page, file, mine, diff, note }: Visit, known: Record<s
       const [nulls, others] = [numbered(foot.NULL ?? '0'), numbered(foot.Other ?? '0')];
       if (shown !== hand.columns || nulls !== hand.null || others !== hand.other) diff(`${over} across ${title}: its columns`, `${shown} values, NULL ${nulls}, "Other" ${others}, for ${hand.columns}, ${hand.null}, and ${hand.other}: ${headers.slice(0, 8).map(short).join(', ')}`);
     }
-    if (new Set(headers.map((header) => header.trim())).size < headers.length) note(`${over} across ${title}: headers alike but for a space`, headers.map(short).join(', '));
+    if (new Set(headers).size < headers.length) diff(`${over} across ${title}: headers alike`, headers.map(short).join(', '));
     // Each cell drawn, the file's rows of its key and value.
     const value = month ? `date_trunc('month', ${column.type.startsWith('TIMESTAMP WITH') ? `${c}::TIMESTAMP` : c})::DATE` : c;
     const crossed = (await rowsOf(`SELECT ${quoted(over)}, ${value}::VARCHAR, count(*) FROM ${from} GROUP BY ALL`)) as [Text, Text, bigint][];
@@ -1606,7 +1622,7 @@ async function groupJob({ page, file, mine, diff, note }: Visit, known: Record<s
       const row = got.get(header)!.findIndex((cell) => Number(cell) > 0);
       if (row < 0) continue;
       const behind = await rowsBehind(page, header, row);
-      if (behind?.back) note(`${over} across ${title}`, 'the menu open again by itself');
+      if (behind?.back) diff(`${over} across ${title}`, 'the menu open again by itself');
       if (!behind || behind.rows !== Number(got.get(header)![row])) diff(`${over} across ${title}: the rows of ${short(header)}`, `${behind ? `"${behind.item}" opens ${behind.rows}` : 'none offered'}, the cell says ${got.get(header)![row]}`);
     }
     note(`${over} across ${title}`, `${shown} of ${across.of} values${across.other ? ' and "Other"' : ''}: ${headers.slice(0, 7).map(short).join(', ')}`);
@@ -1912,7 +1928,7 @@ async function awayJob({ page, file, diff, note }: Visit, known: Record<string, 
         [
           'a pivot',
           { group: { keys: ['label'], across: 'city' } },
-          ['label', 'count', 'NY', 'ny', 'NY ', 'New York', 'NULL'].map((read, at) => ({ read, type: at ? 'BIGINT' : 'VARCHAR' })),
+          ['label', 'count', 'NY', 'ny', '"NY "', 'New York', 'NULL'].map((read, at) => ({ read, type: at ? 'BIGINT' : 'VARCHAR' })),
           `SELECT label, count(*), ${["= 'NY'", "= 'ny'", "= 'NY '", "= 'New York'", 'IS NULL'].map((test) => `count(*) FILTER (city ${test})`).join(', ')} FROM ${from} GROUP BY 1 ORDER BY 2 DESC, 1 NULLS LAST`,
         ],
       ];
@@ -2360,7 +2376,7 @@ async function hubJob({ page, file, diff, note }: Visit): Promise<void> {
   // The page with its probes, the switch still on. Left once what it reads
   // is in: WebKit says a read cut off by leaving failed.
   let last = '';
-  await until(page, async () => [last, (last = await whereFrom(page))], ([before, now]) => before === now && now !== '' && !/· 0(\.1)? of 21 /.test(now!), STEP);
+  await until(page, async () => [last, (last = await whereFrom(page))], ([before, now]) => before === now && now !== '' && !/· (\d+(\.\d)?) kB · /.test(now!), STEP);
   // wait: fixed, no read begun in this span after the last
   await page.waitForTimeout(2000);
   await page.goto('about:blank');
@@ -2787,7 +2803,7 @@ async function looks(job: string, name: string, phone: boolean, dark: boolean): 
           await shut();
           await look(what);
           if (what === 'pivot') {
-            await cellMenu(page, 'NY ', 0);
+            await cellMenu(page, '"NY "', 0);
             await look('pivot-menu');
             await runItem(page, /^Show (this |these )?[\d,]+ rows?$/);
             await rest(page);
@@ -2944,6 +2960,21 @@ const JOBS: Record<string, { over: File[]; parts: number; run: (visit: Visit, kn
   pasted: { over: ['csv', 'parquet'], parts: 1, run: pastedJob },
 };
 
+/** What the messy file loses by a limit `README.md` names, each with the
+ *  rows it's in: another count, column, or value is a difference. */
+const ZEROS = /^(the rows as (csv|parquet|jsonl)|the (csv|parquet|jsonl) opened again): last, first: 510 of 4200: row \d+: "(-0\.0" for "0\.0|0\.0" for "-0\.0)"$/;
+const LIMITS: Record<string, [RegExp, string][]> = {
+  total: [[/^19 rows filtered and sorted, .*: last, first: 2 of 19: row 11: "0\.0" for "-0\.0"$/, 'two zeros DuckDB calls equal']],
+  away: [
+    [ZEROS, 'two zeros DuckDB calls equal'],
+    [/^(the rows as parquet|the parquet opened again): span: 1050 of 4200: row 19: "30 days" for "1 month"$/, 'two intervals DuckDB calls equal'],
+    [/^the (csv|jsonl) opened again: nanos: 3150 of 4200: /, 'a time read to the microsecond'],
+    [/^the jsonl opened again: odd day: 2100 of 4200: /, 'odd dates beside infinite ones, read as times'],
+    [/^the jsonl opened again: at: 4200 of 4200: /, 'a zoned time opened as a time at UTC'],
+    [/^the pivot's jsonl opened again: not opened: .* has keys that differ only by their case: "NY", "ny"\./, 'keys that differ by case'],
+  ],
+};
+
 /** One job over one file in one engine, in a page of its own: its lines,
  *  said together at its end. */
 async function visit(job: string, file: File, name: string, part: number, parts: number): Promise<number> {
@@ -2952,6 +2983,8 @@ async function visit(job: string, file: File, name: string, part: number, parts:
   const lines: string[] = [];
   let differ = 0;
   const diff: Say = (what, detail) => {
+    const limit = file === 'csv' || file === 'parquet' ? LIMITS[job]?.find(([form]) => form.test(`${what}: ${detail}`)) : undefined;
+    if (limit) return void lines.push(`limit ${where}: ${what}: ${limit[1]}`);
     differ++;
     lines.push(`DIFF  ${where}: ${what}: ${detail}`);
   };

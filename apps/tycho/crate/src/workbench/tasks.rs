@@ -450,7 +450,7 @@ impl Workbench {
                 // The table is the window's canvas: its width says which
                 // of the boards' widths a pivot's first key opens at, and
                 // whether its count is pinned.
-                view.fit_pivot(f32::from(window.viewport_size().width));
+                view.fit_to_table(f32::from(window.viewport_size().width));
                 let mut words = step.words.clone();
                 let mut line = Some(step.line.clone());
                 if self.unshaded && grouping.across.is_some() {
@@ -502,7 +502,7 @@ impl Workbench {
                     expected,
                     crate::peak::Build::Group {
                         rows: expected.unwrap_or(file_rows),
-                        columns: grouping.columns_read(),
+                        columns: grouping.columns_held(&file_columns),
                         cells: grouping.cells(),
                     },
                     Work::Group {
@@ -761,7 +761,7 @@ impl Workbench {
                     expected,
                     crate::peak::Build::Group {
                         rows: expected.unwrap_or(file_rows),
-                        columns: grouping.columns_read(),
+                        columns: grouping.columns_held(&file_columns),
                         cells: grouping.cells(),
                     },
                     Work::Duplicates {
@@ -1742,7 +1742,7 @@ impl Workbench {
         self.kept_retry_soon(cx);
         let estimate = crate::peak::Build::Group {
             rows,
-            columns: grouping.columns_read(),
+            columns: grouping.columns_held(file),
             cells: grouping.cells(),
         }
         .estimate();
@@ -2361,13 +2361,13 @@ impl Workbench {
                     ask: 0,
                     again: true,
                     grouping: grouping.clone(),
-                    columns: file_columns,
+                    columns: file_columns.clone(),
                     expected: None,
                     rows: file_rows,
                 },
                 crate::peak::Build::Group {
                     rows: file_rows,
-                    columns: grouping.columns_read(),
+                    columns: grouping.columns_held(&file_columns),
                     cells: grouping.cells(),
                 },
             ),
@@ -2379,12 +2379,12 @@ impl Workbench {
                     again: true,
                     grouping: grouping.clone(),
                     shown: remake.shown.clone(),
-                    columns: file_columns,
+                    columns: file_columns.clone(),
                     expected: None,
                 },
                 crate::peak::Build::Group {
                     rows: file_rows,
-                    columns: grouping.columns_read(),
+                    columns: grouping.columns_held(&file_columns),
                     cells: grouping.cells(),
                 },
             ),

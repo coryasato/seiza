@@ -499,7 +499,7 @@ pub fn check_chunk(bytes: u64, rows: u64, memory: u64) -> Result<(), String> {
     if rows == 0 && bytes > 4096 && memory >= EMPTY_CHUNK_SUSPECT {
         return Err(format!(
             "DuckDB stored no rows from the last {} it read: it's out of memory",
-            crate::dataset::format_bytes(bytes)
+            crate::remote::mb(bytes)
         ));
     }
     if memory >= MEMORY_BUDGET {
@@ -763,7 +763,7 @@ impl Unzipped {
     /// Its row in the facts of how the file was read, once its load has
     /// ended: whole, or `stopped`.
     pub fn fact(self, stopped: bool) -> crate::read::Fact {
-        let size = crate::dataset::format_bytes(self.bytes as u64);
+        let size = crate::remote::mb(self.bytes as u64);
         crate::read::Fact {
             label: "Compressed with gzip".into(),
             value: if stopped {

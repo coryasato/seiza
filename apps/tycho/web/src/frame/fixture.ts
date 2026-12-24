@@ -19,7 +19,7 @@ export const frame = {
   "file": {
     "name": "launches.parquet",
     "sample": true,
-    "facts": "Parquet · 71,431 rows · 46 columns · 1.7 MiB",
+    "facts": "Parquet · 71,431 rows · 46 columns · 1.8 MB",
     "rows": 71431,
     "load": "Read 3 of 9 chunks",
     "credit": "GCAT, Jonathan McDowell",
@@ -28,8 +28,8 @@ export const frame = {
       "shown": "example.com/data/launches.parquet",
       "read": 6200000,
       "size": 412000000,
-      "status": "Read from example.com · 6.2 of 412 MB",
-      "soFar": "6.2 of 412 MB so far",
+      "status": "Read from example.com · 6.2 MB · the file is 412 MB",
+      "soFar": "6.2 MB so far · the file is 412 MB",
       "fragment": "#url=https://example.com/data/launches.parquet",
       "learns": "example.com learns your address.",
       "footer": 1200000
@@ -200,6 +200,7 @@ export const frame = {
     "column": 2
   },
   "rows": "4294967297.3",
+  "rowCount": 1200,
   "columns": [
     {
       "index": 2,
@@ -290,6 +291,7 @@ export const frame = {
       "top": [
         {
           "value": "Payload",
+          "shown": "Payload",
           "count": 12031,
           "words": "12,031 · 16.8%"
         }
@@ -318,6 +320,7 @@ export const frame = {
       "values": [
         {
           "value": "Payload",
+          "shown": "Payload",
           "count": 12031,
           "words": "12,031 · 16.8%"
         }
@@ -349,6 +352,7 @@ export const frame = {
       "top": [
         {
           "value": "Payload",
+          "shown": "Payload",
           "count": 12031,
           "words": "12,031 · 16.8%"
         }
@@ -359,6 +363,7 @@ export const frame = {
         "keys": [
           {
             "value": "Payload",
+            "shown": "Payload",
             "count": 12031,
             "words": "12,031 · 16.8%"
           }
@@ -385,6 +390,7 @@ export const frame = {
       "values": [
         {
           "value": "Payload",
+          "shown": "Payload",
           "count": 12031,
           "words": "12,031 · 16.8%"
         }
@@ -619,7 +625,7 @@ export const frame = {
     },
     "remoteRead": {
       "label": "Read from huggingface.co",
-      "value": "6.2 of 412 MB",
+      "value": "6.2 MB · the file is 412 MB",
       "note": "A host it sends a read on to isn't known to the page, and sees your network address too."
     },
     "blocked": {

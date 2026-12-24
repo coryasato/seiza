@@ -106,11 +106,14 @@ pub enum HeldShown {
 /// A text column's lead to duplicates (the Grouping page's lead board;
 /// `docs/DECISIONS.md`, "Scope", 2026-11-28 and 2026-11-29): how many of
 /// its values repeat, counted as `duplicates` counts them, its null group
-/// among them, so its number is the answer the button runs.
+/// among them and named apart, so what it says is the answer the button
+/// runs, and a column of different values with two NULLs isn't called one
+/// whose values repeat.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Lead {
-    /// "87 values repeat · find duplicates", or "No value repeats in the
-    /// 29,118 rows in view".
+    /// "87 values repeat · find duplicates", "86 values and NULL repeat ·
+    /// find duplicates", "Only NULL repeats · find duplicates", or "No value
+    /// repeats in the 29,118 rows in view".
     pub text: String,
     /// Some repeat: the lead is a button that runs `duplicates` on the
     /// column; else a muted line.
@@ -118,10 +121,14 @@ pub struct Lead {
 }
 
 impl Lead {
-    /// From an exact profile's `repeated` of its `rows`.
-    fn of(repeated: u64, rows: u64) -> Self {
-        match repeated {
-            0 => Self {
+    /// From an exact profile's `repeated` of its `rows`, `nulls` of them
+    /// NULL.
+    fn of(repeated: u64, rows: u64, nulls: u64) -> Self {
+        let null = nulls > 1;
+        let values = repeated.saturating_sub(u64::from(null));
+        let s = if values == 1 { "" } else { "s" };
+        match (values, null) {
+            (0, false) => Self {
                 text: format!(
                     "No value repeats in the {} row{} in view",
                     format_count(rows),
@@ -129,12 +136,20 @@ impl Lead {
                 ),
                 repeats: false,
             },
-            1 => Self {
+            (0, true) => Self {
+                text: "Only NULL repeats · find duplicates".into(),
+                repeats: true,
+            },
+            (1, false) => Self {
                 text: "1 value repeats · find duplicates".into(),
                 repeats: true,
             },
-            n => Self {
-                text: format!("{} values repeat · find duplicates", format_count(n)),
+            (n, null) => Self {
+                text: format!(
+                    "{} value{s}{} repeat · find duplicates",
+                    format_count(n),
+                    if null { " and NULL" } else { "" }
+                ),
                 repeats: true,
             },
         }
@@ -143,10 +158,24 @@ impl Lead {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TopShown {
+    /// The value itself, which a filter is written of.
     pub value: String,
+    /// As it's drawn ([`listed`]).
+    pub shown: String,
     pub count: u64,
     /// `count` as the panel writes it.
     pub words: String,
+}
+
+/// `value`, of a column of `kind`, as the page lists it: an odd text in
+/// quotes ([`crate::profile::listed`]), a line break as the table's `¶`.
+fn listed(value: &str, kind: Kind) -> String {
+    let drawn = if kind == Kind::Text {
+        crate::profile::listed(value)
+    } else {
+        value.into()
+    };
+    crate::profile::one_line(&drawn)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -187,7 +216,7 @@ impl PanelProfile {
             stage,
             line,
             error,
-            reading: facts.reading,
+            reading: facts.reading && facts.asks.is_none(),
             bins: None,
             sampled: false,
             range: None,
@@ -218,6 +247,7 @@ impl PanelProfile {
                     .take(TOP_SHOWN)
                     .map(|(value, count)| TopShown {
                         value: crate::profile::shown_value(value),
+                        shown: listed(&crate::profile::shown_value(value), kind),
                         count: *count,
                         words: format_count(*count),
                     })
@@ -248,6 +278,7 @@ impl PanelProfile {
                             .iter()
                             .map(|(key, rows)| TopShown {
                                 value: crate::profile::shown_value(key),
+                                shown: listed(&crate::profile::shown_value(key), Kind::Text),
                                 count: *rows,
                                 words: crate::catalog::percent(*rows, profile.rows),
                             })
@@ -309,6 +340,7 @@ impl PanelProfile {
                     .iter()
                     .map(|(value, count)| TopShown {
                         value: value.clone(),
+                        shown: listed(value, kind),
                         count: *count,
                         words: format_count(*count),
                     })
@@ -327,7 +359,7 @@ impl PanelProfile {
                 profile.filter(|profile| profile.stage == Stage::Exact && profile.rows > 0)
             && let Some(repeated) = profile.repeated
         {
-            view.lead = Some(Lead::of(repeated, profile.rows));
+            view.lead = Some(Lead::of(repeated, profile.rows, profile.nulls.unwrap_or(0)));
         }
         let footer = footer_nulls.get(&column.name).map(|(nulls, _)| *nulls);
         view.figures.push(Figure {
@@ -395,6 +427,15 @@ impl PanelProfile {
     }
 }
 
+/// What a profile's next stage waits for, if anything: the press its ask
+/// holds it for first, nothing being read until then.
+fn waits(facts: &ProfileFacts) -> Option<String> {
+    if facts.asks.is_some() {
+        return Some("waiting for your press".to_owned());
+    }
+    facts.waiting.map(|waiting| waiting.words().to_owned())
+}
+
 /// The line at the head's right: where the figures came from, then what
 /// reads next or what it waits for.
 fn stage_line(facts: &ProfileFacts, profile: Option<&Profile>) -> String {
@@ -408,20 +449,17 @@ fn stage_line(facts: &ProfileFacts, profile: Option<&Profile>) -> String {
             if profile.rows == 1 { "" } else { "s" }
         )),
     });
-    let next = facts
-        .waiting
-        .map(|waiting| waiting.words().to_owned())
-        .or_else(|| {
-            facts.reading.then(|| {
-                match facts.next {
-                    Some(Reading::Sample) => "reading a sample…",
-                    Some(Reading::Rows) => "reading every row…",
-                    Some(Reading::Shape) => "reading its shape…",
-                    None => "reading…",
-                }
-                .to_owned()
-            })
-        });
+    let next = waits(facts).or_else(|| {
+        facts.reading.then(|| {
+            match facts.next {
+                Some(Reading::Sample) => "reading a sample…",
+                Some(Reading::Rows) => "reading every row…",
+                Some(Reading::Shape) => "reading its shape…",
+                None => "reading…",
+            }
+            .to_owned()
+        })
+    });
     match (source, next) {
         (Some(source), Some(next)) => format!("{source} · {next}"),
         (Some(line), None) | (None, Some(line)) => line,
@@ -440,10 +478,8 @@ fn preview_line(facts: &ProfileFacts, profile: Option<&Profile>, line: &str) -> 
     };
     match profile.shape_stage {
         Some(Stage::Sample(percent)) => {
-            let next = facts
-                .waiting
-                .map(|waiting| waiting.words().to_owned())
-                .or_else(|| facts.reading.then(|| "reading every row…".to_owned()));
+            let next =
+                waits(facts).or_else(|| facts.reading.then(|| "reading every row…".to_owned()));
             let source = format!("from a {} sample", share(percent));
             match next {
                 Some(next) => format!("{source} · {next}"),
@@ -675,13 +711,40 @@ fn number_figure(text: &str, sampled: bool) -> String {
         };
     }
     let magnitude = value.abs().log10().floor() as i32;
+    // Past 15 whole digits a double's last ones aren't the column's, and
+    // 300 of them hid the figure's label: a power of ten, as the range
+    // beside it is written.
+    if magnitude >= SURE_DIGITS {
+        return if sampled {
+            format!("about {}", power_of_ten(value, 2))
+        } else {
+            power_of_ten(value, SURE_DIGITS)
+        };
+    }
     if sampled {
         let rounded = round_significant(value, 2);
         return format!("about {}", grouped(rounded, (1 - magnitude).max(0)));
     }
-    // Two decimals, or three significant figures under 1.
-    let decimals = if value.abs() < 1.0 { 2 - magnitude } else { 2 };
+    // Two decimals, or three significant figures under 1, inside the digits
+    // a double is sure of.
+    let decimals = if value.abs() < 1.0 {
+        2 - magnitude
+    } else {
+        2.min(SURE_DIGITS - 1 - magnitude)
+    };
     grouped(value, decimals)
+}
+
+/// The significant digits every double keeps.
+const SURE_DIGITS: i32 = 15;
+
+/// `value`, 1 or more, to `digits` significant digits, as DuckDB writes a
+/// large double: `2e+299`, `9.00419635450904e+15`.
+fn power_of_ten(value: f64, digits: i32) -> String {
+    let text = format!("{value:.*e}", digits as usize - 1);
+    let (digits, power) = text.split_once('e').unwrap_or((&text, "0"));
+    let digits = digits.trim_end_matches('0').trim_end_matches('.');
+    format!("{digits}e+{power}")
 }
 
 /// A time's median: its date, a sample's "about" its month.
@@ -937,6 +1000,21 @@ mod tests {
         waiting.waiting = Some(Waiting::Find);
         let view = PanelProfile::of(&waiting, &number(), &HashMap::new());
         assert_eq!(view.line, "from a 1% sample · waiting for find to finish");
+        // Nothing is read until its ask is pressed, whatever else it would
+        // wait for.
+        waiting.asks = Some(crate::task::Asks {
+            ask: 1,
+            bytes: 318_000_000,
+            line: "The exact profile reads response whole".into(),
+            button: "Read 318 MB".into(),
+        });
+        let view = PanelProfile::of(&waiting, &number(), &HashMap::new());
+        assert_eq!(view.line, "from a 1% sample · waiting for your press");
+        assert_eq!(
+            view.preview_line,
+            "from a 1% sample · waiting for your press"
+        );
+        assert!(!view.reading);
     }
 
     #[test]
@@ -1084,6 +1162,17 @@ mod tests {
             number_figure("9007199254740993", false),
             "9,007,199,254,740,993"
         );
+        // A mean's digits: a double holds 15, whatever its size.
+        assert_eq!(
+            number_figure("9004196354509039.0", false),
+            "9.00419635450904e+15"
+        );
+        assert_eq!(number_figure("2e+299", false), "2e+299");
+        assert_eq!(number_figure("2e+299", true), "about 2e+299");
+        assert_eq!(
+            number_figure("12345678901234.567", false),
+            "12,345,678,901,234.6"
+        );
         assert_eq!(number_figure("-0", false), "0");
         assert_eq!(number_figure("53.22", false), "53.22");
         assert_eq!(number_figure("150.0", false), "150");
@@ -1215,6 +1304,16 @@ mod tests {
             lead(profile(Stage::Exact, Some(1)), &text).unwrap().text,
             "1 value repeats · find duplicates"
         );
+        // NULL is `duplicates`' group too, and no value.
+        let nulls = |repeated: u64, nulls: u64| {
+            let mut profile = profile(Stage::Exact, Some(repeated));
+            profile.nulls = Some(nulls);
+            lead(profile, &text).unwrap().text
+        };
+        assert_eq!(nulls(1, 2), "Only NULL repeats · find duplicates");
+        assert_eq!(nulls(2, 2), "1 value and NULL repeat · find duplicates");
+        assert_eq!(nulls(87, 9), "86 values and NULL repeat · find duplicates");
+        assert_eq!(nulls(1, 1), "1 value repeats · find duplicates");
         // None repeat: a line, no button.
         assert_eq!(
             lead(profile(Stage::Exact, Some(0)), &text),
@@ -1273,6 +1372,23 @@ mod tests {
             cut.top.as_ref().unwrap()[0].value,
             format!("{}…", &long[..crate::profile::VALUE_MOST])
         );
+        // Values that look alike are told apart, and the filter is written
+        // of the value.
+        let mut odd = values.clone();
+        odd[0].0 = "NY ".into();
+        odd[1].0 = String::new();
+        odd[2].0 = "a\nb".into();
+        let odd = of(profile(Stage::Exact, Distinct::Exact(9), odd));
+        for list in [odd.values.unwrap(), odd.top.unwrap()] {
+            assert_eq!(
+                [&list[0].shown, &list[1].shown, &list[2].shown],
+                ["\"NY \"", "\"\"", "a¶b"]
+            );
+            assert_eq!(
+                [&list[0].value, &list[1].value, &list[2].value],
+                ["NY ", "", "a\nb"]
+            );
+        }
         assert_eq!(few.values.as_ref().unwrap()[0].words, "100");
         assert_eq!(
             few.preview_line,

@@ -1357,8 +1357,8 @@ async function ends(page: Page, check: Check): Promise<void> {
   const early = join(scratch, 'early.csv.gz');
   writeFileSync(early, wrong.subarray(0, Math.floor(wrong.length * 0.8)));
   for (const { file, correction, notice, head, ingest, sized } of [
-    { file: checksum, correction: 'read amount as text', notice: /^Read all 120,000 rows, but the file's checksum doesn't match its contents\. Some of these rows may be wrong\.$/, head: /^The file's checksum doesn't matchAll 120,000 rows were read\. Some of them may be wrong\./, ingest: 'done', sized: /^[\d.]+ MiB unzipped$/ },
-    { file: early, correction: 'read amount as text', notice: /^Stopped reading after row [\d,]+: the compressed file ends early\. It may not have been downloaded whole\.$/, head: /^Stopped reading after row [\d,]+The compressed file ends early\. It may/, ingest: 'stopped', sized: /^[\d.]+ MiB unzipped before it stopped$/ },
+    { file: checksum, correction: 'read amount as text', notice: /^Read all 120,000 rows, but the file's checksum doesn't match its contents\. Some of these rows may be wrong\.$/, head: /^The file's checksum doesn't matchAll 120,000 rows were read\. Some of them may be wrong\./, ingest: 'done', sized: /^[\d.]+ MB unzipped$/ },
+    { file: early, correction: 'read amount as text', notice: /^Stopped reading after row [\d,]+: the compressed file ends early\. It may not have been downloaded whole\.$/, head: /^Stopped reading after row [\d,]+The compressed file ends early\. It may/, ingest: 'stopped', sized: /^[\d.]+ MB unzipped before it stopped$/ },
     { file: lateLatin1File(), correction: 'read amount as text', notice: /^Stopped reading after row [\d,]+: the file isn't UTF-8 from there\. Save it as a UTF-8 CSV/, head: /^Stopped reading after row [\d,]+The file isn't UTF-8 from there\. Save it/, ingest: 'stopped', sized: null },
   ] as const) {
     const name = file.split('/').at(-1)!;

@@ -490,9 +490,15 @@ export function Menus({ state }: { state: FrameState }) {
   const opening = state.log.entries[0]?.id ?? null;
   useEffect(() => setOpen(null), [opening]);
   grouped = state.tools.grouped !== null;
-  if (!current || !state.file) return null;
-  const column = state.columns.find((column) => column.index === current.index);
-  if (!column) return null;
+  const column = state.file && current ? state.columns.find((column) => column.index === current.index) : undefined;
+  // Its column gone from the view shown (its own item opened another view
+  // before its closing had played): the menu is over, or it would open again
+  // as soon as a view with that column is shown.
+  const orphan = current !== null && !column;
+  useEffect(() => {
+    if (orphan) setOpen(null);
+  }, [orphan]);
+  if (!current || !state.file || !column) return null;
   const done = () => setOpen(null);
   // A new press opens a new menu: keyed by it, so the last one's state
   // (an item run, its closing) never carries over.

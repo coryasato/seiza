@@ -17,7 +17,7 @@ export interface FileState {
   name: string;
   /** The sample, not a file from this device. */
   sample: boolean;
-  /** `Parquet · 71,431 rows · 46 columns · 1.7 MiB`. */
+  /** `Parquet · 71,431 rows · 46 columns · 1.8 MB`. */
   facts: string;
   /** Its rows: a CSV's so far while it reads. */
   rows: number;
@@ -45,7 +45,7 @@ export interface RemoteState {
   shown: string;
   read: number;
   size: number;
-  /** "Read from huggingface.co · 6.2 of 412 MB", the status bar's. */
+  /** "Read from huggingface.co · 6.2 MB · the file is 412 MB", the status bar's. */
   status: string;
   /** The same with "so far", the file's menu's. */
   soFar: string;
@@ -627,6 +627,16 @@ export interface FindState {
   opens: number;
 }
 
+/** One of a column's values, or of an object's keys, as the page lists it
+ *  (`crate/src/panel.rs`, `TopShown`): the value itself, which a filter is
+ *  written of, and what is drawn of it (`"NY "` in quotes). */
+export interface Listed {
+  value: string;
+  shown: string;
+  count: number;
+  words: string;
+}
+
 /** A column's profile, as the left panel draws it (`crate/src/panel.rs`,
  *  `PanelProfile`): every word is the app's. */
 export interface PanelProfile {
@@ -648,7 +658,7 @@ export interface PanelProfile {
   /** Under the bars: low and high. */
   range: [string, string] | null;
   /** A text column's most common values, most first. */
-  top: { value: string; count: number; words: string }[] | null;
+  top: Listed[] | null;
   /** "the 6 most common of 1,985 values". */
   topLine: string | null;
   /** What a nested column's values hold, in the place of the most common
@@ -656,7 +666,7 @@ export interface PanelProfile {
    *  `range` where they differ; an object's first-level keys, most first,
    *  each with the rows that hold it (of `rows`) and its share in words,
    *  none where it looks keyed by an id, which the line then says. */
-  held: { kind: 'lengths'; line: string } | { kind: 'keys'; keys: { value: string; count: number; words: string }[]; rows: number; line: string } | null;
+  held: { kind: 'lengths'; line: string } | { kind: 'keys'; keys: Listed[]; rows: number; line: string } | null;
   figures: { label: string; value: string }[];
   note: string | null;
   /** A text column's lead to duplicates once every row in view is read:
@@ -672,7 +682,7 @@ export interface PanelProfile {
   previewRange: [string, string] | null;
   /** Every value of a text column with few, most first, once every row in
    *  view is read: the filter editor's checklist; null for the typed list. */
-  values: { value: string; count: number; words: string }[] | null;
+  values: Listed[] | null;
   /** Its next stage, on a remote file past the line, waits for the
    *  visitor's press (`App.profile_fetch`): the ask, its sentence, and
    *  its button. */
@@ -752,6 +762,9 @@ export interface FrameState {
    *  reads its row again when it changes, another view shown or its rows
    *  replaced at the same row number. Null with no file open. */
   rows: string | null;
+  /** How many rows the table shows, which `active` counts its row in: the
+   *  view's own under a filter or in a grouping, never the file's. */
+  rowCount: number;
   /** The open file's columns in the view's order, hidden ones included:
    *  the left panel's list. Empty with none open. */
   columns: ColumnFacts[];
@@ -1257,6 +1270,7 @@ export const INITIAL: FrameState = {
   answer: null,
   active: null,
   rows: null,
+  rowCount: 0,
   columns: [],
   tools: { filters: [], sort: null, shown: null, counting: false, rebuilding: false, unsortable: null, grouped: null, groupable: false, failed: false, waiting: false, unbuilt: false, rest: null, rebuild: null },
   find: { term: null, text: null, error: false, stepping: false, landed: false, opens: 0 },

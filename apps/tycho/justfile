@@ -261,6 +261,13 @@ deps-control:
 sweep *args:
     node {{app_dir}}/perf/sweep.ts {{args}}
 
+# The check of what each step does with odd values, through the page: the
+# sweep's jobs over the messy file alone (`just tycho messy-files` builds it),
+# in Chromium, some minutes; --browsers for the others. On the release build's
+# preview. An export's files stay in temp directories, listed at the end.
+messy *args:
+    node {{app_dir}}/perf/sweep.ts --messy {{args}}
+
 # The wait lint's control: an untagged wait and a `fixed` with no reason,
 # planted in a temp directory (listed at the end), each refused, and a
 # tagged one passed, or it fails.

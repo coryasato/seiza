@@ -80,7 +80,8 @@ const CONDITION_ROW: u64 = 28;
 /// it, not the rows it reads, and aren't known before it's built.
 /// Measured over 1.57 M groups, the same on ×3 (4.7 M rows) and ×27 (42
 /// M): one column 93 MiB, two 178–224 (a median among them), six 251–286;
-/// a few groups 2 MiB. So 192 MiB and 32 a column; past that many groups,
+/// a few groups 2 MiB. A sum of floats counts as two columns
+/// (`Grouping::columns_held`): five of them 443. So 192 MiB and 32 a column; past that many groups,
 /// DuckDB's own error is said on its view. Long keys (an embedding's text,
 /// a long `VARCHAR`) peak far past it, at 3.5 to 4 times their text, and
 /// are left to that error too (`docs/DECISIONS.md`, "Scope", 2026-12-21).
@@ -263,8 +264,8 @@ pub enum Build {
         rows: u64,
         condition: Option<Condition>,
     },
-    /// A grouping or `duplicates`, reading `columns` columns of `rows`
-    /// rows; a pivot with them, of `cells` cells (its row keys by its
+    /// A grouping or `duplicates`, holding `columns` columns
+    /// (`crate::group::Grouping::columns_held`) of `rows` rows; a pivot with them, of `cells` cells (its row keys by its
     /// spread columns, `crate::group::Grouping::cells`; 0 for any other).
     Group { rows: u64, columns: u64, cells: u64 },
     /// A grouped view's totals read from `rows` rows: through a semi join
@@ -905,6 +906,8 @@ mod tests {
             assert!(peak(rows, 1) > 93, "{rows}");
             assert!(peak(rows, 2) > 224, "{rows}");
             assert!(peak(rows, 6) > 286, "{rows}");
+            // Five sums of floats beside the key: six read, eleven held.
+            assert!(peak(rows, 11) > 443, "{rows}");
         }
         // The file's rows don't move it: ×27 is estimated as ×3 is.
         assert_eq!(peak(4_702_569, 2), peak(42_323_121, 2));

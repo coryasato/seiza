@@ -667,6 +667,37 @@ struct Settings {
     shade: Shade,
 }
 
+impl Settings {
+    /// These with each name `columns` lacks changed to its quoted form
+    /// where a spread column, from `from` on, has that: a pivot written
+    /// before 2026-12-23 names a value with white space at an end without
+    /// the quotes its header has now ([`crate::profile::listed`]).
+    fn relabeled(&self, columns: &[ColumnInfo], from: usize) -> Self {
+        let has = |among: &[ColumnInfo], name: &str| among.iter().any(|info| info.name == name);
+        let relabel = |name: &mut String| {
+            if has(columns, name) {
+                return;
+            }
+            let quoted = crate::profile::listed(name).into_owned();
+            if has(&columns[from..], &quoted) {
+                *name = quoted;
+            }
+        };
+        let mut settings = self.clone();
+        for column in &mut settings.columns {
+            relabel(&mut column.name);
+        }
+        settings.order.iter_mut().for_each(relabel);
+        for filter in &mut settings.filters {
+            relabel(&mut filter.column);
+        }
+        if let Some(sort) = &mut settings.sort {
+            relabel(&mut sort.column);
+        }
+        settings
+    }
+}
+
 /// `filter` with its values made one against `column`
 /// ([`Filter::normalize`], as the plan gives every filter it makes), or
 /// why its type doesn't take it.
@@ -861,7 +892,7 @@ impl Opening {
     /// The view as Tycho opens one made of the same thing, over `source`,
     /// the open file's own: before anything the written view says of it
     /// ([`Opening::settle`]). Whoever opens a pivot fits it to its table
-    /// between the two (`Controller::fit_pivot`), so a width the visitor
+    /// between the two (`Controller::fit_to_table`), so a width the visitor
     /// set stays theirs.
     pub fn made(&self, source: SourceView) -> Controller {
         match &self.of {
@@ -904,9 +935,12 @@ impl Opening {
     /// [`Opening::settle`] (`spread` none), or [`Opening::settle_spread`]
     /// over the columns from `spread` on.
     fn apply(&self, view: &mut Controller, spread: Option<usize>) -> Result<(), Misfit> {
-        let settings = &self.settings;
         let mut settled = view.clone();
         let columns = settled.columns().to_vec();
+        let settings = &match settled.spread_from() {
+            Some(from) => self.settings.relabeled(&columns, from),
+            None => self.settings.clone(),
+        };
         // A pivot whose values aren't read has columns still to come.
         let waiting = settled.is_pivot() && settled.spread_from().is_none();
         // Whether this call settles column `at`, and whether `name` was

@@ -572,7 +572,7 @@ impl Workbench {
     }
 
     /// A kept view's controller, made as Tycho opens one made of the same
-    /// thing over the open file (a pivot fitted to the window's table).
+    /// thing over the open file (a grouped one fitted to the window's table).
     pub(super) fn made(&self, opening: &Opening, file: &Controller, width: f32) -> Controller {
         let mut source = file.view().source;
         let mut view = match &opening.of {
@@ -589,9 +589,7 @@ impl Workbench {
                 view
             }
         };
-        if opening.is_pivot() {
-            view.fit_pivot(width);
-        }
+        view.fit_to_table(width);
         view
     }
 

@@ -87,6 +87,10 @@ pub struct Paint {
     /// value by how far it is from zero (`docs/DECISIONS.md`, "Scope",
     /// 2026-12-06). A zero has no fill: it's muted.
     pub shade: Vec<bool>,
+    /// A text key's column, by index: an odd value is drawn in quotes, and
+    /// copied and shown whole so too (`docs/DECISIONS.md`, "Scope",
+    /// 2026-12-23). The app reads the value itself ([`Rows::loaded`]).
+    pub listed: Vec<bool>,
     /// The largest cell from zero, read when the table was stored: a
     /// filter on the view since leaves the scale as it was.
     pub cell: f64,
@@ -283,12 +287,12 @@ pub const SORT_LIMIT: u64 = 256 << 20;
 
 /// Why a Parquet file of `bytes` isn't sorted: none up to [`SORT_LIMIT`].
 pub fn parquet_sort_refusal(bytes: u64) -> Option<String> {
-    use crate::dataset::format_bytes;
+    use crate::remote::mb;
     (bytes > SORT_LIMIT).then(|| {
         format!(
             "Sorting reads the whole file into memory, and Tycho sorts Parquet files up to {}: this one is {}",
-            format_bytes(SORT_LIMIT),
-            format_bytes(bytes)
+            mb(SORT_LIMIT),
+            mb(bytes)
         )
     })
 }
@@ -570,7 +574,16 @@ pub struct Page(Rc<QueryResult>, Option<Rc<Paint>>, Rc<Cell<bool>>);
 
 impl TallTablePage for Page {
     fn value(&self, row: usize, column: usize) -> Option<CellValue<'_>> {
-        TallTablePage::value(&*self.0, row, column)
+        let value = TallTablePage::value(&*self.0, row, column)?;
+        match (&self.1, value) {
+            (Some(paint), CellValue::Text(text))
+                if paint.listed.get(column) == Some(&true) && crate::profile::odd(&text) =>
+            {
+                let text = crate::profile::listed(&text).into_owned();
+                Some(CellValue::Text(text.into()))
+            }
+            (_, value) => Some(value),
+        }
     }
 
     fn paint(&self, row: usize, column: usize) -> seiza_tall_table::CellPaint {
