@@ -30,7 +30,7 @@ import { FILE_MENU, openReadEditor, ReadEditorView, ReadNews } from './read.tsx'
 import { GroupEditor } from './group.tsx';
 import { Toolbar } from './toolbar.tsx';
 import { getState, INITIAL, subscribe, type FrameState, type Line, type ReadFacts } from './state.ts';
-import { TaskHaze, TaskNews, TasksButton, useShownTasks } from './tasks.tsx';
+import { ComingRows, TaskHaze, TaskNews, TasksButton, useShownTasks } from './tasks.tsx';
 import { DensityMenu, Readout, SpokenReadout } from './summary.tsx';
 import { ExportNews, ShareButton } from './share.tsx';
 import { TotalsRow } from './totals.tsx';
@@ -344,16 +344,29 @@ function TopBar({ state }: { state: FrameState }) {
   const columnsOpen = useColumnsOpen();
   // At a phone the tasks' button takes the theme button's place (Task 3).
   const tasks = useShownTasks(state.tasks).length > 0;
+  // Another file opening in the last one's place: its name, and the rest
+  // of the bar where it was, taking no press until its rows are in.
+  const coming = state.coming;
+  const workbench = state.file !== null || coming !== null;
   return (
     // The bar in the middle, the file's name and the page's buttons in
     // two equal sides, so it stays centered.
     <header className="z-10 flex h-11 items-center gap-3 border-b border-border bg-surface pr-2.5 pl-3 [grid-area:top] max-sm:gap-2">
       <div className="flex min-w-0 flex-1 items-center gap-2.5">
-        {state.file && <ColumnsButton />}
+        {workbench && <ColumnsButton />}
         <div className="flex shrink-0 items-center gap-[7px]">
           <Logo />
-          <span className={`text-[13.5px] font-semibold tracking-[-0.01em] text-foreground ${state.file ? 'max-sm:hidden' : ''}`}>Tycho</span>
+          <span className={`text-[13.5px] font-semibold tracking-[-0.01em] text-foreground ${workbench ? 'max-sm:hidden' : ''}`}>Tycho</span>
         </div>
+        {coming !== null && (
+          <span data-coming-file className="flex min-w-0 items-center gap-2.5">
+            <span aria-hidden="true" className="h-4 w-px shrink-0 bg-border-strong max-sm:hidden" />
+            <span className="flex h-7 min-w-0 items-center gap-1.5 px-1.5 text-[13px] font-medium text-foreground-muted">
+              <Icon name="file" />
+              <bdi className="min-w-0 truncate">{coming}</bdi>
+            </span>
+          </span>
+        )}
         {state.file && (
           <>
             {/* At a wide page the file's menu, then the current view: a
@@ -370,9 +383,17 @@ function TopBar({ state }: { state: FrameState }) {
           </>
         )}
       </div>
-      {state.file && <TopBarCommand state={state} />}
+      {workbench && (
+        <span className="contents" inert={coming !== null}>
+          <TopBarCommand state={state} />
+        </span>
+      )}
       <div className="flex min-w-0 items-center justify-end gap-1.5 sm:flex-1">
-        {state.file && <ShareButton state={state} />}
+        {workbench && (
+          <span className="contents" inert={coming !== null}>
+            <ShareButton state={state} />
+          </span>
+        )}
         {state.file && <TasksButton state={state} />}
         <Globe state={state} />
         <button
@@ -386,7 +407,7 @@ function TopBar({ state }: { state: FrameState }) {
           <Icon name="sun" className="theme-dark" />
           <Icon name="moon" className="theme-light" />
         </button>
-        {state.file && <LogButton />}
+        {workbench && <LogButton />}
       </div>
     </header>
   );
@@ -425,7 +446,9 @@ function FirstScreen({ state }: { state: FrameState }) {
   // 2026-12-15, "The last answer is kept in the page…"). The prerendered
   // page has no file, so hydration draws the box, then this takes it out;
   // before React the prerendered one stays, hidden by CSS (`frame.css`).
-  if (state.file) return null;
+  // Nor while another opens in its place: the workbench stays, and one
+  // that's refused ends here.
+  if (state.file || state.coming !== null) return null;
   const answered = state.answer && firstAsk !== null && state.answer.ask === firstAsk && state.answer.kind !== 'switch' && state.answer.kind !== 'url' ? state.answer : null;
   const line: Line | null = answered ? { text: answered.text, error: answered.error } : state.message;
   // A file from a URL refused: the alert's heading and its line, wide and
@@ -594,11 +617,8 @@ function StatusBar({ state }: { state: FrameState }) {
         ) : (
           state.readout && <Readout readout={state.readout} view={String(state.views.find((view) => view.current)?.id ?? '')} />
         )}
-        {state.file && <DensityMenu />}
+        {(state.file || state.coming !== null) && <DensityMenu />}
       </span>
-      {/* Kept while the line is up, so its going doesn't speak the
-          readout again. */}
-      <SpokenReadout readout={state.readout} />
     </footer>
   );
 }
@@ -629,6 +649,7 @@ export function Frame() {
       <FirstScreen state={state} />
       <TotalsRow state={state} />
       <TaskHaze state={state} />
+      <ComingRows state={state} />
       <RowsAsk state={state} />
       <Notice state={state} />
       <ColumnsPanel state={state} />
@@ -638,6 +659,9 @@ export function Frame() {
       <ReadEditorView state={state} />
       <StatusBar state={state} />
       <TaskNews state={state} />
+      {/* Beside the status bar, which a phone hides, and kept while its
+          line is up, so its going doesn't speak the readout again. */}
+      <SpokenReadout readout={state.readout} />
       <ReadNews state={state} />
       <ExportNews state={state} />
       <TrustNews state={state} />

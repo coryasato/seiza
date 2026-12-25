@@ -85,19 +85,20 @@
 
 /* The right panel open, beside the table (`frame/log.tsx`): a column of
    the grid, so the table's slot, and the canvas in it, narrows. At a phone
-   it's a sheet over the table instead. */
+   it's a sheet over the table instead. Kept while another file opens in
+   the last one's place (`data-coming`). */
 @media (width >= 40rem) {
-  html[data-file][data-log] body {
+  html:is([data-file], [data-coming])[data-log] body {
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-areas: 'top top' 'tools side' 'line side' 'main side' 'status status';
   }
   /* The left panel, the column list (`frame/columns.tsx`): a column at the
      table's left, as the right panel is at its right. */
-  html[data-file][data-columns] body {
+  html:is([data-file], [data-coming])[data-columns] body {
     grid-template-columns: auto minmax(0, 1fr);
     grid-template-areas: 'top top' 'cols tools' 'cols line' 'cols main' 'status status';
   }
-  html[data-file][data-columns][data-log] body {
+  html:is([data-file], [data-coming])[data-columns][data-log] body {
     grid-template-columns: auto minmax(0, 1fr) auto;
     grid-template-areas: 'top top top' 'cols tools side' 'cols line side' 'cols main side' 'status status status';
   }

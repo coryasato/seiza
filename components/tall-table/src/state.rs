@@ -2675,7 +2675,7 @@ impl<D: TallTableDelegate> TallTableState<D> {
                 .line_height(sizes.row())
                 .when(column.kind.numeric(), |cell| cell.text_right())
                 .truncate()
-                .child(header_text(&column.name));
+                .child(header_text(column.header()));
             // Where the name starts and how it's aligned, for the tests.
             #[cfg(all(test, feature = "header-icon"))]
             let cell = {
@@ -4008,6 +4008,8 @@ mod tests {
     #[test]
     fn cells_are_one_line() {
         let column = LaidOutColumn {
+            #[cfg(feature = "header-text")]
+            header: gpui_kit::SharedString::default(),
             name: "note".into(),
             x: 0.0,
             width: 200.0,

@@ -2440,3 +2440,47 @@ fn a_failed_index_ends_the_steps_that_asked_its_filters_in_any_order() {
     assert_eq!(world.controller, Rows::default());
     assert!(world.says(other, Said::NotCounted));
 }
+
+/// "Show rows", a duplicate of a filtered view, a kept or a linked one:
+/// nothing of the file's is drawn before its filters' rows are in.
+#[test]
+fn a_view_opened_with_filters_draws_no_rows_until_theirs_are_in() {
+    let mut view = World::view(false, false, rows(&["status"], None));
+    assert!(view.machine.rows_to_come() && view.machine.counting());
+    view.index_in(12);
+    assert!(!view.machine.rows_to_come());
+    assert!(view.counted(0, Some(12)));
+    assert_eq!(view.table, rows(&["status"], None));
+
+    // With a sort, they wait for its copy too.
+    let mut view = World::view(false, false, rows(&["status"], Some("name")));
+    view.index_in(12);
+    assert!(view.machine.rows_to_come());
+    view.copy_in();
+    assert!(!view.machine.rows_to_come());
+
+    // With none, its source's rows are its own from the start.
+    let view = World::view(false, false, rows(&[], None));
+    assert!(!view.machine.rows_to_come());
+}
+
+/// Its filters taken off before their rows are in: every row lands, never
+/// "at rest" over a table that has none.
+#[test]
+fn every_row_lands_on_a_view_that_has_drawn_none() {
+    let mut view = World::view(false, false, rows(&["status"], None));
+    let clear = view.step(rows(&[], None));
+    assert!(!view.machine.rows_to_come());
+    assert!(view.counted(clear, None));
+    assert!(
+        view.started
+            .iter()
+            .any(|effect| matches!(effect, Effect::StartIndex { .. }))
+    );
+
+    // Its build failing gives the same: the file's rows, and why.
+    let mut view = World::view(false, false, rows(&["status"], None));
+    view.fail("Out of memory.");
+    assert!(!view.machine.rows_to_come());
+    assert!(view.machine.job().is_none());
+}

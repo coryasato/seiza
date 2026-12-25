@@ -25,9 +25,12 @@
 
 import { TRUSTED_TYPES_POLICIES } from '../../../../engines/duckdb/web/src/trusted-types.ts';
 
-/** The page's one inline script, `web/index.html`'s: it sets `data-theme`
- *  before the page paints. A change to its text changes this hash. */
-export const SCRIPT_HASHES = ["'sha256-uOvnVU7xCoxbSl90w+KmP7spZw4NEGK3AMLpkOou9og='"] as const;
+/** The page's two inline scripts: `web/index.html`'s, which sets
+ *  `data-theme` before the page paints, and the build's, which fetches the
+ *  app's wasm and its face once in every browser (`shared-web/src/early.ts`,
+ *  its addresses on its own attribute, so its text is every build's). A
+ *  change to a text changes its hash. */
+export const SCRIPT_HASHES = ["'sha256-uOvnVU7xCoxbSl90w+KmP7spZw4NEGK3AMLpkOou9og='", "'sha256-mhvxHkKrUMdX/1AIHZ42HlnAHd3XV5mZ/XBJCC1b9jA='"] as const;
 
 /** The one `style` attribute the page meets, not Tycho's own
  *  (`'unsafe-hashes'` lets a hash name an attribute). GPUI's safe-area

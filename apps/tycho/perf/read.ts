@@ -20,7 +20,9 @@
 //    facts' "by you", the entry's line, and the live region's start and
 //    end; `read serial as numbers` from the bar, `read as found` back to
 //    the file's own (no `read` in the source), and `undo` of a read said
-//    as the read it makes; the editor from a grouped view, each chip's
+//    as the read it makes; the log's way back to the opening and to a
+//    corrected entry, each a read of the file as it was there, and Undo's
+//    button; the editor from a grouped view, each chip's
 //    badge the file column's, and an arrow in "Dates" with none pressed
 //    choosing the first.
 // 2. `later` (a file of several chunks, written here): zeros past the
@@ -57,7 +59,8 @@
 //    the haze, a view switch (the same haze) and a sort asked; Stop keeps
 //    the rows read so far, "Read the whole file" reads the rest; the live
 //    region's start, stop, and end; a read replacing `undo`'s, its haze
-//    naming what it changes from the reading on screen.
+//    naming what it changes from the reading on screen; three ways back
+//    pressed under one read, the last the one read.
 // 9. `stops` (`zeros.csv`, quick, so a stop is recovered with no press):
 //    DuckDB stopped at rest after a correction, and during a correction's
 //    read (the gate's `read:sent`): the file back read as corrected; and
@@ -496,6 +499,9 @@ async function drop(page: Page, file: string): Promise<void> {
   }, input);
 }
 
+/** The current entry's place in the log. */
+const currentEntry = (page: Page) => page.$$eval('#log li[data-entry]', (items) => items.findIndex((item) => item.hasAttribute('data-current')));
+
 /** A read again asked (by `ask`), and ended: its start seen (the
  *  live region's news), then the page at rest. */
 async function reads(page: Page, ask: () => Promise<unknown>): Promise<void> {
@@ -711,6 +717,27 @@ async function zeros(page: Page, check: Check): Promise<void> {
   check('undo reads the corrections back', (await readOf(page)) === '{"as_numbers":["postal_code","serial"]}' && (await column(page, 'postal_code', 1))[0] === '2134', `${await readOf(page)}, ${(await column(page, 'postal_code', 1))[0]}`);
   check("and the live region says what undo's read made", heard.at(-1) === 'Read again: "postal_code" is numbers, "serial" is numbers.', heard.join(' | '));
   await nothingHeld(page, check, 'after the reads');
+
+  // The log's way back over a correction reads the file as it was at that
+  // entry, and says so before the press; Undo's button is `undo`.
+  await openLog(page);
+  const opening = page.locator('#log li[data-entry]').first().locator('[data-back]');
+  const cost = await opening.getAttribute('title');
+  await reads(page, () => opening.click());
+  check(
+    'the way back to the opening reads the file as it was found',
+    (await readOf(page)) === 'null' && (await column(page, 'postal_code', 1))[0] === '02134' && (await currentEntry(page)) === 0 && /the file is read again/.test(cost ?? ''),
+    `${await readOf(page)}, ${(await column(page, 'postal_code', 1))[0]}, current entry ${await currentEntry(page)}, "${cost}"`,
+  );
+  const both = page.locator('#log li[data-entry]', { hasText: 'read serial as numbers' }).first().locator('[data-back]');
+  await reads(page, () => both.click());
+  check('and back to a corrected one, corrected', (await readOf(page)) === '{"as_numbers":["postal_code","serial"]}' && (await column(page, 'postal_code', 1))[0] === '2134', `${await readOf(page)}, ${(await column(page, 'postal_code', 1))[0]}`);
+  const undo = page.locator('#log [data-undo]');
+  const takes = await undo.getAttribute('title');
+  await reads(page, () => undo.click());
+  check("Undo's button takes back the read, said with its cost", (await readOf(page)) === '{"as_numbers":["postal_code"]}' && /^Undo: .*The file is read again\.$/.test(takes ?? ''), `${await readOf(page)}, "${takes}"`);
+  await reads(page, () => both.click());
+  await nothingHeld(page, check, 'after the ways back');
 
   // The editor from a grouped view: each column's badge is the file's
   // (postal_code and serial are numbers now), not the shown grouping's.
@@ -1055,6 +1082,21 @@ async function stop(page: Page, check: Check): Promise<void> {
   await idle(page);
   check('and reads the file as found', (await readOf(page)) === 'null' && (await probe(page)).rows === FIXTURE_ROWS, `${await readOf(page)}, ${(await probe(page)).rows} rows`);
   await nothingHeld(page, check, "after a read replacing undo's");
+
+  // Three ways back, each to another reading, under one read: the latest
+  // press wins.
+  await openLog(page);
+  const backTo = (words: string | null) => (words === null ? page.locator('#log li[data-entry]').first() : page.locator('#log li[data-entry]', { hasText: words }).first()).locator('[data-back]');
+  await slow(page, 250);
+  await backTo('read pdes as text').click();
+  await waitProbe(page, "w.recovery === 'rereading'", STEP);
+  await backTo(null).click();
+  await backTo('read spkid as found').click();
+  await slow(page, 0);
+  await waitProbe(page, "w.recovery === 'running'", TIMEOUT);
+  await idle(page);
+  check('the last way back pressed is the one read', (await readOf(page)) === '{"as_text":["pdes"]}' && (await probe(page)).rows === FIXTURE_ROWS, `${await readOf(page)}, ${(await probe(page)).rows} rows`);
+  await nothingHeld(page, check, 'after three ways back');
 }
 
 async function stops(page: Page, check: Check): Promise<void> {

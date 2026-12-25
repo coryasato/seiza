@@ -36,8 +36,9 @@
  * A sort or a filter still building (Task 2; `docs/DECISIONS.md`, "Scope",
  * 2026-12-01, the chips' wait): the rows stay as they were, and the chip
  * that asked carries the ring in its icon's place once the wait is 0.4 s
- * old (`useShownAfter`), the sort's label the asked sort "· sorting…" and
- * the count "shown as they were until it answers", the filters' list the
+ * old (`useShownAfter`), so the chip is one width whether it waits or not
+ * ("sorting" is its name's, for a screen reader), the sort's label the
+ * asked sort, and the count "shown as they were until it answers", the filters' list the
  * ring on the asking filter's row; the sort's × stops its build
  * (`stopChip`) and gives back the order on screen, a filter's row's × that
  * filter alone (`stopFilter`). The count is never cut: what's before it
@@ -378,7 +379,7 @@ interface Control {
 function controls(state: FrameState, rings: { filter: boolean; sort: boolean } = { filter: false, sort: false }): Control[] {
   const { filters, sort } = state.tools;
   const hidden = state.columns.filter((column) => column.hidden).length;
-  const sortName = sort && state.columns.find((column) => column.index === sort.column)?.name;
+  const sortName = sort && state.columns.find((column) => column.index === sort.column)?.drawn;
   return [
     filters.length
       ? {
@@ -396,7 +397,7 @@ function controls(state: FrameState, rings: { filter: boolean; sort: boolean } =
       ? {
           kind: 'sort',
           icon: 'sort',
-          label: `${sortName} ${arrow(sort.direction)}${rings.sort ? ' · sorting…' : ''}`,
+          label: `${sortName} ${arrow(sort.direction)}`,
           short: '1',
           aria: `${sort.waiting ? 'Sorting' : 'Sorted'} by ${sortName}, ${sort.words}`,
           on: true,
@@ -585,7 +586,7 @@ function FilterRow({ filter, column, phone, ring }: { filter: FilterFacts; colum
   if (!column) return null;
   const values = spoken(filter);
   // A group's rows compare a period of the column: `launch_date (year)`.
-  const name = filter.period ? `${column.name} (${filter.period})` : column.name;
+  const name = filter.period ? `${column.drawn} (${filter.period})` : column.drawn;
   return (
     <li className={`flex items-center gap-2 pr-0.5 pl-1.5 ${phone ? 'h-11' : 'h-8'}`}>
       {/* The filter that asked, while its build is drawn: the ring in its
@@ -695,7 +696,7 @@ export function startColumn(state: FrameState): ColumnFacts | undefined {
   return shown.find((column) => column.index === state.active?.column) ?? shown[0];
 }
 
-const columnItems = (columns: ColumnFacts[]) => columns.map((column) => ({ value: column.index, label: column.name, badge: column.type }));
+const columnItems = (columns: ColumnFacts[]) => columns.map((column) => ({ value: column.index, label: column.drawn, badge: column.type }));
 
 /** The editors' foot: the command as the bar reads it, and its buttons. */
 function Foot({ line, children }: { line: string; children: ReactNode }) {
@@ -1264,6 +1265,8 @@ export function Toolbar({ state }: { state: FrameState }) {
   const all = controls(state, rings).filter((control) => !grouped || control.kind !== 'columns' || control.on);
   const fitKey = JSON.stringify([all.map((control) => control.label), grouped?.keys, grouped?.across, grouped?.values, grouped?.from, state.tools.shown, state.tools.counting, grouped?.reading, state.tools.failed, rings.sort, finding]);
   const step = useFit(row, clip, fitKey, !phone && !!state.file);
+  // Its row kept while another file opens in the last one's place.
+  if (state.coming !== null) return <div data-coming-tools aria-hidden="true" className="h-[41px] border-b border-border bg-background [grid-area:tools]" />;
   if (!state.file) return null;
   // The sort's note, while its copy builds (Task 2), at a wide page.
   const note = rings.sort && !phone && step < 1;

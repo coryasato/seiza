@@ -84,6 +84,8 @@ fn format_mismatches(control: Control) -> Vec<String> {
             control,
         };
         let column = LaidOutColumn {
+            #[cfg(feature = "header-text")]
+            header: gpui_kit::SharedString::default(),
             name: "c".into(),
             x: 0.0,
             width,

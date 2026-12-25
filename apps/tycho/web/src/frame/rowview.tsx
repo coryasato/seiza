@@ -7,7 +7,8 @@
  * field in the view's order, hidden ones included and marked, the active
  * cell's field in the accent. A field under the pointer or in focus shows
  * Copy this value and its menu (Copy alone until the filters, Row 2); long
- * text is cut at eight lines with "Show all N characters" (Row 3); with
+ * text is cut at eight lines with "Show all N characters" (Row 3), and one
+ * shown whole has "Show less" in its place, in view as it scrolls by; with
  * nothing selected the tab says so (Row 4).
  *
  * A nested value is read whole beside the row and drawn as a tree
@@ -35,7 +36,7 @@ import { flushSync } from 'react-dom';
 import { copyRowText, dropRowFocus, getFieldCopy, getRowFocusAsks, letGoRow, nestedLevel, nestedText, readNested, rowNested, rowValues, selectCell, subscribeFieldCopy, subscribeRowFocus, takeRowFocus } from './core.ts';
 import { Badge, Icon, type IconName } from './icons.tsx';
 import { closeFieldMenuOff, openFieldMenu, useFieldMenu } from './menus.tsx';
-import { type DrawnRow, levelKey, openInside, OwnCount, Reading, Tree, type TreePresses, twistsOf } from './nested.tsx';
+import { type DrawnLevel, type DrawnRow, levelKey, openInside, OwnCount, Reading, ShowLess, Tree, type TreePresses, twistsOf } from './nested.tsx';
 import type { FrameState, NestedLevel, NestedValue, NestedValues, RowValues } from './state.ts';
 
 type Field = RowValues['fields'][number];
@@ -87,6 +88,14 @@ function keepInSight(list: HTMLElement, field: HTMLElement): void {
   else if (inner.bottom > outer.bottom) list.scrollTop += Math.min(inner.bottom - outer.bottom, inner.top - outer.top);
 }
 
+/** `field`'s top back in sight, where what was shut above left the list
+ *  scrolled past it: `list` alone moves. */
+function backToTop(list: HTMLElement | null, field: HTMLElement | null): void {
+  if (!list || !field) return;
+  const over = list.getBoundingClientRect().top - field.getBoundingClientRect().top;
+  if (over > 0) list.scrollTop -= over;
+}
+
 /** A nested value with no tree: what is said under its text, and the row's
  *  press. */
 type NoTree = Extract<NestedValue, { kind: 'text' }>;
@@ -122,10 +131,27 @@ function Value({ field, noTree, asking, onRead }: { field: Field; noTree: NoTree
         {field.value}
       </div>
       {cut && !open && (
-        <button type="button" data-show-all onClick={() => setOpen(true)} className="mt-0.5 flex h-[22px] cursor-pointer items-center gap-1 self-start text-xs text-accent select-none">
+        <button
+          type="button"
+          data-show-all
+          onClick={(event) => {
+            const field = event.currentTarget.closest('[data-field]');
+            settle(() => setOpen(true), () => field?.querySelector<HTMLElement>('[data-show-less]'));
+          }}
+          className="mt-0.5 flex h-[22px] cursor-pointer items-center gap-1 self-start text-xs text-accent select-none"
+        >
           <Icon name="chevd" size={11} />
           <span>{field.cut ? `Show the first ${count(field.length)} characters` : `Show all ${count(field.length)} characters`}</span>
         </button>
+      )}
+      {cut && open && (
+        <ShowLess
+          onPress={(button) => {
+            const field = button.closest<HTMLElement>('[data-field]');
+            settle(() => setOpen(false), () => field?.querySelector<HTMLElement>('[data-show-all]'));
+            backToTop(field?.parentElement ?? null, field);
+          }}
+        />
       )}
       {field.cut && !noTree && (
         <div className="text-[11px] leading-4 text-foreground-subtle select-none">
@@ -181,23 +207,23 @@ function FieldRow({ field, drawn, view, presses, onRead, active, menu }: { field
       data-active={active || undefined}
       tabIndex={0}
       role="group"
-      aria-label={`${field.name}${field.hidden ? ', hidden in the table' : ''}`}
+      aria-label={`${field.drawn}${field.hidden ? ', hidden in the table' : ''}`}
       className={`group flex flex-col gap-[3px] border-b border-border-subtle pt-[7px] pr-2 pb-2 pl-3 outline-none focus-visible:shadow-[inset_0_0_0_1px_var(--accent)] ${
         active ? 'bg-accent-tint shadow-[inset_2px_0_0_var(--accent)] focus-visible:shadow-[inset_2px_0_0_var(--accent),inset_0_0_0_1px_var(--accent)]' : menu ? 'bg-surface-raised' : 'hover:bg-surface-raised focus-within:bg-surface-raised'
       }`}
     >
       <div className="flex h-5 items-center gap-1.5">
         <Badge kind={field.type} />
-        <span className="min-w-0 truncate text-[11.5px] text-foreground-muted">{field.name}</span>
+        <span className="min-w-0 truncate text-[11.5px] text-foreground-muted">{field.drawn}</span>
         {field.hidden && <span className="shrink-0 text-[10.5px] whitespace-nowrap text-foreground-subtle select-none">hidden in the table</span>}
         {field.shown && <span data-drawn-as className="min-w-0 shrink-[100] overflow-hidden text-[10.5px] text-ellipsis whitespace-pre text-foreground-subtle select-none">drawn as {field.shown}</span>}
         <span className="flex-1" />
-        {nested?.kind === 'tree' && <OwnCount drawn={drawn} view={view} column={field.index} name={field.name} presses={presses} />}
+        {nested?.kind === 'tree' && <OwnCount drawn={drawn} view={view} column={field.index} name={field.drawn} presses={presses} />}
         <div className={`flex shrink-0 items-center gap-0.5 ${menu ? '' : 'opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 has-[[data-done]]:opacity-100 [@media(hover:none)]:opacity-100'}`}>
           <CopyButton label="Copy this value" run={() => copyRowText(rows, row, field.index, known)} field={{ row, column: field.index }} className={smallButton} size={12} />
           <button
             type="button"
-            aria-label={`${field.name}'s menu`}
+            aria-label={`${field.drawn}'s menu`}
             aria-haspopup="menu"
             aria-expanded={menu}
             onClick={(event) => openFieldMenu({ index: field.index, rows, row, value: field.value, known, cut: field.cut, anchor: event.currentTarget })}
@@ -210,7 +236,7 @@ function FieldRow({ field, drawn, view, presses, onRead, active, menu }: { field
       {isReading(field, drawn.nested) ? (
         <Reading />
       ) : nested?.kind === 'tree' ? (
-        <Tree drawn={drawn} view={view} column={field.index} name={field.name} presses={presses} />
+        <Tree drawn={drawn} view={view} column={field.index} name={field.drawn} presses={presses} />
       ) : (
         // Keyed by its row: an opened value closes on another row.
         <Value key={row} field={field} noTree={nested?.kind === 'text' ? nested : null} asking={drawn.asking} onRead={onRead} />
@@ -270,7 +296,7 @@ function lateWords(values: RowValues, nested: NestedValues): string {
   const said = (value: NestedValue): string => (value.kind === 'text' ? value.lines.map((line) => line.text).join(' ') : '');
   const press = nested.fields.find(({ value }) => value.kind === 'text' && value.press);
   if (press) return `${row}: ${said(press.value)}`;
-  const why = nested.fields.filter(({ value }) => said(value)).map(({ index, value }) => `${values.fields.find((field) => field.index === index)?.name ?? ''}: ${said(value)}`);
+  const why = nested.fields.filter(({ value }) => said(value)).map(({ index, value }) => `${values.fields.find((field) => field.index === index)?.drawn ?? ''}: ${said(value)}`);
   if (why.length === nested.fields.length && why.length > 0) return `${row}, ${why.join(' ')}`;
   return [`${row}’s nested values are read.`, ...why].join(' ');
 }
@@ -355,6 +381,14 @@ export function RowView({ state }: { state: FrameState }) {
   // again (a column hidden), which keeps its nested values. (React runs
   // this before the next row's ask above.)
   useEffect(() => letGoRow, [active?.row, state.rows, opening]);
+  // The tab opened on a row says which, once its values are in: moving on
+  // from there, the readout says each cell and its row (`summary.tsx`).
+  const told = useRef(false);
+  useEffect(() => {
+    if (!values || told.current) return;
+    told.current = true;
+    setSaid((said) => said || `Row ${count(values.row + 1)} of ${count(rows)}`);
+  }, [values]);
   // The row drawn, for a press's answer: one to a row left since changes
   // nothing.
   const now = useRef<{ drawn: DrawnRow | null; treesOf: string }>({ drawn, treesOf });
@@ -421,14 +455,14 @@ export function RowView({ state }: { state: FrameState }) {
         out.add(press);
         void (async () => {
           const next = await nestedLevel(values.rows, values.row, column, path, level.lines.length);
-          const levels = new Map<string, NestedLevel>();
+          const levels = new Map<string, DrawnLevel>();
           if (next) await openInside(values, column, path, next, twistsOf(treesOf), levels, drawn.levels);
           out.delete(press);
           if (!next) return;
           const had = pressed();
           flushSync(() =>
             change(values, (drawn) => {
-              levels.set(key, { ...level, lines: [...level.lines, ...next.lines], more: next.more });
+              levels.set(key, { ...level, lines: [...level.lines, ...next.lines], more: next.more, first: level.first ?? level });
               return { ...drawn, levels: new Map([...drawn.levels, ...levels]) };
             }),
           );
@@ -448,6 +482,36 @@ export function RowView({ state }: { state: FrameState }) {
           flushSync(() => change(values, (drawn) => ({ ...drawn, texts: new Map(drawn.texts).set(key, text) })));
           goOn(had, from);
         });
+      },
+      less(column, path) {
+        const { drawn } = now.current;
+        if (!drawn) return;
+        const key = levelKey(column, path);
+        const field = fieldOf(fields.current, column);
+        settle(
+          () =>
+            change(drawn.values, (drawn) => {
+              const texts = new Map(drawn.texts);
+              texts.delete(key);
+              const first = drawn.levels.get(key)?.first;
+              return { ...drawn, texts, levels: first ? new Map(drawn.levels).set(key, first) : drawn.levels };
+            }),
+          () => field,
+        );
+        backToTop(fields.current, field);
+      },
+      collapse(column) {
+        const { drawn, treesOf } = now.current;
+        if (!drawn) return;
+        const kept = twistsOf(treesOf);
+        const own = levelKey(column, []);
+        for (const [key, open] of kept) if (open && key !== own && key.startsWith(`${column}:`)) kept.set(key, false);
+        const field = fieldOf(fields.current, column);
+        settle(
+          () => change(drawn.values, (drawn) => ({ ...drawn })),
+          () => field?.querySelector<HTMLElement>('[data-twist=own]'),
+        );
+        backToTop(fields.current, field);
       },
     };
   }, []);

@@ -391,6 +391,7 @@ impl Workbench {
 
     /// The kept CSV is read with `corrections` from here.
     pub(super) fn kept_reads(&mut self, corrections: Corrections) {
+        self.log.set_reading(corrections.clone());
         if let Some(kept) = &mut self.recovering.kept {
             kept.corrections = corrections;
         }
@@ -398,6 +399,7 @@ impl Workbench {
 
     fn keep(&mut self, name: SharedString, handle: Handle, cx: &mut Context<Self>) {
         self.recovering.kepts += 1;
+        self.log.set_reading(Corrections::default());
         let serial = self.recovering.kepts;
         let kept = Kept {
             name,
@@ -1300,6 +1302,42 @@ impl Workbench {
             });
         })
         .detach();
+    }
+
+    /// The way back to `target`, an entry of another reading of the open
+    /// CSV: whether the file is read as it was then, its state given back
+    /// at the read's end as `undo`'s read gives back its own. The latest
+    /// press wins: another reading replaces the one under way, and the one
+    /// under way goes on, `target` what its end gives back. False where
+    /// the file has that reading already.
+    pub(super) fn back_by_read(
+        &mut self,
+        target: &crate::log::Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let reading = matches!(self.recovering.state(), State::Rereading(_));
+        if !reading && !matches!(self.recovering.state(), State::Running) {
+            return false;
+        }
+        let then = target.view.source.read.clone().unwrap_or_default();
+        if then.said_since(&self.recovering.corrections()).is_empty() {
+            let under_way = self.recovering.correcting.as_mut().filter(|_| reading);
+            let Some(correcting) = under_way else {
+                return false;
+            };
+            correcting.undo = Some(target.clone());
+            return true;
+        }
+        let asked = ReadAsked {
+            corrections: then,
+            step: None,
+            undo: Some(target.clone()),
+            ask: 0,
+            replaced: None,
+        };
+        self.read_file_again(asked, window, cx);
+        true
     }
 
     /// The file isn't the one opened: the read is refused, the file kept

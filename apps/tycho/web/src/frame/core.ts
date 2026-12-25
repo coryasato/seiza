@@ -1,4 +1,4 @@
-import { Address, type GaveUp } from './address.ts';
+import { Address, type GaveUp, isAddress } from './address.ts';
 import { leavingPrompts } from './export.ts';
 import { type AskRef, type CellRows, type Completion, getState, type GroupWords, type NestedLevel, type NestedStep, type NestedText, type NestedValues, type PeriodWords, type RowValues, type SettingsView, type SpreadLine, subscribe } from './state.ts';
 
@@ -490,10 +490,13 @@ const ACTIONS: Record<string, () => void> = {
   'ask-dismiss': () => call((app) => app.ask_dismiss(true)),
   // A view's link on the first screen: "Dismiss the link" (Link 1).
   'link-dismiss': () => dismissLink(),
-  // The URL row: the box's input is where an address goes.
+  // The URL row: the box's input is where an address goes; one there
+  // already is what Enter sends, before React and after.
   url: () => {
     closeBar('none');
-    firstInput()?.focus({ preventScroll: true });
+    const input = firstInput();
+    input?.focus({ preventScroll: true });
+    if (input && isAddress(input.value)) input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
   },
   'stop-read': () => call((app) => app.stop_read()),
   'read-whole': () => call((app) => app.read_whole()),
@@ -1362,6 +1365,7 @@ export function bindFrame(): void {
     if (state.busy === null) address?.keep(state.file?.remote?.fragment ?? null, state.file?.remote?.footer ?? null);
   });
   openFromAddress(false);
+  subscribe(nameTable);
   subscribe(() => {
     const settings = getState().settings;
     if (settings && !settingsApplied) applySettings(settings);
@@ -1385,6 +1389,9 @@ export function bindFrame(): void {
     if (!reactOwns && event.target === firstInput()) {
       firstPasted = (event as InputEvent).inputType === 'insertFromPaste';
       setFirstAsk(null);
+      const rows = firstRows();
+      const url = rows.findIndex((row) => row.dataset.action === 'url');
+      highlight(rows, isAddress(firstInput()!.value) ? url : 0);
     }
   });
   // The page's own keys, wherever focus is: taken on the way down, before
@@ -1492,6 +1499,16 @@ export function focusFirstScreen(): void {
 /** What receives the canvas's keys: the hidden text field gpui_platform_web adds
  *  to `<body>` and focuses on a press on the canvas (its `ImeMirror`). */
 export const canvasKeys = (): HTMLElement | null => document.querySelector('body > textarea');
+
+/** The table's name for a screen reader, on the field that takes its keys:
+ *  the file, the view where there's more than one, and its rows. */
+function nameTable(): void {
+  const { file, coming, views, rowCount } = getState();
+  const view = views.length > 1 ? views.find((view) => view.current)?.name : undefined;
+  const label = file ? ['Table', file.name, ...(view ? [`view ${view}`] : []), `${rowCount.toLocaleString('en-US')} rows`].join(', ') : coming !== null ? `Table, ${coming}, opening` : 'Table, no file open';
+  const keys = canvasKeys();
+  if (keys && keys.getAttribute('aria-label') !== label) keys.setAttribute('aria-label', label);
+}
 
 /** The command bar's key as the platform writes it. The prerendered page
  *  says the Mac's; `bindFrame` sets it. */

@@ -34,6 +34,12 @@ pub struct FrameView {
     /// What's opening: `file` (a drop or a pick), `sample`, or `url` (a
     /// file from a URL, which the visitor can cancel: `cancel_open`).
     pub busy: Option<&'static str>,
+    /// The name of a file opening in another's place: the workbench stays
+    /// around it, its rows' place under the haze (`tasks.tsx`), until its
+    /// first rows are in or it's refused (the first screen, which says
+    /// why). None for one opened from the first screen, and while the open
+    /// waits on a press or the engine is down.
+    pub coming: Option<String>,
     /// The strict page's ask before it reads from another site, or a
     /// link's one press on the page in its remote state.
     pub ask: Option<AskView>,
@@ -303,6 +309,7 @@ pub struct RestView {
 /// `Tools`): its filters and its sort, each with the commands a click
 /// sends, and the rows in view.
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Tools {
     /// In the view's order.
     pub filters: Vec<FilterFacts>,
@@ -337,6 +344,10 @@ pub struct Tools {
     /// place says they aren't rebuilt, never a count or "Counting rows…"
     /// (nothing counts while DuckDB is down).
     pub unbuilt: bool,
+    /// The view opened with filters and has drawn no rows yet: the page
+    /// draws placeholders in the table's place, and once its task is drawn,
+    /// the task with its Stop (`crate::rows::Machine::rows_to_come`).
+    pub to_come: bool,
     /// Its rows couldn't be built again: what it says, with "Try again".
     pub rest: Option<RestView>,
     /// Shown for the first time since DuckDB stopped, its rows being built
@@ -353,7 +364,7 @@ pub struct Grouped {
     pub keys: String,
     /// How many keys it has (a phone's chip says it).
     pub key_count: usize,
-    /// Its values, the count first: `count · sum(mass_kg)`.
+    /// Its values, the count first: `count · sum (mass_kg)`.
     pub values: String,
     /// A pivot's spread (`crate::group::Grouping::across_chip`): `orbit`,
     /// `vehicle · 24 of 402`, `launch_time by hour, UTC`; none for a
@@ -407,7 +418,7 @@ impl Grouped {
                     .shown()
                     .into_iter()
                     .filter_map(|shown| match shown {
-                        crate::group::Shown::Summary(summary) => Some(summary.to_string()),
+                        crate::group::Shown::Summary(summary) => Some(summary.drawn()),
                         _ => None,
                     }),
             )
@@ -417,7 +428,7 @@ impl Grouped {
                     .summaries
                     .iter()
                     .find(|summary| **summary != crate::group::Summary::Count)
-                    .map(ToString::to_string)
+                    .map(crate::group::Summary::drawn)
             }))
             .collect::<Vec<_>>()
             .join(" · ");
@@ -616,6 +627,7 @@ impl Tools {
             failed: false,
             waiting: false,
             unbuilt: false,
+            to_come: false,
             rest: None,
             rebuild: None,
         }
@@ -666,6 +678,9 @@ pub struct ColumnFacts {
     /// Its index in the file.
     pub index: usize,
     pub name: String,
+    /// Its name as the page draws it (`crate::view::Controller::drawn`): a
+    /// summary's with a space, `sum (mass_kg)`; the name for any other.
+    pub drawn: String,
     /// Its name as a command writes it, quoted where the grammar needs
     /// (`crate::command::quote`): the page's menus act with it.
     pub typed: String,
@@ -698,6 +713,7 @@ impl ColumnFacts {
         Self {
             index,
             name: info.name.clone(),
+            drawn: view.drawn(index),
             typed: view.typed(index),
             kind: crate::table::type_name(info),
             data_type: crate::nested::type_shown(&info.data_type),
@@ -3017,7 +3033,7 @@ mod tests {
         );
         let facts = Tools::of(&grouped, None, None).grouped.unwrap();
         assert_eq!(facts.keys, "launch_date by year · launch site");
-        assert_eq!(facts.values, "count · sum(mass_kg)");
+        assert_eq!(facts.values, "count · sum (mass_kg)");
         assert_eq!(facts.groups, 1_281);
         // With no filters of its own its every group's rows are its rows.
         assert!(!facts.show_all);
@@ -3114,7 +3130,7 @@ mod tests {
         assert_eq!(chip.as_deref(), Some("seen by year, UTC"));
         let facts = Tools::of(&view, None, None).grouped.unwrap();
         assert_eq!(facts.keys, "heard by hour, UTC");
-        assert_eq!(facts.values, "count · sum(mass_kg)");
+        assert_eq!(facts.values, "count · sum (mass_kg)");
         // Its values not read yet: its spread said, no switch to draw (it
         // has no cells to shade, and `set_shade` does nothing).
         let mut unread = Grouping::new(vec![Key::column("launch site")], Vec::new(), Vec::new());

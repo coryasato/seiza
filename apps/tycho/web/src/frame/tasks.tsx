@@ -14,6 +14,12 @@
  * - **A new view reads under a haze** (`TaskHaze`, Task 1): its columns and
  *   placeholder rows show through, the task on the haze; Stop closes the
  *   view. Its row in the views list shows a ring (`views.tsx`).
+ * - **A view opened with filters** ("Show rows", a duplicate, a kept or a
+ *   linked view) is new too, though its rows are a filter's index
+ *   (`tools.toCome`): its placeholder rows are drawn at once, and the haze
+ *   with its task once that's drawn.
+ * - **A file opening in another's place** (`ComingRows`): the same, in the
+ *   table's place, what it waits for the app's line.
  * - **A sort's copy and a filter's index** are tasks too (`making` false):
  *   their view isn't new, so no haze; its row's ring, the chip that asked
  *   its own (the toolbar's, `useShownAfter`), and the top bar's list,
@@ -193,7 +199,7 @@ const HAZE_NOTE = 'text-xs leading-[17px] text-pretty text-foreground-muted tabu
 /** A line on the haze: an icon (a ring for work under way, an info sign
  *  for what stopped), its label, a button on its row, a bar where how far
  *  it is is known, its note, and buttons under it. */
-function HazeLine({ icon, label, button, progress, note, below, live = 'status' }: { icon: 'ring' | 'stopped'; label: string; button?: ReactNode; progress?: { share: number; read: string } | null; note: string; below?: ReactNode; live?: 'status' | 'alert' }) {
+function HazeLine({ icon, label, button, progress, note, below, live = 'status' }: { icon: 'ring' | 'stopped'; label: string; button?: ReactNode; progress?: { share: number; read: string } | null; note?: string; below?: ReactNode; live?: 'status' | 'alert' }) {
   return (
     <div role={live} data-haze-line className="flex min-w-0 flex-col gap-3">
       <div className="flex min-w-0 items-center gap-2 text-[13.5px] font-medium text-foreground">
@@ -209,7 +215,7 @@ function HazeLine({ icon, label, button, progress, note, below, live = 'status' 
           <span className={HAZE_NOTE}>{progress.read}</span>
         </>
       )}
-      <span className={HAZE_NOTE}>{note}</span>
+      {note && <span className={HAZE_NOTE}>{note}</span>}
       {below && <div className="flex items-center gap-2">{below}</div>}
     </div>
   );
@@ -220,7 +226,7 @@ function HazeLine({ icon, label, button, progress, note, below, live = 'status' 
  *  DuckDB runs out" 1, 3, and 4); its rows couldn't be built again (7);
  *  they're being built again (6); a task making its rows (Task 1); or a
  *  view's answer (Review 9). Each with the key its focus follows. */
-function useHazeContent(state: FrameState, current: ViewFacts | undefined, reading: Set<number>, refs: { lead: RefObject<HTMLButtonElement | null> }): { key: string; body: ReactNode } | null {
+function useHazeContent(state: FrameState, current: ViewFacts | undefined, reading: Set<number>, shown: TaskFacts[], refs: { lead: RefObject<HTMLButtonElement | null> }): { key: string; body: ReactNode } | null {
   const { recovery, tools } = state;
   const focusTable = () => canvasKeys()?.focus({ preventScroll: true });
   if (!current) return null;
@@ -310,7 +316,8 @@ function useHazeContent(state: FrameState, current: ViewFacts | undefined, readi
     };
   }
   // The view's own task: the one making its rows.
-  const task = reading.has(current.id) ? state.tasks.find((task) => task.view === current.id && task.making) : undefined;
+  const own = reading.has(current.id) ? state.tasks.find((task) => task.view === current.id && task.making) : undefined;
+  const task = own ?? (tools.toCome ? shown.find((task) => task.view === current.id && !task.stopping) : undefined);
   if (task) return { key: `task-${task.id}`, body: <TaskLine task={task} big stopped={focusTable} /> };
   // Nothing to show for it (`duplicates` with nothing repeating, Review
   // 9): the haze and the placeholder rows stay, and the answer takes the
@@ -358,7 +365,8 @@ export function TaskHaze({ state }: { state: FrameState }) {
   const reading = useReadingViews(state);
   const current = state.views.find((view) => view.current);
   const lead = useRef<HTMLButtonElement>(null);
-  const content = useHazeContent(state, current, reading, { lead });
+  const shown = useShownTasks(state.tasks);
+  const content = useHazeContent(state, current, reading, shown, { lead });
   const key = content ? `${current?.id}:${content.key}` : null;
   const focused = useRef(false);
   const haze = useRef<HTMLDivElement>(null);
@@ -370,7 +378,15 @@ export function TaskHaze({ state }: { state: FrameState }) {
     }
     if (key !== null && yields(document.activeElement, haze.current)) lead.current?.focus({ preventScroll: true });
   }, [key]);
-  if (!content) return null;
+  if (!content) {
+    // A view opened with filters, its rows on their way: placeholders from
+    // the switch on, never the file's rows, and no words under 0.4 s.
+    return state.tools.toCome ? (
+      <div data-rows-to-come aria-hidden="true" className="pointer-events-none relative z-[1] [grid-area:main]">
+        <div className="placeholder-rows absolute inset-x-0 top-[31px] bottom-0" />
+      </div>
+    ) : null;
+  }
   return (
     // Under the header row (the table's header is a row high: the ghost's
     // 30 px and its rule), which stays drawn and in use.
@@ -392,6 +408,40 @@ export function TaskHaze({ state }: { state: FrameState }) {
       <div className="pointer-events-auto absolute inset-x-0 top-[31px] bottom-0 flex justify-center bg-[var(--veil)] px-4 pt-[84px] backdrop-blur-[2px] max-sm:pt-16">
         <div className="w-[380px] max-w-full">{content.body}</div>
       </div>
+    </div>
+  );
+}
+
+/** Where the rows of a file opening in another's place will be:
+ *  placeholder rows at once, and the haze with what it waits for once
+ *  that has taken as long as a drawn task's; a file from a URL is given
+ *  up there, as on the first screen. */
+export function ComingRows({ state }: { state: FrameState }) {
+  const { coming, message } = state;
+  const drawn = useShownAfter('coming', coming ?? '', coming !== null);
+  if (coming === null) return null;
+  return (
+    <div data-coming-rows className="pointer-events-none relative z-[1] [grid-area:main]">
+      <div aria-hidden="true" className="ghost absolute inset-0" />
+      <div aria-hidden="true" className="placeholder-rows absolute inset-x-0 top-[31px] bottom-0" />
+      {drawn && message && (
+        <div className="pointer-events-auto absolute inset-x-0 top-[31px] bottom-0 flex justify-center bg-[var(--veil)] px-4 pt-[84px] backdrop-blur-[2px] max-sm:pt-16">
+          <div className="w-[380px] max-w-full">
+            <HazeLine
+              icon={message.error ? 'stopped' : 'ring'}
+              live={message.error ? 'alert' : 'status'}
+              label={message.text}
+              button={
+                state.busy === 'url' && (
+                  <button type="button" data-action="cancel-open" className={`${HAZE_BUTTON} border-border-strong`}>
+                    Cancel
+                  </button>
+                )
+              }
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

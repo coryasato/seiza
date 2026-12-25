@@ -750,7 +750,7 @@ function headOf(
     )
       return `Every cell · ${cells} cells`;
     return shown.length === 1
-      ? `${shown[0]} · ${cells} cells`
+      ? `${shown[0]!.replace(/^(sum|avg|min|max|median|distinct|nulls)\(/, "$1 (")} · ${cells} cells` // a summary's column is drawn `sum (mass_kg)`
       : `${said(shown.length)} columns · ${cells} cells`;
   }
   return `${cells} cells`;

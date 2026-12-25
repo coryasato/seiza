@@ -2519,3 +2519,13 @@ Results: no results note (Tycho records no measurements).
 - **A console's warning held a cost no check counts.** "Preloaded but not used" is twice the wasm in Safari. The page's weight before first paint is summed from the build's files, and a preload was only ever timed in Chromium; neither sees what a browser asks for.
 
 Results: no results note (Tycho records no measurements).
+
+## M42 part E: the owner's findings, fixed (2026-12-25)
+
+**Surprises:**
+- **A name changed for the screen went to the clipboard.** `sum (price)` was drawn by putting the drawn text where a row's field held its name, and "Copy the row" writes its header line from the same field. Every use on the page had been read; the copy, written in the crate, was found by the code review. Two facts take two fields, `name` and `drawn`, as the column's own facts already did.
+- **"Show rows" drew the wrong rows because the view was honest about its source.** A view opened with filters started on its source's rows, a state that is true of the table and false of the view. The machine already had the state it needed (`unbuilt`, for a view of every group's rows).
+- **No form of a preload link is fetched once in Safari's engine.** Seven were tried and each asked twice; the plain `fetch()` started at the head's top asks once and costs Chromium's first paint nothing (257 ms against 252 on the local server, 921 against 925 over a slow network, medians of 12).
+- **A check of "the last press wins" passes whoever wins, if two presses ask one thing.** The three ways back it presses each ask for a different reading, and the first of the log's two entries with the same words had no way back at all: its read had been replaced.
+
+Results: no results note (Tycho records no measurements).

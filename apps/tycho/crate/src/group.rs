@@ -457,6 +457,16 @@ impl Summary {
         }
     }
 
+    /// It as the page draws it, a space before the column's parentheses
+    /// (`sum (mass_kg)`), so a header reads as two words: on the screen
+    /// alone, never typed, exported, or in SQL.
+    pub fn drawn(&self) -> String {
+        match self.column() {
+            None => "count".to_owned(),
+            Some(column) => format!("{} ({column})", self.function()),
+        }
+    }
+
     /// The column it reads, none for `count`.
     pub fn column(&self) -> Option<&str> {
         match self {
@@ -4227,6 +4237,7 @@ mod tests {
         let field = |index: usize, value: Option<&str>| Field {
             index,
             name: String::new(),
+            drawn: String::new(),
             kind: "text",
             data_type: String::new(),
             hidden: false,
@@ -4388,6 +4399,18 @@ mod tests {
             .map(|column| column.name)
             .collect();
         assert_eq!(names, ["k", "count", "share", "sum(a)", "sum(A) 2"]);
+        // Drawn with a space, the number and the names left as they are.
+        let made = grouping.columns(&source).unwrap();
+        let of = crate::view::Of::Grouping(grouping);
+        let from = crate::view::SourceView {
+            kind: crate::view::SourceKind::Parquet,
+            name: "a.parquet".into(),
+            rows: 1,
+            read: None,
+        };
+        let view = crate::view::Controller::made_of(from, &made, of);
+        let drawn: Vec<String> = (0..made.len()).map(|index| view.drawn(index)).collect();
+        assert_eq!(drawn, ["k", "count", "share", "sum (a)", "sum (A) 2"]);
         let zoned = vec![column("t", "TIMESTAMP WITH TIME ZONE")];
         let grouping = Grouping::new(vec![Key::by("t", Period::Hour)], Vec::new(), Vec::new());
         assert_eq!(grouping.columns(&zoned).unwrap()[0].name, "t (hour, UTC)");

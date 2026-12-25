@@ -16,6 +16,7 @@
 import { Autocomplete } from '@base-ui/react/autocomplete';
 import { type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import sample from 'virtual:tycho-sample';
+import { isAddress } from './address.ts';
 import { AskPanel, FooterAskPanel } from './ask.tsx';
 import { appNow, boxHydrated, closeBar, commandOf, dismissAsk, focusTable, getOpenAsked, isBarOpen, modKey, openBar, sendCommand, setFirstAsk, subscribeBar, subscribeBarSeed, subscribeOpenAsked, takeBarSeed } from './core.ts';
 import { Badge, Icon, type IconName } from './icons.tsx';
@@ -146,21 +147,27 @@ function groupsOf(place: Place, completion: Completion | null, text: string): Gr
 
 /** `phone`: shown at a phone too; a refused file from a URL leaves the
  *  one way on there (URL 15). */
-function FirstRow({ entry, busy, phone }: { entry: Extract<Entry, { kind: 'open' }>; busy: boolean; phone: boolean }) {
+function FirstRow({ entry, busy, phone, address }: { entry: Extract<Entry, { kind: 'open' }>; busy: boolean; phone: boolean; address: boolean }) {
+  // An address in the box: Enter sends it, so the URL row alone is drawn
+  // as Enter's, whatever Base UI's own highlight is on, and its press does
+  // the same (`core.ts`, `ACTIONS.url`).
+  const enters = address && entry.action === 'url';
+  const look = enters ? 'bg-surface-active text-accent' : address ? 'hover:bg-surface-raised' : 'data-[highlighted]:bg-surface-active data-[highlighted]:text-accent';
   return (
     <Autocomplete.Item
       value={entry}
       data-action={entry.action}
       data-key={entry.key}
+      data-enters={enters || undefined}
       aria-busy={busy}
-      className={`group flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 text-foreground-muted outline-none data-[highlighted]:bg-surface-active data-[highlighted]:text-accent max-sm:items-start ${phone ? '' : 'max-sm:hidden'}`}
+      className={`group flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 text-foreground-muted outline-none ${look} max-sm:items-start ${phone ? '' : 'max-sm:hidden'}`}
     >
       <Icon name={entry.action === 'pick' ? 'file' : entry.action === 'url' ? 'link' : 'rows'} size={16} className="max-sm:mt-0.5" />
       <span className="flex min-w-0 flex-1 flex-col gap-px">
         <span className="text-sm font-medium text-foreground">{busy ? `${entry.head}…` : entry.head}</span>
         <span className="text-[12.5px] leading-[17px] text-foreground-muted">{entry.sub}</span>
       </span>
-      <kbd className="kbd max-sm:hidden">{entry.key}</kbd>
+      <kbd className="kbd max-sm:hidden">{enters ? '↵' : entry.key}</kbd>
     </Autocomplete.Item>
   );
 }
@@ -656,7 +663,7 @@ export function CommandBox({ place, state }: { place: Place; state: FrameState }
             <Autocomplete.Collection>
               {(entry: Entry) =>
                 place === 'first' && entry.kind === 'open' ? (
-                  <FirstRow key={entry.id} entry={entry} busy={busy(entry.action)} phone={!state.refused || entry.action === 'pick'} />
+                  <FirstRow key={entry.id} entry={entry} busy={busy(entry.action)} phone={!state.refused || entry.action === 'pick'} address={isAddress(text)} />
                 ) : (
                   <BarRow key={entry.id} entry={entry} typed={completion?.part === 'column' ? typed : ''} onComplete={complete} />
                 )

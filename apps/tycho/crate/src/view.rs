@@ -857,6 +857,30 @@ impl Controller {
         }
     }
 
+    /// Column `index`'s name as the screen draws it: a grouping's summary
+    /// with a space (`sum (mass_kg)`, [`crate::group::Summary::drawn`]),
+    /// any other as it is. A name made its own by a number keeps it.
+    pub fn drawn(&self, index: usize) -> String {
+        use crate::group::Shown;
+
+        let name = &self.file[index].name;
+        let summary = match &self.of {
+            Some(Of::Grouping(grouping)) if grouping.across.is_none() => {
+                match grouping.shown().get(index) {
+                    Some(Shown::Summary(summary)) => name.strip_prefix(summary.function()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        match summary {
+            Some(rest) if rest.starts_with('(') => {
+                format!("{} {rest}", &name[..name.len() - rest.len()])
+            }
+            _ => name.clone(),
+        }
+    }
+
     /// Column `index`'s name in a reply's words (`crate::command::said`):
     /// in double quotes, cut, its hidden characters escaped. A pivot's
     /// spread column by its value, NULL's and "Other"'s bare, as Tycho's
@@ -1420,6 +1444,10 @@ impl Controller {
                     }
                     if let Some(look) = looks.as_ref().and_then(|looks| looks.get(index)) {
                         column = look.paint(column);
+                    }
+                    let drawn = self.drawn(index);
+                    if drawn != info.name {
+                        column = column.header_text(drawn);
                     }
                     column
                         .icon(crate::table::type_icon(info))

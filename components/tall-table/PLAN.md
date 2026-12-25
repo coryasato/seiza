@@ -41,6 +41,14 @@ Spec rows with research questions, not specs yet; each one's research settles th
 
 Not planned; each waits for a host to ask, and is researched as any candidate is. None is built past what its note says: a candidate leaves this list (or "Drafted") when its milestone opens (Tycho's header icon was M22, its popover for cut text M23, and touch presses M24, all built; the footer row is M27's). Global filtering left it built: its table's part was `replace_rows` alone (M18), and the README's "TanStack Table's features" has its row.
 
+#### The sorted arrow's wait
+
+A sorted header's arrow says that its order is still being built.
+
+- **Table's part:** a setter for the wait (a sort asked and not landed is known to the source, not to the table), and what is drawn: a ring in the arrow's place at its size, still under reduced motion, or the arrow at half its color
+- **Host's part:** when it starts and ends; Tycho's chip holds its ring 0.4 s
+- **Notes:** Asked by Tycho 2026-12-25, whose chip beside it draws the ring already; after its first release, not waited on
+
 #### Reading the shown columns only
 
 A source told which columns are shown reads fewer.
@@ -117,6 +125,7 @@ In the order they're built:
 | Tycho | Row marks | The investigator's bookmarks and tags, after its first release | Not planned ("Notes"), with row pinning's research | *Not ready* |
 | Tycho | Reading the shown columns only | A remote file's pages read fewer bytes (about 3× fewer on a sparse filter's page, 4× on an unfiltered one in the file's middle); after its "Open from a URL", not waited on | Not planned ("Notes") | *Not ready* |
 | Tycho | Its loaded pages given up while it isn't shown, as a call of its own | A parked view's table drops its pages through `live`'s `invalidate_rows` today, which works; a call that needs no `live` would be the fitting one. Not required, and behind every other ask: Tycho isn't waiting on it | "Follow-ups to built features" ("Pages given up while a table isn't shown") | *Not ready* |
+| Tycho | The sorted header's arrow showing its wait while the new order is built | Its sort's chip shows a ring in place of its icon; the arrow beside it says nothing of the wait. After its first release, not waited on | Not planned ("Notes", "The sorted arrow's wait") | *Not ready* |
 
 Every earlier ask is built and *Ready* in its app's PLAN.
 

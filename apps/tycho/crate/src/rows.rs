@@ -35,6 +35,11 @@
 //! The decisions behind each are `docs/DECISIONS.md`, "Scope", 2026-12-01
 //! to 2026-12-04; each case has its test in `rows/tests.rs`.
 //!
+//! - **A view opened with filters** has no rows until theirs are in
+//!   (`unbuilt`, as a view of every group's rows before its index): its
+//!   table draws none of its source's meanwhile, and the page draws
+//!   placeholders ([`Machine::rows_to_come`]). A step that asks every row
+//!   before then lands them, never "at rest" on rows not drawn.
 //! - **A step** (a command, a click, a drag) makes `asked` its rows: pending
 //!   as own if it changed them, as later if it didn't while a job is out,
 //!   else answered at once. A header arrow's press is one, its entry
@@ -659,7 +664,8 @@ pub struct Machine {
     /// `shown`'s rows; none for every row of the source.
     count: Option<u64>,
     /// No rows are chosen yet: a view of every group's rows before its
-    /// index, which it needs whatever is asked.
+    /// index, which it needs whatever is asked, or a view opened with
+    /// filters before theirs.
     unbuilt: bool,
     asked: Rows,
     job: Option<Job>,
@@ -939,6 +945,14 @@ impl Machine {
         self.down && self.forgot
     }
 
+    /// Whether the view has drawn no rows yet, its first being built: the
+    /// page draws placeholders in their place. Never while a task makes
+    /// them (its own haze says so), nor of rows lost with the engine (the
+    /// recovery's).
+    pub fn rows_to_come(&self) -> bool {
+        self.unbuilt && !self.forgot && !self.making && !self.down && !self.closed
+    }
+
     /// What a step answered with the rows on screen says: their count, or
     /// on a view whose task made none, that nothing was counted.
     fn on_screen(&self) -> Said {
@@ -1201,6 +1215,10 @@ impl Machine {
     fn opened(&mut self, entry: EntryId, rows: Rows, out: &mut Vec<Effect>) {
         self.current = Some(entry);
         self.logged = rows.clone();
+        // None of its source's rows are drawn before its filters' are in.
+        if !self.making && !rows.filters.is_empty() {
+            self.unbuilt = true;
+        }
         if rows != self.shown || self.unbuilt {
             self.pending.push(Pending {
                 id: entry,

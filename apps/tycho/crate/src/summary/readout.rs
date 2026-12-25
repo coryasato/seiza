@@ -408,6 +408,14 @@ impl Readout {
         effects
     }
 
+    /// The one cell selected, by its row and its column's index.
+    pub fn one_cell(&self) -> Option<(u64, usize)> {
+        match self.shape.as_ref()?.kind {
+            Kind::Cell { row, column } => Some((row, column)),
+            _ => None,
+        }
+    }
+
     /// The readout as the status bar draws it; none with nothing selected.
     /// `columns` are the view's, by index, and `format` each one's format.
     pub fn view<'a>(
@@ -517,7 +525,8 @@ fn counts(summary: &Summary, selected: &Selected, columns: &[ColumnInfo]) -> Vec
 }
 
 /// Sum, Avg, Min, and Max of a range's numbers, or Earliest and Latest of
-/// its times: each written as its cells are.
+/// its times: each written as its cells are, a sum its thousands grouped
+/// whatever they show: it's read off the bar, never beside a cell.
 fn figures<'a>(
     summary: &Summary,
     columns: &[ColumnInfo],
@@ -569,12 +578,16 @@ fn figures<'a>(
                 Some(format) => format,
                 None => Some(&grouped),
             };
+            let summed = Format {
+                grouping: true,
+                ..together.cloned().unwrap_or_default()
+            };
             let sum_kind = match numbers.sum {
                 Sum::Exact { .. } => ColumnKind::Decimal,
                 Sum::Float(_) => ColumnKind::Float,
             };
             vec![
-                FigureView::of("Sum", cell(numbers.sum.value()), sum_kind, together),
+                FigureView::of("Sum", cell(numbers.sum.value()), sum_kind, Some(&summed)),
                 FigureView::of(
                     "Avg",
                     CellValue::Float(numbers.avg),
@@ -612,6 +625,10 @@ pub struct ReadoutView {
     /// count where that grows with a CSV's chunks (a whole column's while
     /// the file loads), so a chunk alone isn't spoken.
     pub steady: String,
+    /// One cell, as a screen reader is told it: its value, its column, and
+    /// its row; none for a range, or while the table holds no page of it.
+    /// The workbench's to fill.
+    pub cell: Option<String>,
     /// What the figures leave out or cover: "16 numbers", "1 null", "45
     /// infinite or NaN"; empty until they're read.
     pub counts: Vec<String>,

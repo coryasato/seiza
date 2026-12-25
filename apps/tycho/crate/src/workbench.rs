@@ -1406,6 +1406,9 @@ pub struct Workbench {
     /// only once the page says the clipboard took it
     /// (`Workbench::context_copied`): a refused copy leaves the note.
     context_written: Option<Vec<String>>,
+    /// What's opening took an open file's place, or that of one that had
+    /// (`FrameView::coming`): said at each close, by what it closed.
+    over: bool,
     /// The profiles' revision its column lines were written at.
     catalog_lines: u64,
     /// The table's active cell, by the column's index: its selection's
@@ -1624,6 +1627,7 @@ impl Workbench {
             shown_catalog: None,
             context_columns: None,
             context_written: None,
+            over: false,
             catalog_lines: 0,
             active: None,
             open_after_frame: None,
@@ -2375,6 +2379,11 @@ impl Workbench {
         // What's due of its kept views is written before they go.
         self.keep_now(cx);
         self.let_go_row(cx);
+        self.over = match self.load {
+            Load::Open { .. } => true,
+            Load::Opening { .. } => self.over,
+            Load::Idle | Load::Failed { .. } => false,
+        };
         let engine = cx.global::<seiza_duckdb::Engine>().clone();
         self.held = None;
         // A context copied of this file numbers no other's columns.
@@ -4914,6 +4923,26 @@ impl Workbench {
         })
     }
 
+    /// The file opening in another's place, by its name, while nothing of
+    /// the open is asked of the visitor ([`FrameView::coming`]).
+    fn coming(&self, engine: &EngineStatus) -> Option<String> {
+        let Load::Opening { name, sample, .. } = &self.load else {
+            return None;
+        };
+        // The sample's download is held under words, not its file's name.
+        let name = if *sample {
+            crate::dataset::sample::NAME
+        } else {
+            name
+        };
+        #[cfg(target_family = "wasm")]
+        let asked = self.ask.is_some() || self.footer_view().is_some();
+        #[cfg(not(target_family = "wasm"))]
+        let asked = self.ask.is_some();
+        let down = matches!(engine, EngineStatus::Failed(_) | EngineStatus::Stopped(_));
+        (self.over && !asked && !down).then(|| name.to_string())
+    }
+
     /// What the page's frame shows ([`crate::frame`]).
     fn frame_view(&self, cx: &App) -> FrameView {
         let engine = cx.try_global::<EngineStatus>().cloned().unwrap_or_default();
@@ -5061,6 +5090,7 @@ impl Workbench {
             opening: None,
             file,
             busy,
+            coming: self.coming(&engine),
             ask: self.ask.clone(),
             #[cfg(target_family = "wasm")]
             footer: self.footer_view(),
@@ -5111,6 +5141,7 @@ impl Workbench {
                         crate::frame::Tools::of(view, shown, on_screen.filter(|_| building));
                     tools.counting = machine.is_some_and(crate::rows::Machine::counting);
                     tools.unbuilt = machine.is_some_and(crate::rows::Machine::unbuilt_down);
+                    tools.to_come = machine.is_some_and(crate::rows::Machine::rows_to_come);
                     // An arrow's sort is the controller's from its press.
                     let waiting = machine.is_some_and(crate::rows::Machine::sort_waits);
                     tools.sort = crate::frame::SortFacts::of(view, view.sort(), waiting);
@@ -5157,7 +5188,7 @@ impl Workbench {
                 .unwrap_or_default()
                 .row_px(),
             #[cfg(target_family = "wasm")]
-            readout: self.readout_view(),
+            readout: self.readout_view(cx),
             #[cfg(not(target_family = "wasm"))]
             readout: None,
             #[cfg(target_family = "wasm")]
@@ -5685,15 +5716,19 @@ impl Workbench {
         }
         // Every answer the command gives is given before it returns.
         self.asking = ask;
-        // A second correction during one's read replaces it: the one step
-        // a view under a read takes.
+        // A second correction during one's read replaces it, and so does
+        // `undo` of it: the steps a view under a read takes.
         let replaces = matches!(
             self.recovering.state(),
             crate::recovery::State::Rereading(_)
         ) && matches!(
             crate::command::parse(text),
             crate::command::Parsed::Action { ref steps, .. }
-                if matches!(steps.as_slice(), [crate::command::Step::Read(_)])
+                if match steps.as_slice() {
+                    [crate::command::Step::Read(_)] => true,
+                    [crate::command::Step::Undo] => self.undo_reads(),
+                    _ => false,
+                }
         );
         // A view whose rows aren't back takes no step: refused whole, in
         // the notice's line, and the bar told.

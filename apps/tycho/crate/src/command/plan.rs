@@ -3729,6 +3729,7 @@ mod tests {
                     crate::row::Field {
                         index,
                         name: info.name.clone(),
+                        drawn: info.name.clone(),
                         kind: if index == 0 { "text" } else { "number" },
                         data_type: crate::nested::type_shown(&info.data_type),
                         hidden: false,

@@ -113,3 +113,13 @@ Each change Tycho makes to the engine until M35 closes, one line: what it is, wh
   | TanStack contender, every level | | unchanged | none |
 
   Named for the re-measure: the GPUI contender's first-paint wasm at each level. `just observatory fixtures` passed; the observatory's check was not run.
+- **2026-12-25, the shared bootstrap's fetch given by its page, and a header's own text** (Tycho M42 part E; the root `docs/DECISIONS.md`, "Static placeholder shell", 2026-12-25): `boot` takes a `get` for the font's bytes, `fetch` where left out (`shared-web/src/bootstrap.ts`), and `seizaViteConfig` an `earlyFetch`, off here, so the contenders' preload links stay. **Code the GPUI contender calls:** the same `fetch`, passed as an argument. The tall table's `header-text` is a feature neither contender builds, and leaves the wasm as the line above records it, byte for byte in size.
+
+  | What the observatory builds | Before | After | Difference |
+  |---|---|---|---|
+  | GPUI contender, the entry (first paint), base | 115,619 B | 115,631 B | +12 B raw |
+  | GPUI contender, the entry, wide, market, tail, and wall | 116,443 B, 117,118 B, 117,263 B, 124,657 B | 116,455 B, 117,130 B, 117,275 B, 124,669 B | +12 B raw each |
+  | GPUI contender, the wasm, every level | | unchanged since 2026-12-23 | none |
+  | TanStack contender, every level | | unchanged | none |
+
+  Named for the re-measure: the GPUI contender's entry at each level. The observatory's check was not run.

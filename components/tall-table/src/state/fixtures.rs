@@ -864,6 +864,8 @@ fn cell_mismatches(skew: isize, exact: fn(f64) -> String, text: fn(&str) -> Stri
                 .map(|(_, kind, budget)| (*kind, *budget))
                 .expect("the cell's column is listed");
             let column = LaidOutColumn {
+                #[cfg(feature = "header-text")]
+                header: gpui_kit::SharedString::default(),
                 name: name.to_string().into(),
                 x: 0.0,
                 width: 0.0,

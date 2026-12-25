@@ -81,6 +81,7 @@ export const frame = {
     }
   },
   "busy": "url",
+  "coming": "launches.parquet",
   "ask": {
     "kind": "link",
     "lead": "A link brought you here to open",
@@ -151,6 +152,7 @@ export const frame = {
         "origin": "typed",
         "at": 1765000000000.0,
         "back": true,
+        "rereads": true,
         "view": 1,
         "said": [
           {
@@ -169,7 +171,8 @@ export const frame = {
         "saveAgain": "Kept for this session."
       }
     ],
-    "current": 1
+    "current": 1,
+    "undo": "Undo: Read mag as text. The file is read again."
   },
   "answer": {
     "seq": 1,
@@ -205,6 +208,7 @@ export const frame = {
     {
       "index": 2,
       "name": "mass kg",
+      "drawn": "mass kg",
       "typed": "\"mass kg\"",
       "type": "number",
       "dataType": "DOUBLE",
@@ -254,6 +258,7 @@ export const frame = {
     "failed": true,
     "waiting": true,
     "unbuilt": true,
+    "toCome": true,
     "rest": {
       "label": "Not rebuilt",
       "note": "Try again"
@@ -522,6 +527,7 @@ export const frame = {
   "readout": {
     "head": "3 rows · 99 cells",
     "steady": "3 rows",
+    "cell": "Payload, object_type, row 6",
     "counts": [
       "16 numbers"
     ],
@@ -799,6 +805,7 @@ export const press = {
   "column": {
     "index": 2,
     "name": "mass kg",
+    "drawn": "mass kg",
     "typed": "\"mass kg\"",
     "type": "number",
     "dataType": "DOUBLE",
@@ -881,6 +888,7 @@ export const rowValues = {
     {
       "index": 2,
       "name": "launch_date",
+      "drawn": "launch_date",
       "type": "time",
       "dataType": "DATE",
       "hidden": true,

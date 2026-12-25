@@ -141,6 +141,8 @@ fn laid_out(widths: &[f32], hidden: &[usize]) -> Vec<LaidOutColumn> {
         .map(|(index, width)| {
             let width = &if hidden.contains(&index) { 0.0 } else { *width };
             let column = LaidOutColumn {
+                #[cfg(feature = "header-text")]
+                header: gpui_kit::SharedString::default(),
                 name: format!("c{index}").into(),
                 x,
                 width: *width,

@@ -4,6 +4,7 @@ import { basename, extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { mergeConfig, type Connect, type Plugin, type Rolldown, type UserConfig } from 'vite';
 import { brotli } from './brotli.ts';
+import { EARLY_SCRIPT } from './early.ts';
 import { FONTS } from './font.ts';
 import { placeholderPlugin, type PlaceholderOptions } from './placeholder.ts';
 
@@ -39,6 +40,14 @@ export interface SeizaViteOptions {
    */
   preload: string[];
   /**
+   * Fetch those assets from an inline script in place of preload links
+   * (`early.ts`), for a page whose bootstrap takes its fetches from there:
+   * WebKit downloads a preloaded `as=fetch` asset again for the `fetch()`
+   * that wants it. The script's text never changes, so a page with a
+   * content policy names its hash once. Optional; off, the links.
+   */
+  earlyFetch?: boolean;
+  /**
    * The static placeholder shell painted before the wasm arrives
    * (`placeholder.ts`): the app's first screen as inert HTML.
    * Optional; without it the page is blank until the first frame.
@@ -60,10 +69,11 @@ const preloadTypes: Record<string, string> = { '.wasm': 'application/wasm', '.tt
  * entry script is still loading instead of after it runs. `as=fetch` with
  * `crossorigin` (anonymous) matches the `fetch()` calls that consume them
  * (wasm-bindgen's `init` and the bootstrap's font fetch); a mismatch would
- * download them twice. Build only: dev serves unhashed files and doesn't
- * measure anything.
+ * download them twice. With `early`, one inline script that starts the
+ * fetches itself (`early.ts`). Build only: dev serves unhashed files and
+ * doesn't measure anything.
  */
-function preloadCriticalAssets(names: string[]): Plugin {
+function preloadCriticalAssets(names: string[], early: boolean): Plugin {
   let base = '/';
   return {
     name: 'seiza:preload-critical-assets',
@@ -73,25 +83,27 @@ function preloadCriticalAssets(names: string[]): Plugin {
     },
     transformIndexHtml(_html, ctx) {
       const assets = Object.values(ctx.bundle ?? {}).filter((output) => output.type === 'asset');
-      return names.map((name) => {
+      const hrefs = names.map((name) => {
         let href = name;
         if (!name.startsWith('/')) {
           const asset = assets.find((output) => output.originalFileNames.some((original) => basename(original) === name));
           if (!asset) throw new Error(`seiza: preload asset "${name}" isn't in the bundle`);
           href = `${base}${asset.fileName}`;
         }
-        return {
-          tag: 'link',
-          attrs: {
-            rel: 'preload',
-            href,
-            as: 'fetch',
-            type: preloadTypes[extname(name)],
-            crossorigin: '',
-          },
-          injectTo: 'head-prepend' as const,
-        };
+        return href;
       });
+      if (early) return [{ tag: 'script', attrs: { 'data-early': hrefs.join(' ') }, children: EARLY_SCRIPT, injectTo: 'head-prepend' as const }];
+      return hrefs.map((href, i) => ({
+        tag: 'link',
+        attrs: {
+          rel: 'preload',
+          href,
+          as: 'fetch',
+          type: preloadTypes[extname(names[i]!)],
+          crossorigin: '',
+        },
+        injectTo: 'head-prepend' as const,
+      }));
     },
   };
 }
@@ -321,7 +333,7 @@ function cloudflareHeaders(headers: Record<string, string> = {}): Plugin {
 export function seizaViteConfig(options: SeizaViteOptions, overrides: UserConfig = {}): UserConfig {
   const base: UserConfig = {
     plugins: [
-      preloadCriticalAssets(options.preload),
+      preloadCriticalAssets(options.preload, options.earlyFetch ?? false),
       previewBrotli(),
       cloudflareHeaders(options.headers),
       ...(options.placeholder ? [placeholderPlugin(options.placeholder)] : []),

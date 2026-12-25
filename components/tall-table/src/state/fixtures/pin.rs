@@ -44,6 +44,8 @@ fn laid_out(
             #[cfg(feature = "hide")]
             let width = &if hidden && !at_width { 0.0 } else { *width };
             let column = LaidOutColumn {
+                #[cfg(feature = "header-text")]
+                header: gpui_kit::SharedString::default(),
                 name: format!("c{index}").into(),
                 x,
                 width: *width,

@@ -5,7 +5,8 @@
  * keys and a list's items a line each, a nested one a twist with its count,
  * its whole line the press; a list of numbers as running text over its least
  * and greatest; "Show all" for more lines, more numbers, or a long text's
- * rest. Every count and every press's words are the crate's
+ * rest, "Show less" in its place after; "Collapse all" at the field's head
+ * while a level inside is open. Every count and every press's words are the crate's
  * (`crate/src/nested/tree.rs`); a level's lines are asked of it as its twist
  * opens, so nothing past what is drawn is on the page.
  *
@@ -18,14 +19,18 @@ import { nestedLevel } from './core.ts';
 import { Icon } from './icons.tsx';
 import type { NestedLevel, NestedShown, NestedStep, NestedText, NestedValues, RowValues } from './state.ts';
 
+/** A level as it's drawn. */
+export type DrawnLevel = NestedLevel & { first?: NestedLevel };
+
 /** The Row tab's row as it's drawn. */
 export interface DrawnRow {
   values: RowValues;
   /** Its nested values; null while they're read ("Reading…"). */
   nested: NestedValues | null;
   /** Each level drawn or once opened, a value's own at no steps, with the
-   *  lines a press added (`levelKey`). */
-  levels: ReadonlyMap<string, NestedLevel>;
+   *  lines a press added (`levelKey`) and, for "Show less", the level as it
+   *  was before the first (`first`). */
+  levels: ReadonlyMap<string, DrawnLevel>;
   /** Each long text shown past its start. */
   texts: ReadonlyMap<string, NestedText>;
   /** The columns whose trees landed late, in the line that said
@@ -49,7 +54,7 @@ export function twistsOf(view: string): Map<string, boolean> {
 /** The levels the visitor left open inside `level`, read into `into`, so
  *  they're drawn with it; one the row has (`held`) isn't read again, and
  *  keeps the lines a press added. */
-export async function openInside(row: { rows: string; row: number }, column: number, path: NestedStep[], level: NestedLevel, open: Map<string, boolean>, into: Map<string, NestedLevel>, held?: ReadonlyMap<string, NestedLevel>): Promise<void> {
+export async function openInside(row: { rows: string; row: number }, column: number, path: NestedStep[], level: NestedLevel, open: Map<string, boolean>, into: Map<string, DrawnLevel>, held?: ReadonlyMap<string, DrawnLevel>): Promise<void> {
   if (open.size === 0) return;
   await Promise.all(
     level.lines.map(async (line) => {
@@ -66,7 +71,7 @@ export async function openInside(row: { rows: string; row: number }, column: num
 }
 
 /** Column `column`'s own level, and whether it's drawn open. */
-export function ownLevel(drawn: DrawnRow, column: number, open: Map<string, boolean>): { level: NestedLevel; open: boolean } | null {
+export function ownLevel(drawn: DrawnRow, column: number, open: Map<string, boolean>): { level: DrawnLevel; open: boolean } | null {
   const key = levelKey(column, []);
   const level = drawn.levels.get(key);
   return level ? { level, open: !drawn.shut.has(column) && (open.get(key) ?? level.opens) } : null;
@@ -78,6 +83,22 @@ export interface TreePresses {
   twist: (column: number, path: NestedStep[], open: boolean) => void;
   more: (column: number, path: NestedStep[], from: HTMLElement | null) => void;
   text: (column: number, path: NestedStep[], from: HTMLElement | null) => void;
+  /** The lines, the numbers, or the text a press added, taken back. */
+  less: (column: number, path: NestedStep[]) => void;
+  /** Every level open inside the value shut, its own left open. */
+  collapse: (column: number) => void;
+}
+
+/** "Show less", where "Show all" was, at the foot of what it added: held in
+ *  view while any of it is, so a long value is never scrolled through to
+ *  shut it. */
+export function ShowLess({ left = 0, onPress }: { left?: number; onPress: (button: HTMLElement) => void }) {
+  return (
+    <button type="button" data-show-less style={{ marginLeft: left }} onClick={(event) => onPress(event.currentTarget)} className={`sticky bottom-1 mt-0.5 flex h-[22px] w-max cursor-pointer items-center gap-1 self-start rounded-md border border-border-strong bg-surface-raised px-1.5 text-xs whitespace-nowrap text-accent select-none hover:bg-surface-active ${FOCUS}`}>
+      <Icon name="chevd" size={11} className="rotate-180" />
+      <span>Show less</span>
+    </button>
+  );
 }
 
 /** A line of a tree: 14 px a level, a twist's place at its start. */
@@ -127,7 +148,7 @@ interface LevelProps {
   presses: TreePresses;
   column: number;
   path: NestedStep[];
-  level: NestedLevel;
+  level: DrawnLevel;
   depth: number;
   label?: string;
 }
@@ -148,6 +169,7 @@ function Numbers({ presses, column, path, level, depth, label }: LevelProps) {
         </div>
       )}
       {level.more && <More words={level.more} left={0} onPress={(button) => presses.more(column, path, button.parentElement!.querySelector('[data-nested-numbers]'))} />}
+      {level.first && <ShowLess onPress={() => presses.less(column, path)} />}
     </div>
   );
 }
@@ -185,6 +207,7 @@ function Level(props: LevelProps) {
                 {name} <Leaf value={value} text={text} />
               </div>
               {value.kind === 'leaf' && value.more && !text && <More words={value.more} left={depth * 14 + 18} onPress={(button) => presses.text(column, at, button.parentElement!.querySelector('[data-nested-value]'))} />}
+              {text && <ShowLess left={depth * 14 + 18} onPress={() => presses.less(column, at)} />}
               {text?.line && (
                 <div style={{ paddingLeft: depth * 14 + 18 }} className="text-[11px] leading-4 text-foreground-subtle select-none">
                   {text.line}
@@ -195,6 +218,7 @@ function Level(props: LevelProps) {
         })}
       </ul>
       {level.more && <More words={level.more} left={depth * 14 + 18} onPress={(button) => presses.more(column, path, button.previousElementSibling as HTMLElement | null)} />}
+      {level.first && <ShowLess left={depth * 14 + 18} onPress={() => presses.less(column, path)} />}
     </>
   );
 }
@@ -222,14 +246,29 @@ export const Tree = memo(function Tree({ drawn, view, column, name, presses }: {
 /** The count at the end of a field's head while its tree is open, which
  *  closes it. */
 export function OwnCount({ drawn, view, column, name, presses }: { drawn: DrawnRow; view: string; column: number; name: string; presses: TreePresses }) {
-  const own = ownLevel(drawn, column, twistsOf(view));
+  const open = twistsOf(view);
+  const own = ownLevel(drawn, column, open);
   if (!own?.open || own.level.lines.length === 0) return null;
   return (
+    <>
+    {opensInside(drawn, column, [], own.level, open) && (
+      <button type="button" data-collapse-all aria-label={`Collapse all of ${name}`} onClick={() => presses.collapse(column)} className={`shrink-0 cursor-pointer text-[10.5px] whitespace-nowrap text-accent select-none hover:underline ${FOCUS}`}>
+        Collapse all
+      </button>
+    )}
     <button type="button" data-twist="own" aria-expanded aria-label={`${name}, ${own.level.counted}`} title="Close" onClick={() => presses.twist(column, [], false)} className={`min-w-0 cursor-pointer truncate text-[10.5px] text-foreground-subtle select-none hover:text-foreground ${FOCUS}`}>
       {own.level.counted}
     </button>
+    </>
   );
 }
+
+/** Whether a level is drawn open inside `level`. */
+const opensInside = (drawn: DrawnRow, column: number, path: NestedStep[], level: NestedLevel, open: Map<string, boolean>): boolean =>
+  level.lines.some((line) => {
+    const key = levelKey(column, [...path, line.step]);
+    return line.value.kind === 'closed' && !!open.get(key) && drawn.levels.has(key);
+  });
 
 /** A nested field's one line while its value is read. */
 export function Reading() {

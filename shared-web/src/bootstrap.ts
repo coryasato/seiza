@@ -15,6 +15,9 @@ export interface BootOptions {
   /** URL of the app wasm `init` fetches, for the load waterfall's download
    *  step (its Resource Timing entry). */
   wasmUrl: string;
+  /** How the font is fetched: `early.ts`'s `takeEarly` for a page built with
+   *  `earlyFetch`. `fetch` where left out. */
+  get?: (url: string) => Promise<Response>;
 }
 
 /**
@@ -26,18 +29,18 @@ export const WASM_REQUESTED_MARK = 'seiza:wasm-requested';
 export const WASM_DOWNLOADED_MARK = 'seiza:wasm-downloaded';
 export const WASM_READY_MARK = 'seiza:wasm-ready';
 
-async function fetchBytes(url: string): Promise<ArrayBuffer> {
-  const response = await fetch(url);
+async function fetchBytes(url: string, get: (url: string) => Promise<Response>): Promise<ArrayBuffer> {
+  const response = await get(url);
   if (!response.ok) {
     throw new Error(`Failed to fetch ${url}: ${response.status} ${response.statusText}`);
   }
   return response.arrayBuffer();
 }
 
-export async function boot({ init, start, fontUrl, wasmUrl }: BootOptions): Promise<void> {
+export async function boot({ init, start, fontUrl, wasmUrl, get = fetch }: BootOptions): Promise<void> {
   try {
     const instantiated = init().then(() => markWasm(wasmUrl));
-    const [, font] = await Promise.all([instantiated, fetchBytes(fontUrl)]);
+    const [, font] = await Promise.all([instantiated, fetchBytes(fontUrl, get)]);
     // What fails after `start` returns (the window opens in a task of its
     // own) reaches the page through this: `shared/`'s `report_boot_error`.
     (globalThis as { __seizaBootError?: (message: string) => void }).__seizaBootError = (message) => showBootError(new Error(message));

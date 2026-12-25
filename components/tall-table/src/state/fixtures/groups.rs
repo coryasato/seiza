@@ -77,6 +77,8 @@ fn laid_out(widths: &[f32], order: &[usize], hidden: &[usize]) -> Vec<LaidOutCol
                 widths[index]
             };
             let column = LaidOutColumn {
+                #[cfg(feature = "header-text")]
+                header: gpui_kit::SharedString::default(),
                 name: format!("c{index}").into(),
                 x,
                 width,

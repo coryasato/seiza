@@ -405,7 +405,7 @@ async function wide(page: Page, browser: string, check: Check): Promise<void> {
   check('Enter on a row opens its profile under it', profileOpened, `expanded ${await page.getAttribute('#columns button[aria-label="object_detail, hidden"]', 'aria-expanded')}`);
   await page.click('#columns [data-profile="object_detail"] button[aria-label=More]');
   const rowMenu = await menuText(page);
-  check('More on a hidden column\'s profile opens its menu, Show and its profile', rowMenu.includes('object_detail') && rowMenu.includes('Show') && rowMenu.includes('Show its profile') && !rowMenu.includes('Hide'), JSON.stringify(rowMenu.slice(0, 80)));
+  check('More on a hidden column\'s profile opens its menu, Show in it and no way to the profile already open', rowMenu.includes('object_detail') && rowMenu.includes('Show') && !rowMenu.includes('Show its profile') && !rowMenu.includes('Hide'), JSON.stringify(rowMenu.slice(0, 80)));
   await runItem(page, 'Show');
   const shown = await until(page, view, (v) => !column(v, 'object_detail')?.hidden);
   const showEntryRow = await newest(page, (e) => e?.command === 'show object_detail');

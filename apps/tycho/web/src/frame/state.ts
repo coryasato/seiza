@@ -185,6 +185,8 @@ export interface LogEntry {
   at: number;
   /** It has a way back. */
   back: boolean;
+  /** Its way back reads the file again (a CSV's, read otherwise then). */
+  rereads: boolean;
   /** The view its step was taken in (`ViewFacts.id`). */
   view: number;
   /** A CSV's opening's lines, each with its button; empty for any other
@@ -361,6 +363,9 @@ export interface ColumnFacts {
   /** Its index in the file. */
   index: number;
   name: string;
+  /** Its name as the page draws it: a summary's with a space, "sum (mass_kg)";
+   *  `name` is what's compared, typed, and exported. */
+  drawn: string;
   /** Its name as a command writes it, quoted where the grammar needs. */
   typed: string;
   type: ColumnType;
@@ -411,6 +416,8 @@ export interface RowValues {
   fields: {
     index: number;
     name: string;
+    /** As the page draws it (`sum (mass_kg)`); a copy writes `name`. */
+    drawn: string;
     type: ColumnType;
     dataType: string;
     hidden: boolean;
@@ -555,6 +562,9 @@ export interface Tools {
   /** DuckDB is down and the rows on screen have no table: the count's
    *  place says "Not rebuilt", never a count or "Counting rows…". */
   unbuilt: boolean;
+  /** The view opened with filters and has drawn no rows yet: placeholders
+   *  in the table's place, with its task once that's drawn. */
+  toCome: boolean;
   /** Its rows couldn't be built again: what it says, over "Try again". */
   rest: { label: string; note: string } | null;
   /** Shown for the first time since DuckDB stopped, its rows being built
@@ -701,6 +711,10 @@ export interface FrameState {
   /** What's opening: a file from the device, the sample, or a file from a
    *  URL (`url`, which Cancel gives up: `App.cancel_open`). */
   busy: 'file' | 'sample' | 'url' | null;
+  /** The name of a file opening in another's place, whose workbench stays
+   *  around it (`tasks.tsx`, `ComingRows`); null for one opened from the
+   *  first screen, and while the open waits on a press. */
+  coming: string | null;
   /** The strict page's ask; null otherwise. */
   ask: AskState | null;
   /** The first screen's box while an open waits on its footer's ask (URL
@@ -751,8 +765,8 @@ export interface FrameState {
   /** The perf panel is open (on the canvas, under the first screen). */
   panel: boolean;
   /** The open file's log; empty with none open. `current` is the entry
-   *  whose state is shown. */
-  log: { entries: LogEntry[]; current: number | null };
+   *  whose state is shown; `undo`, what its Undo takes back, in words. */
+  log: { entries: LogEntry[]; current: number | null; undo: string | null };
   /** The command bar's last answer. */
   answer: Answer | null;
   /** The table's active cell; null with nothing selected, or a range of
@@ -1078,6 +1092,9 @@ export interface Readout {
   /** The head as a screen reader is told it again: less its count where
    *  that grows with a CSV's chunks (a whole column's while it loads). */
   steady: string;
+  /** One cell as a screen reader is told it: "Payload, object_type, row 6";
+   *  null for a range, or while the table holds no page of it. */
+  cell: string | null;
   /** "16 numbers", "1 null", "45 infinite or NaN"; empty until read. */
   counts: string[];
   /** Sum, Avg, Min, and Max, or Earliest and Latest; empty until read. */
@@ -1259,6 +1276,7 @@ export const INITIAL: FrameState = {
   engine: { state: 'loading', text: 'Loading DuckDB', retry: false },
   file: null,
   busy: null,
+  coming: null,
   ask: null,
   footer: null,
   opening: null,
@@ -1266,13 +1284,13 @@ export const INITIAL: FrameState = {
   message: null,
   notice: null,
   panel: false,
-  log: { entries: [], current: null },
+  log: { entries: [], current: null, undo: null },
   answer: null,
   active: null,
   rows: null,
   rowCount: 0,
   columns: [],
-  tools: { filters: [], sort: null, shown: null, counting: false, rebuilding: false, unsortable: null, grouped: null, groupable: false, failed: false, waiting: false, unbuilt: false, rest: null, rebuild: null },
+  tools: { filters: [], sort: null, shown: null, counting: false, rebuilding: false, unsortable: null, grouped: null, groupable: false, failed: false, waiting: false, unbuilt: false, toCome: false, rest: null, rebuild: null },
   find: { term: null, text: null, error: false, stepping: false, landed: false, opens: 0 },
   profiles: [],
   nullShares: {},
@@ -1366,6 +1384,8 @@ export const frameSink = {
     state = next;
     // What CSS alone shows: the table in place of the first screen.
     document.documentElement.toggleAttribute('data-file', next.file !== null);
+    // The panels keep their columns while the next file opens.
+    document.documentElement.toggleAttribute('data-coming', next.coming !== null);
     // The first screen's ghost of a table steps aside for the panel.
     document.documentElement.toggleAttribute('data-panel', next.panel);
     // The canvas ends a row higher, over the totals row (`totals.tsx`),

@@ -43,6 +43,9 @@ pub struct Field {
     /// The column's index in the file.
     pub index: usize,
     pub name: String,
+    /// Its name as the page draws it (`Controller::drawn`: `sum (mass)`);
+    /// a copy's header line is `name`.
+    pub drawn: String,
     /// `number`, `text`, `time`, `boolean`, or `nested`: its badge.
     #[serde(rename = "type")]
     pub kind: &'static str,
@@ -143,6 +146,7 @@ pub fn read(
                 Field {
                     index,
                     name: info.name.clone(),
+                    drawn: view.drawn(index),
                     kind: crate::table::type_name(info),
                     data_type: crate::nested::type_shown(&info.data_type),
                     hidden: view.is_hidden(index),
@@ -248,7 +252,7 @@ mod tests {
     use seiza_tall_table::{CellValue, TallTablePage};
 
     use super::{MOST_CHARS, PRESS_CHARS, copy_holds_cut, copy_text, field_text, read, text};
-    use crate::group::{Grouping, Key};
+    use crate::group::{Grouping, Key, Summary};
     use crate::view::{Controller, Of, SourceKind, SourceView};
 
     fn view() -> Controller {
@@ -307,7 +311,7 @@ mod tests {
         let json = serde_json::to_string(&row.fields[0]).unwrap();
         assert_eq!(
             json,
-            r#"{"index":2,"name":"mass","type":"number","dataType":"DOUBLE","hidden":false,"value":"83.6","length":4,"cut":false,"whole":false}"#
+            r#"{"index":2,"name":"mass","drawn":"mass","type":"number","dataType":"DOUBLE","hidden":false,"value":"83.6","length":4,"cut":false,"whole":false}"#
         );
     }
 
@@ -449,6 +453,26 @@ mod tests {
         assert_eq!(text(value, 10), (Some("日付日付".into()), 4));
         assert_eq!(text(Some(CellValue::Null), 10), (None, 0));
         assert_eq!(text(None, 10), (None, 0));
+    }
+
+    /// A summary's column is drawn with a space and copied by its name.
+    #[test]
+    fn a_grouped_rows_copy_names_its_columns_as_they_are_typed() {
+        let sum = Summary::Sum("mass".into());
+        let grouping = Grouping::new(vec![Key::column("name")], vec![sum], Vec::new());
+        let made = grouping.columns(view().columns()).unwrap();
+        let source = view().view().source.clone();
+        let view = Controller::made_of(source, &made, Of::Grouping(grouping));
+        let row = read(&view, &Loaded, 0, 0, usize::MAX);
+        let drawn: Vec<_> = row
+            .fields
+            .iter()
+            .map(|field| field.drawn.as_str())
+            .collect();
+        assert!(drawn.contains(&"sum (mass)"), "{drawn:?}");
+        let copied = copy_text(&row, None).unwrap();
+        let names: Vec<_> = copied.lines().next().unwrap().split('\t').collect();
+        assert!(names.contains(&"sum(mass)"), "{names:?}");
     }
 
     #[test]

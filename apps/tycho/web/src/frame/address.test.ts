@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { Address, ALLOW_WAIT_MS, addressOf, canonical, type Clock, FOOTER_NOTE, type Note, OPENS_NOTE, POLL_MS, type Ready, viewOf } from './address.ts';
+import { Address, ALLOW_WAIT_MS, addressOf, canonical, type Clock, FOOTER_NOTE, isAddress, type Note, OPENS_NOTE, POLL_MS, type Ready, viewOf } from './address.ts';
 
 const A = '#https://a.example/one file.parquet';
 const B = '#https://b.example/two.parquet';
@@ -398,4 +398,9 @@ test('listeners hear each change, and nothing for a keep that changes nothing', 
   assert.equal(heard, 1);
   p.address.keep(A);
   assert.equal(heard, 1);
+});
+
+test('an address in the box is told as the app tells one', () => {
+  for (const text of ['https://example.com/a.parquet', '  "http://example.com/a"', '<https://example.com>', '[data](https://example.com/a.parquet)', 'HTTPS:example.com', 's3://bucket/a.parquet', '\ufeffhttps://example.com']) assert.ok(isAddress(text), text);
+  for (const text of ['', 'sort mass_kg', 'filter url = "https://example.com"', 'example.com/a.parquet', 'note: 3', '://a']) assert.ok(!isAddress(text), text);
 });

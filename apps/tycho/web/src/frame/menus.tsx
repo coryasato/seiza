@@ -40,7 +40,7 @@
 import { Drawer } from '@base-ui/react/drawer';
 import { Menu } from '@base-ui/react/menu';
 import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { act, appNow, canvasKeys, copyField, copySelection, fitColumn, focusRow, focusTable, getFind, groupRows, keepValue, openRow, showProfile, subscribeFind } from './core.ts';
+import { act, appNow, canvasKeys, copyField, copySelection, fitColumn, focusRow, focusTable, getFind, getOpenProfile, groupRows, keepValue, openRow, showProfile, subscribeFind } from './core.ts';
 import { Badge, Icon, type IconName } from './icons.tsx';
 import { usePhone } from './log.tsx';
 import { type CellRows, type ColumnFacts, type FrameState, type ReadEditor, subscribePress, type TablePress } from './state.ts';
@@ -213,7 +213,11 @@ function columnItems(column: ColumnFacts, sortable: boolean, groupable: boolean,
   // Where the editor's Escape goes: the column list's row the menu came
   // from, or the table.
   const back = () => (anchor instanceof HTMLElement ? anchor : canvasKeys());
-  const profile: Item[] = [{ icon: 'info', label: 'Show its profile', focuses: true, run: () => showProfile(column.name, file, phone) }];
+  // Not in the column list's own menu while that profile is open there:
+  // the press would change nothing.
+  const open = getOpenProfile();
+  const here = anchor instanceof HTMLElement && open?.file === file && open.column === column.name;
+  const profile: Item[][] = here ? [] : [[{ icon: 'info', label: 'Show its profile', focuses: true, run: () => showProfile(column.name, file, phone) }]];
   // A view of the file's rows alone (`read` is none in a grouping's): a
   // grouping's column named as one of the file's (its count, a spread
   // value) is no column of the file.
@@ -221,7 +225,7 @@ function columnItems(column: ColumnFacts, sortable: boolean, groupable: boolean,
   const reads: Item[][] = sniffed
     ? [[{ icon: 'edit', label: sniffed.text ? 'Read as numbers…' : 'Read as text…', hint: 'CSV', focuses: true, run: () => openReadEditor({ add: { column: column.name, as: sniffed.text ? 'numbers' : 'text' } }, back()) }]]
     : [];
-  if (column.hidden) return [[{ icon: 'eye', label: 'Show', run: () => act(`show ${column.typed}`) }], profile, ...reads];
+  if (column.hidden) return [[{ icon: 'eye', label: 'Show', run: () => act(`show ${column.typed}`) }], ...profile, ...reads];
   const sorts = sortItems(column, sortable);
   return [
     ...(sorts.length ? [sorts] : []),
@@ -241,7 +245,7 @@ function columnItems(column: ColumnFacts, sortable: boolean, groupable: boolean,
       { icon: 'eyeoff', label: 'Hide', run: () => act(`hide ${column.typed}`) },
       { icon: 'columns', label: 'Fit to its values', run: () => fitColumn(column.index) },
     ],
-    profile,
+    ...profile,
     ...reads,
   ];
 }
@@ -292,7 +296,7 @@ function ColumnHead({ column, phone }: { column: ColumnFacts; phone: boolean }) 
   return (
     <div className={`flex items-center gap-2 ${phone ? 'h-10 border-b border-border px-4' : 'px-2.5 pt-1 pb-2'}`}>
       <Badge kind={column.type} />
-      <span className={`min-w-0 truncate font-medium text-foreground ${phone ? 'text-[13.5px]' : 'text-[12.5px]'}`}>{column.name}</span>
+      <span className={`min-w-0 truncate font-medium text-foreground ${phone ? 'text-[13.5px]' : 'text-[12.5px]'}`}>{column.drawn}</span>
       <span className="shrink-0 font-mono text-[10.5px] text-foreground-subtle">{column.dataType}</span>
     </div>
   );
@@ -313,7 +317,7 @@ function CellHead({ column, row, value, phone, place }: { column: ColumnFacts; r
           </span>
         ) : (
           <span className="min-w-0 truncate text-[11.5px] text-foreground-muted tabular-nums">
-            {column.name} · row {(row + 1).toLocaleString('en-US')}
+            {column.drawn} · row {(row + 1).toLocaleString('en-US')}
           </span>
         )}
       </div>
@@ -505,23 +509,23 @@ export function Menus({ state }: { state: FrameState }) {
   const key = current.seq;
   if (current.kind === 'column') {
     const items = columnItems(column, state.tools.unsortable === null, state.tools.groupable, current.anchor, opening ?? 0, phone, state.tools.grouped === null ? state.file.editor : null);
-    if (phone) return <SheetMenu key={key} label={`${column.name}'s menu`} head={<ColumnHead column={column} phone />} items={items} done={done} />;
+    if (phone) return <SheetMenu key={key} label={`${column.drawn}'s menu`} head={<ColumnHead column={column} phone />} items={items} done={done} />;
     return <PopupMenu key={key} head={<ColumnHead column={column} phone={false} />} items={items} anchor={current.anchor} width={236} side={current.fromTable ? 'bottom' : 'right'} done={done} />;
   }
   if (current.kind === 'sort') {
     const items = [sortItems(column, state.tools.unsortable === null)];
-    if (phone) return <SheetMenu key={key} label={`Sort ${column.name}`} head={<ColumnHead column={column} phone />} items={items} done={done} />;
+    if (phone) return <SheetMenu key={key} label={`Sort ${column.drawn}`} head={<ColumnHead column={column} phone />} items={items} done={done} />;
     return <PopupMenu key={key} head={null} items={items} anchor={current.anchor} width={200} side="bottom" done={done} />;
   }
   const spread = current.kind === 'cell' && current.group?.head ? current.group : null;
   const head = <CellHead column={column} row={current.row} value={spread ? spread.value : current.value} phone={phone} place={spread?.head} />;
   if (current.kind === 'field') {
     const items = fieldItems(current.rows, current.row, column.index, current.known, current.cut);
-    if (phone) return <SheetMenu key={key} label={`Row ${current.row + 1}'s ${column.name}`} head={head} items={items} toTable={false} done={done} />;
+    if (phone) return <SheetMenu key={key} label={`Row ${current.row + 1}'s ${column.drawn}`} head={head} items={items} toTable={false} done={done} />;
     return <PopupMenu key={key} head={head} items={items} anchor={current.anchor} width={264} side="bottom" align="end" toTable={false} done={done} />;
   }
   const items = cellItems(current.rows, current.row, column.index, current.cut, current.group);
   const foot = current.group?.foot;
-  if (phone) return <SheetMenu key={key} label={`Row ${current.row + 1}'s ${column.name}`} head={head} foot={foot} items={items} done={done} />;
+  if (phone) return <SheetMenu key={key} label={`Row ${current.row + 1}'s ${column.drawn}`} head={head} foot={foot} items={items} done={done} />;
   return <PopupMenu key={key} head={head} foot={foot} items={items} anchor={current.anchor} width={foot ? 276 : 264} side="bottom" done={done} />;
 }

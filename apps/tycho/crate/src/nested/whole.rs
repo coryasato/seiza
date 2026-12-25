@@ -453,6 +453,7 @@ mod tests {
         Field {
             index,
             name: format!("c{index}"),
+            drawn: format!("c{index}"),
             kind: "nested",
             data_type: data_type.into(),
             hidden: false,

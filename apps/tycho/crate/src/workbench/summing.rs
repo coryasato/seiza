@@ -293,15 +293,29 @@ impl Workbench {
     }
 
     /// The shown view's readout as the status bar draws it.
-    pub(super) fn readout_view(&self) -> Option<ReadoutView> {
+    pub(super) fn readout_view(&self, cx: &App) -> Option<ReadoutView> {
         let Load::Open { view, views, .. } = &self.load else {
             return None;
         };
-        views
-            .shown()
-            .payload
-            .readout
-            .view(view.columns(), |index| view.format_of(index))
+        let readout = &views.shown().payload.readout;
+        // A grouping's columns by the names its headers draw.
+        let mut columns = std::borrow::Cow::Borrowed(view.columns());
+        if view.of().is_some() {
+            for (index, column) in columns.to_mut().iter_mut().enumerate() {
+                column.name = view.drawn(index);
+            }
+        }
+        let mut shown = readout.view(&columns, |index| view.format_of(index))?;
+        shown.cell = readout.one_cell().and_then(|(row, column)| {
+            let (value, _) = self.cell_text(row, column, crate::row::PRESS_CHARS, cx)?;
+            Some(format!(
+                "{}, {}, row {}",
+                value.as_deref().unwrap_or("NULL"),
+                view.drawn(column),
+                crate::dataset::format_count(row + 1)
+            ))
+        });
+        Some(shown)
     }
 }
 

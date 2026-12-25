@@ -6,6 +6,7 @@
   "description": "Reusable JS host bits for seiza apps: bootstrap, COOP/COEP Vite config, placeholder, prerender; perf/ is the shared perf harness.",
   "exports": {
     "./bootstrap": "./src/bootstrap.ts",
+    "./early": "./src/early.ts",
     "./vite": "./src/vite.ts",
     "./placeholder": "./src/placeholder.ts",
     "./prerender": "./src/prerender.ts",

@@ -26,6 +26,12 @@
  * link twice. A view alone is no address asked about.
  */
 
+/** Whether the box's text is an address for the app to read, as
+ *  `crate/src/remote.rs`'s `answer` tells one (a scheme and `://`, or
+ *  `http:` alone), with what a paste leaves around it: the URL row is the
+ *  one Enter acts on then. */
+export const isAddress = (text: string): boolean => /^[\s"'`<\u201c\u2018\u200b-\u200d\u2060\ufeff]*(\[[^\]]*\]\(\s*)?(https?:|[a-z][a-z\d+.-]*:\/\/)/i.test(text);
+
 /** The page's own address after its `#` (`location.hash`) and a write of
  *  it with no history entry (`history.replaceState`); `''` takes it off. */
 export interface Place {

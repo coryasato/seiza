@@ -3,7 +3,7 @@
  * while a file is open, floating over the table's last rows at a desk and
  * at a phone, so nothing moves to make room for it
  * (`docs/DECISIONS.md`, "Scope", 2026-11-29); its words wrap, up to three
- * lines, since its end may be the only word of a change (2026-12-22, "How
+ * lines (at a phone eight, its button on a row under them), since its end may be the only word of a change (2026-12-22, "How
  * a JSONL export says which values…"; Export 17). Its words, its tone, and its
  * button's are the app's (the frame's `notice`); a line of progress
  * ("Filtering…") is the frame's `message`, never here.
@@ -51,10 +51,10 @@ export function Notice({ state }: { state: FrameState }) {
         // Said by the kept views' live region where it's theirs
         // (`KeptNews`), so it isn't heard twice.
         role={notice.quiet ? undefined : notice.tone === 'plain' ? 'status' : 'alert'}
-        className="pointer-events-auto absolute inset-x-5 bottom-[18px] flex items-center gap-2 rounded-lg border border-border-strong bg-surface-raised py-[5px] pr-[5px] pl-3 text-[12.5px] text-foreground shadow-[0_16px_40px_var(--shadow)] max-sm:inset-x-2 max-sm:bottom-2"
+        className="pointer-events-auto absolute inset-x-5 bottom-[18px] flex items-center gap-2 rounded-lg max-sm:flex-wrap max-sm:items-start border border-border-strong bg-surface-raised py-[5px] pr-[5px] pl-3 text-[12.5px] text-foreground shadow-[0_16px_40px_var(--shadow)] max-sm:inset-x-2 max-sm:bottom-2"
       >
-        <Icon name="info" className={`shrink-0 ${TONE[notice.tone]}`} />
-        <span data-notice-text title={notice.text} className="my-[3px] line-clamp-3 min-w-0 flex-1 leading-[18px] text-pretty [overflow-wrap:anywhere]">
+        <Icon name="info" className={`shrink-0 max-sm:mt-[5px] ${TONE[notice.tone]}`} />
+        <span data-notice-text title={notice.text} className="my-[3px] line-clamp-3 min-w-0 flex-1 leading-[18px] max-sm:line-clamp-[8] max-sm:basis-[calc(100%-64px)] text-pretty [overflow-wrap:anywhere]">
           {notice.text}
         </span>
         {notice.button && (
@@ -89,7 +89,7 @@ export function Notice({ state }: { state: FrameState }) {
                     ? () => exportCalls.stopAnswer(true)
                     : openEngine
             }
-            className="flex h-[26px] shrink-0 cursor-pointer items-center rounded-md border border-border-strong bg-surface px-2.5 text-[12.5px] text-foreground outline-none hover:bg-surface-active focus-visible:border-accent disabled:cursor-default disabled:opacity-50 disabled:hover:bg-surface"
+            className="flex h-[26px] shrink-0 cursor-pointer items-center rounded-md border border-border-strong bg-surface px-2.5 max-sm:order-last max-sm:mb-[3px] max-sm:ml-[22px] text-[12.5px] text-foreground outline-none hover:bg-surface-active focus-visible:border-accent disabled:cursor-default disabled:opacity-50 disabled:hover:bg-surface"
           >
             {notice.button}
           </button>

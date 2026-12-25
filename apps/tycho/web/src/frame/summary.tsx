@@ -23,6 +23,8 @@ const SPOKEN_AFTER = 150;
 /** The readout's words, as one line: the head, the counts, and the wait,
  *  then each figure. What the live region says. */
 function said(readout: ReadoutState): string {
+  // One cell: its value, its column, and its row.
+  if (readout.cell) return readout.cell;
   const lead = [readout.head, ...readout.counts, ...(readout.wait ? [readout.wait] : []), ...(readout.ask ? [readout.ask.line] : [])].join(' · ');
   return [lead, ...readout.figures.map((figure) => `${figure.name} ${figure.text}`)].join(', ');
 }

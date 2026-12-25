@@ -80,6 +80,9 @@ popover = ["seiza-tall-table/popover", "tall-table-bridge/popover"]
 # press is published; with `?perf`, `__tallTableIcon(column, name)` sets
 # one column's (`text`, `number`, `time`) or clears it (`null`).
 header-icon = ["seiza-tall-table/header-icon", "tall-table-bridge/header-icon"]
+# A header's own text, for the builds and native tests alone: the host sets
+# none.
+header-text = ["seiza-tall-table/header-text"]
 # The footer row: `?footer` sets the shape's totals before the first frame
 # (a label, each float column's, a long text cut); with `?perf`,
 # `__tallTableFooter(values)` sets, changes, or (`null`) takes it away.

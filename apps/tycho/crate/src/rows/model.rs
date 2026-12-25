@@ -2331,6 +2331,12 @@ impl Model {
                     view.controller
                 );
             }
+            // Nothing is on a table that has drawn no rows.
+            assert!(
+                !machine.rows_to_come()
+                    || (view.table_index.is_none() && view.table_copy.is_none()),
+                "view {at} says its first rows are to come over rows its table has"
+            );
             // The job out is the one running, and builds what's asked.
             let out: Vec<JobId> = machine.job().into_iter().collect();
             let ran: Vec<JobId> = running.iter().map(|(id, _)| **id).collect();

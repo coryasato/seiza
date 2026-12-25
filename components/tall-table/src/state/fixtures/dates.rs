@@ -59,6 +59,8 @@ fn dates_mismatches(control: DateControl) -> Vec<String> {
         // The base's text, for a form the kind doesn't take and a text
         // drawn as written.
         let base = LaidOutColumn {
+            #[cfg(feature = "header-text")]
+            header: gpui_kit::SharedString::default(),
             name: "d".into(),
             x: 0.0,
             width: 400.0,

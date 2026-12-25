@@ -636,8 +636,15 @@ impl Workbench {
             .map_err(|why| why.to_string())?;
         let view = making.view;
         let calls = view.calls();
+        // Opened with filters: none of its source's rows are drawn before
+        // theirs (`crate::rows`, "A view opened with filters").
+        let rows = if view.filters().is_empty() {
+            making.rows
+        } else {
+            0
+        };
         let table =
-            cx.new(|cx| crate::table::new(making.source, open, id, making.rows, calls, engine, cx));
+            cx.new(|cx| crate::table::new(making.source, open, id, rows, calls, engine, cx));
         self.watch_view_table(&table, cx);
         if let Load::Open { views, .. } = &mut self.load
             && let Some(slot) = views.get_mut(id)
@@ -736,9 +743,15 @@ impl Workbench {
         let Load::Open { views, .. } = &mut self.load else {
             return;
         };
-        // Its table starts on every row of its source, with no rows chosen
-        // for every group's rows: its opening asks its state's.
+        // Its table starts on every row of its source, or on none where it
+        // is filtered or is every group's rows: its opening asks its
+        // state's.
         let conditioned = matches!(copy.of(), Some(crate::view::Of::AllRows { .. }));
+        let rows = if conditioned || !copy.filters().is_empty() {
+            0
+        } else {
+            rows
+        };
         let machine = crate::rows::Machine::view(conditioned, remake.is_some());
         let Ok(new) = views.duplicate(id, Slot::new(machine)) else {
             return;

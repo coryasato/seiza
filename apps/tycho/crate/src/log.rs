@@ -284,6 +284,8 @@ pub struct EntryView {
     pub at: f64,
     /// It has a way back.
     pub back: bool,
+    /// Its way back reads the file again: a CSV's, read otherwise then.
+    pub rereads: bool,
     /// The view its step was taken in.
     pub view: ViewId,
     /// A CSV's opening's lines, each with its button.
@@ -306,6 +308,9 @@ pub struct LogView {
     pub revision: u64,
     pub entries: Rc<Vec<EntryView>>,
     pub current: Option<u32>,
+    /// What the current entry's Undo takes back, and what it costs, in
+    /// words ([`Log::undo_words`]); none where there is nothing to undo.
+    pub undo: Option<String>,
 }
 
 impl PartialEq for LogView {
@@ -362,6 +367,9 @@ pub struct Log {
     shown: RefCell<Option<LogView>>,
     /// The export's entry whose stored copy is kept, for "Save again".
     kept: Option<u32>,
+    /// The corrections the open CSV is read with, or being read with
+    /// ([`Log::set_reading`]).
+    reading: crate::read::Corrections,
 }
 
 impl Log {
@@ -380,6 +388,15 @@ impl Log {
             at,
             Some(view.view()),
         );
+    }
+
+    /// The open file is read with `reading` from here: an entry of another
+    /// reading's way back reads the file again.
+    pub fn set_reading(&mut self, reading: crate::read::Corrections) {
+        if self.reading != reading {
+            self.reading = reading;
+            self.changed();
+        }
     }
 
     /// A CSV read on: its rows so far, in every entry's reply that counts
@@ -963,6 +980,36 @@ impl Log {
         }
     }
 
+    /// What `undo` takes back in the shown view, for the current entry's
+    /// button: its step's words, and what it costs where that's more than
+    /// the view's rows (the file read again, the view closed). None where
+    /// it would do nothing here.
+    fn undo_words(&self) -> Option<String> {
+        let undo = self.undo()?;
+        let words = self.entries[self.current_index()?]
+            .words
+            .replace('\n', ", ");
+        Some(match undo {
+            Undo::To(_) => format!("Undo: {words}"),
+            Undo::Read { before, after, .. } => {
+                if self.reading.set_back(&before, &after) == self.reading {
+                    format!("Undo: {words}")
+                } else {
+                    format!("Undo: {words}. The file is read again.")
+                }
+            }
+            Undo::Close { .. } => format!("Undo: {words}. Its view closes."),
+            Undo::There => return None,
+        })
+    }
+
+    /// Whether `view`'s state is of another reading of the file than the
+    /// one it has: its way back reads the file again.
+    fn rereads(&self, view: &ViewState) -> bool {
+        let then = view.source.read.clone().unwrap_or_default();
+        !then.said_since(&self.reading).is_empty()
+    }
+
     /// Where the way back on entry `id` goes. None if it has no state, its
     /// view is closed, or it isn't this file's.
     pub fn back_target(&self, id: u32) -> Option<Target> {
@@ -1175,6 +1222,7 @@ impl Log {
         let entries = &self.entries;
         let closed = &self.closed;
         let kept = self.kept;
+        let undo = self.undo_words();
         self.shown
             .borrow_mut()
             .get_or_insert_with(|| LogView {
@@ -1201,6 +1249,7 @@ impl Log {
                             origin: entry.origin,
                             at: entry.at,
                             back: entry.view.is_some() && !closed.contains(&entry.view_id),
+                            rereads: entry.view.as_ref().is_some_and(|view| self.rereads(view)),
                             view: entry.view_id,
                             said: entry.said.clone(),
                             read: entry
@@ -1215,6 +1264,7 @@ impl Log {
                         .collect(),
                 ),
                 current,
+                undo,
             })
             .clone()
     }
@@ -2720,6 +2770,49 @@ mod tests {
         log.go(&target);
         // From there `undo` is any other: back to the opening.
         assert!(matches!(log.undo(), Some(Undo::To(target)) if target.index == 0));
+    }
+
+    #[test]
+    fn an_entry_of_another_reading_says_its_way_back_reads_the_file_again() {
+        use crate::read::Corrections;
+
+        let mut log = Log::default();
+        let open = file();
+        log.open("quakes.csv", &open, Origin::Drop, 0.0);
+        assert_eq!(log.view().undo, None);
+        let none = Corrections::default();
+        let mut text = none.clone();
+        text.read_as_text("mag");
+        let mut read = open.clone();
+        read.set_read(text.clone());
+        let entry = log.step(
+            Some("read mag as text".into()),
+            "Read mag as text".into(),
+            Reply::Counting,
+            Origin::Typed,
+            1.0,
+            read.view(),
+        );
+        log.reads(entry, none.clone(), text.clone());
+        log.set_reading(text);
+        let shown = log.view();
+        let rereads = |shown: &LogView| {
+            shown
+                .entries
+                .iter()
+                .map(|entry| entry.rereads)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(rereads(&shown), [true, false]);
+        assert_eq!(
+            shown.undo.as_deref(),
+            Some("Undo: Read mag as text. The file is read again.")
+        );
+        // Read back as it was opened: the correction's is the other one.
+        log.go(&log.back_target(log.entries()[0].id).unwrap());
+        log.set_reading(none);
+        assert_eq!(rereads(&log.view()), [false, true]);
+        assert_eq!(log.view().undo, None);
     }
 
     #[test]

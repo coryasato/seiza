@@ -30,6 +30,7 @@ seiza-tall-table = { workspace = true, features = [
     "hide",
     "popover",
     "header-icon",
+    "header-text",
     "sort",
     "find",
     "custom-cells",

@@ -279,7 +279,7 @@ impl<D: TallTableDelegate> TallTableState<D> {
             let text = shown_text(laid_out, value);
             (self.text_width(text.into(), window) + padding + 1.0).ceil()
         };
-        let mut widest = shaped(CellValue::Text(laid_out.name.as_ref().into()));
+        let mut widest = shaped(CellValue::Text(laid_out.header().as_ref().into()));
         // A sortable header's arrow and its gap beside the name (`sort`).
         #[cfg(feature = "sort")]
         if info.sortable {

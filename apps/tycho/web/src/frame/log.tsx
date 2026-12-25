@@ -4,7 +4,8 @@
  * tab is `rowview.tsx`'s): collapsed until the top bar's button opens it
  * (`core.ts`'s `setLogOpen`), each entry's command in Plex Mono (a drag's
  * words in its place), the reply, where it came from and when, and the way
- * back or "current". The entries are the app's (`state.ts`, `LogEntry`):
+ * back or "current" with its Undo, which runs the bar's `undo` and has no
+ * key. The entries are the app's (`state.ts`, `LogEntry`):
  * this draws them and calls `back_to`. At a phone the panel is a sheet
  * over the lower part of the table (Phone 3), Base UI's Drawer, not modal,
  * so the table above stays in reach.
@@ -19,7 +20,7 @@ import { Tabs } from '@base-ui/react/tabs';
 import { type KeyboardEvent, type ReactNode, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import { ColumnList, menuTakes } from './columns.tsx';
 import { EngineTab } from './engine.tsx';
-import { backTo, canvasKeys, exportCalls, getPanelTab, getSheetTab, isLogOpen, type PanelTab, setLogOpen, setPanelTab, setSheetTab, type SheetTab, subscribeLog, subscribePanelTab, subscribeSheetTab } from './core.ts';
+import { act, backTo, canvasKeys, exportCalls, getPanelTab, getSheetTab, isLogOpen, type PanelTab, setLogOpen, setPanelTab, setSheetTab, type SheetTab, subscribeLog, subscribePanelTab, subscribeSheetTab } from './core.ts';
 import { Icon, type IconName } from './icons.tsx';
 import { openReadEditor } from './read.tsx';
 import { RowView } from './rowview.tsx';
@@ -79,7 +80,9 @@ export function TopValues({ values }: { values: TopValue[] }) {
   );
 }
 
-function Entry({ entry, current }: { entry: LogEntry; current: boolean }) {
+/** `undo`: what the current entry's Undo takes back, in the app's words. */
+function Entry({ entry, current, undo }: { entry: LogEntry; current: boolean; undo: string | null }) {
+  const back = entry.rereads ? 'Return to this view: the file is read again' : 'Return to this view';
   return (
     <li
       data-entry={entry.id}
@@ -95,15 +98,29 @@ function Entry({ entry, current }: { entry: LogEntry; current: boolean }) {
           <span data-words className="min-w-0 flex-1 text-[12.5px] leading-[17px] whitespace-pre-wrap text-foreground">{entry.words}</span>
         )}
         {current ? (
-          <span className="shrink-0 rounded px-1.5 py-px text-[10.5px] whitespace-nowrap text-accent select-none bg-accent-tint">current</span>
+          <>
+            <span className="shrink-0 rounded px-1.5 py-px text-[10.5px] whitespace-nowrap text-accent select-none bg-accent-tint">current</span>
+            {undo !== null && (
+              <button
+                type="button"
+                data-undo
+                onClick={() => act('undo')}
+                aria-label={undo}
+                title={undo}
+                className="h-[26px] shrink-0 cursor-pointer rounded-md px-1.5 text-[11.5px] whitespace-nowrap text-foreground-muted select-none hover:bg-surface-raised hover:text-foreground"
+              >
+                Undo
+              </button>
+            )}
+          </>
         ) : (
           entry.back && (
             <button
               type="button"
               data-back
               onClick={() => backTo(entry.id)}
-              aria-label="Return to this view"
-              title="Return to this view"
+              aria-label={back}
+              title={back}
               className="flex size-[26px] shrink-0 cursor-pointer items-center justify-center rounded-md text-foreground-subtle select-none hover:bg-surface-raised hover:text-foreground"
             >
               <Icon name="restore" />
@@ -181,7 +198,7 @@ function LogBody({ log }: { log: FrameState['log'] }) {
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
         <ol ref={list} data-select-all aria-label="Steps" className="m-0 list-none p-0 select-text">
           {log.entries.map((entry) => (
-            <Entry key={entry.id} entry={entry} current={entry.id === log.current} />
+            <Entry key={entry.id} entry={entry} current={entry.id === log.current} undo={entry.id === log.current ? log.undo : null} />
           ))}
         </ol>
       </div>
@@ -356,6 +373,8 @@ function Sheet({ state, open }: { state: FrameState; open: boolean }) {
 export function LogPanel({ state }: { state: FrameState }) {
   const open = useLogOpen();
   const phone = usePhone();
+  // Its column kept while another file opens in the last one's place.
+  if (open && !phone && state.coming !== null) return <aside data-coming-panel="log" aria-hidden="true" className="min-h-0 w-[344px] border-l border-border bg-surface [grid-area:side]" />;
   if (!state.file) return null;
   if (phone) return <Sheet state={state} open={open} />;
   return open ? <SidePanel state={state} /> : null;

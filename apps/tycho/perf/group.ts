@@ -544,7 +544,7 @@ async function wide(page: Page, browser: string, check: Check): Promise<void> {
   const values = await text(page, '#toolbar [data-values]');
   check(
     'group typed: one key and every summary, the values chip a fact (no "Cells", no control)',
-    (await shown(page)).kind === 'group' && SUMMARIES.every((summary) => columns.includes(summary)) && columns[0] === 'orbit' && groups.n !== null && groups.n > 1 && /^Group: orbit$/.test(chips) && values.startsWith('count · sum(mass_kg)') && (await page.locator('#toolbar button[data-values]').count()) === 0,
+    (await shown(page)).kind === 'group' && SUMMARIES.every((summary) => columns.includes(summary)) && columns[0] === 'orbit' && groups.n !== null && groups.n > 1 && /^Group: orbit$/.test(chips) && values.startsWith('count · sum (mass_kg)') && (await page.locator('#toolbar button[data-values]').count()) === 0,
     `${groups.text}; ${chips}; "${values}"; columns ${columns.join(', ')}`,
   );
 

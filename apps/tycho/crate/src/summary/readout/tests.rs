@@ -631,3 +631,35 @@ fn a_remote_read_past_the_line_waits_for_its_press() {
     readout.event(Event::Selected(block(0..4, &[0])));
     assert_eq!(readout.view(&columns, |_| None).unwrap().ask, None);
 }
+
+#[test]
+fn a_sum_is_grouped_where_its_cells_are_not() {
+    let mut readout = Readout::default();
+    readout.event(Event::Selected(block(0..2, &[1])));
+    readout.event(Event::Settled(1));
+    let end = |value| Extreme {
+        column: 1,
+        value: Value::Float(value),
+    };
+    readout.event(Event::Read {
+        ask: 1,
+        summary: Summary {
+            rows: 2,
+            cells: 2,
+            nulls: 0,
+            nonfinite: 0,
+            numbers: 2,
+            times: 0,
+            figures: Figures::Numbers(Numbers {
+                sum: Sum::Float(1_770_180.08),
+                avg: 885_090.04,
+                min: end(1_000.5),
+                max: end(1_769_179.58),
+                columns: vec![1],
+            }),
+        },
+    });
+    let view = readout.view(&columns(), |_| None).unwrap();
+    let texts: Vec<&str> = view.figures.iter().map(|f| f.text.as_str()).collect();
+    assert_eq!(texts, ["1,770,180.08", "885090.04", "1000.5", "1769179.58"]);
+}

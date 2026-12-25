@@ -963,13 +963,26 @@ impl Workbench {
         }
     }
 
+    /// Whether `undo` would read the file again now.
+    pub(super) fn undo_reads(&self) -> bool {
+        let Some(crate::log::Undo::Read { before, after, .. }) = self.log.undo() else {
+            return false;
+        };
+        let current = self.recovering.corrections();
+        current.set_back(&before, &after) != current
+    }
+
     /// The way back on log entry `id` (`crate::frame::back_to`): its state,
     /// current again. It adds no entry; an entry with no state, or of a
-    /// file since replaced, does nothing.
+    /// file since replaced, does nothing. An entry of another reading of
+    /// a CSV reads the file as it was then (`Workbench::back_by_read`).
     pub(crate) fn back_to(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = self.log.back_target(id) else {
             return;
         };
+        if self.back_by_read(&target, window, cx) {
+            return;
+        }
         // No way back is taken while DuckDB is down: refused whole.
         if self.refused_down(cx) {
             return;

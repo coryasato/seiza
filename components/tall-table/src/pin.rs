@@ -224,6 +224,8 @@ mod tests {
             .enumerate()
             .map(|(index, width)| {
                 let column = LaidOutColumn {
+                    #[cfg(feature = "header-text")]
+                    header: gpui_kit::SharedString::default(),
                     name: format!("c{index}").into(),
                     x,
                     width: *width,

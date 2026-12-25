@@ -109,6 +109,7 @@ fn entry(id: u32) -> crate::log::EntryView {
         origin: crate::log::Origin::Typed,
         at: 1_765_000_000_000.0,
         back: true,
+        rereads: true,
         view: 1,
         said: vec![crate::read::Said {
             column: "postal_code".into(),
@@ -150,6 +151,7 @@ fn column() -> ColumnFacts {
     ColumnFacts {
         index: 2,
         name: "mass kg".into(),
+        drawn: "mass kg".into(),
         typed: "\"mass kg\"".into(),
         kind: "number",
         data_type: "DOUBLE".into(),
@@ -282,6 +284,7 @@ fn frame() -> FrameView {
             editor: Some(editor()),
         }),
         busy: Some("url"),
+        coming: Some("launches.parquet".into()),
         ask: Some(AskView::of(&address, crate::remote::Ask::Link)),
         footer: Some(FooterAskView {
             ask: 2,
@@ -323,6 +326,7 @@ fn frame() -> FrameView {
             revision: 1,
             entries: Rc::new(vec![entry(1)]),
             current: Some(1),
+            undo: Some("Undo: Read mag as text. The file is read again.".into()),
         },
         answer: Some(Answer {
             seq: 1,
@@ -378,6 +382,7 @@ fn frame() -> FrameView {
             failed: true,
             waiting: true,
             unbuilt: true,
+            to_come: true,
             rest: Some(RestView {
                 label: "Not rebuilt".into(),
                 note: "Try again".into(),
@@ -507,6 +512,7 @@ fn frame() -> FrameView {
         readout: Some(crate::summary::readout::ReadoutView {
             head: "3 rows · 99 cells".into(),
             steady: "3 rows".into(),
+            cell: Some("Payload, object_type, row 6".into()),
             counts: vec!["16 numbers".into()],
             figures: vec![crate::summary::readout::FigureView {
                 name: "Sum",
@@ -756,6 +762,7 @@ fn others() -> Vec<(&'static str, &'static str, Value)> {
                 fields: vec![crate::row::Field {
                     index: 2,
                     name: "launch_date".into(),
+                    drawn: "launch_date".into(),
                     kind: "time",
                     data_type: "DATE".into(),
                     hidden: true,

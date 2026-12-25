@@ -264,6 +264,9 @@ export default defineConfig(
       // What first paint waits on. DuckDB's bundles and React (`src/main.ts`)
       // load after it and must not be listed here.
       preload: ['tycho_bg.wasm', 'IBMPlexSans-Regular.ttf'],
+      // By a script of the head's, not links: Safari downloads a preloaded
+      // one twice.
+      earlyFetch: true,
       // Every answer but the page's carries the policy for the rest, with
       // the headers beside it, on every server and in `_headers` as on the
       // Worker; the page is answered with its own (`pageInItsState`).

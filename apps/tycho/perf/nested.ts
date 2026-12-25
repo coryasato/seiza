@@ -10,8 +10,9 @@
 // 1. `tree`: the first row's trees as they open (an object's first level, a
 //    short list, numbers as running text with their least and greatest),
 //    then rows 1 to 4 with every twist opened against the file's values (an
-//    object four deep, a list of objects, 768 numbers and "Show all 768", an
-//    empty list beside a NULL, a text past the page's cut); a twist left
+//    object four deep, a list of objects, 768 numbers, "Show all 768" and
+//    "Show less", an empty list beside a NULL, a text past the page's cut);
+//    "Collapse all"; a twist left
 //    open on the next row; each value's copy; a value past the tree's limit
 //    in its line, and its copy; the tree by keyboard.
 // 2. `late`: with the trees' answer held back: the row before, still drawn
@@ -736,6 +737,23 @@ async function tree(page: Page, check: Check, kind: Kind, browser: string): Prom
   await fieldOf(page, 'embedding').locator('[data-nested-more]').click();
   const all = await until(page, () => drawnOf(page, 'embedding'), (drawn) => !drawn.level?.more);
   check('"Show all 768": every number, in order', all.level?.numbers === EMBEDDING.map((n) => n.text).join(', ') && !all.level?.more, `${all.level?.numbers?.split(', ').length} numbers`);
+  // And back: "Show less" in its place, then "Collapse all" on a tree with
+  // levels open inside, each with the focus still in its field and the
+  // field's top in view.
+  const inField = (name: string) =>
+    page.evaluate((name) => {
+      const at = document.activeElement?.closest('[data-field]');
+      return at?.getAttribute('aria-label') === name && at.getBoundingClientRect().top >= document.querySelector('#row-view')!.getBoundingClientRect().top;
+    }, name);
+  const embeddingLabel = await fieldOf(page, 'embedding').getAttribute('aria-label');
+  await fieldOf(page, 'embedding').locator('[data-show-less]').click();
+  const less = await until(page, () => drawnOf(page, 'embedding'), (drawn) => !!drawn.level?.more);
+  check('"Show less" gives back the first numbers and "Show all 768"', less.level?.more === 'Show all 768' && (await inField(embeddingLabel!)) && (await fieldOf(page, 'embedding').locator('[data-show-less]').count()) === 0, `${less.level?.numbers?.split(', ').length} numbers, "${less.level?.more}"`);
+  const inside = fieldOf(page, 'deep');
+  await openAll(page, 'deep');
+  await inside.locator('[data-collapse-all]').click();
+  const closed = await until(page, () => inside.locator('[data-twist][aria-expanded=true]').count(), (n) => n === 1);
+  check('"Collapse all" closes every level but the first, and goes', closed === 1 && (await inside.locator('[data-collapse-all]').count()) === 0 && (await inField((await inside.getAttribute('aria-label'))!)), `${closed} open`);
   // Past the tree's limit.
   await showRow(page, HUGE_ROW);
   const huge = await drawnOf(page, 'huge');

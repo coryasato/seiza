@@ -55,7 +55,9 @@
 //    reply, and the view's count, with the bar open and once it's closed;
 //    the reply is in one live region alone; the next answer replaces it.
 // 9. Another file, chosen from the bar's list, starts the log again: one
-//    entry, its opening, from a pick; the kept answer is cleared.
+//    entry, its opening, from a pick; the kept answer is cleared. Read each
+//    frame meanwhile: the first screen never drawn, the table's place kept;
+//    at a phone too.
 // No console errors, in each browser. Once the sample is open, the first
 // screen's box isn't in the page.
 //
@@ -288,6 +290,46 @@ async function drag(page: Page, from: { x: number; y: number }, to: { x: number;
   }
   await page.mouse.up();
   await page.mouse.move(1, 1);
+}
+
+/** From now on, what stands while another file opens, read each frame: the
+ *  first screen (never), and the table's place (one). */
+const watchComing = (page: Page) =>
+  page.evaluate(() => {
+    const seen = { first: 0, places: [] as string[], names: [] as string[] };
+    (globalThis as { __coming?: typeof seen }).__coming = seen;
+    const read = () => {
+      if (document.querySelector('#first h1')?.getBoundingClientRect().height) seen.first++;
+      const box = document.querySelector('#table-slot')!.getBoundingClientRect();
+      const place = `${box.left},${box.top},${box.width},${box.height}`;
+      if (seen.places.at(-1) !== place) seen.places.push(place);
+      const name = document.querySelector('[data-coming-file]')?.textContent?.trim();
+      if (name && seen.names.at(-1) !== name) seen.names.push(name);
+      requestAnimationFrame(read);
+    };
+    read();
+  });
+
+async function comingSeen(page: Page): Promise<[boolean, string]> {
+  const seen = await page.evaluate(() => (globalThis as { __coming?: { first: number; places: string[]; names: string[] } }).__coming!);
+  return [seen.first === 0 && seen.places.length === 1 && seen.names.every((name) => name.includes('other.csv')), JSON.stringify(seen)];
+}
+
+/** Step 9's frames at a phone, whose toolbar and panels are its own. */
+async function atPhone(page: Page, csv: string): Promise<Outcome[]> {
+  await waitMark(page, 'tycho:engine-locked', 0, TIMEOUT);
+  await page.click('#first [data-action=sample]');
+  await viewWhere(page, "v.source.kind === 'sample'", TIMEOUT);
+  await page.waitForSelector('#toolbar', { timeout: STEP });
+  await page.keyboard.press(`${MOD}+K`);
+  await focusWhere(page, 'bar');
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser', { timeout: STEP }), page.click('#command-bar [data-action=pick]')]);
+  await watchComing(page);
+  await chooser.setFiles(csv);
+  const opened = await viewWhere(page, "v.source.kind === 'csv'", TIMEOUT);
+  await page.waitForSelector('#toolbar', { timeout: STEP });
+  const [still, detail] = await comingSeen(page);
+  return [{ what: 'at a phone, the workbench stays in place while another file opens', ok: opened !== null && still, detail }];
 }
 
 async function run(page: Page, csv: string): Promise<Outcome[]> {
@@ -741,6 +783,7 @@ async function run(page: Page, csv: string): Promise<Outcome[]> {
   await page.keyboard.press(`${MOD}+K`);
   await focusWhere(page, 'bar');
   const [chooser] = await Promise.all([page.waitForEvent('filechooser', { timeout: STEP }), page.click('#command-bar [data-action=pick]')]);
+  await watchComing(page);
   await chooser.setFiles(csv);
   const csvView = await viewWhere(page, "v.source.kind === 'csv'", TIMEOUT);
   const fresh = await logWhere(page, (entries) => entries.length === 1 && entries[0]!.origin === 'pick');
@@ -749,6 +792,7 @@ async function run(page: Page, csv: string): Promise<Outcome[]> {
     csvView !== null && fresh.length === 1 && fresh[0]!.command === `open ${csvView.source.name}` && fresh[0]!.origin === 'pick' && fresh[0]!.current,
     `${fresh.length} entries: ${showEntry(fresh[0])}`,
   );
+  check('the workbench stays in place while it opens', ...(await comingSeen(page)));
   const afterOpen = await keptWhere((k) => k.command === null && k.reply === '');
   check('another file clears the kept answer', afterOpen?.command === null && afterOpen.reply === '' && afterOpen.rows === null, JSON.stringify(afterOpen));
   return outcomes;
@@ -791,6 +835,13 @@ try {
       });
       await page.goto(url.href);
       outcomes = await run(page, csv);
+      const phone = await (await browser.newContext({ viewport: { width: 390, height: 844 } })).newPage();
+      phone.on('pageerror', (error) => errors.push(error.message));
+      phone.on('console', (message) => {
+        if (message.type() === 'error') errors.push(message.text());
+      });
+      await phone.goto(url.href);
+      outcomes.push(...(await atPhone(phone, csv)));
     } catch (error) {
       outcomes.push({ what: 'the run finished', ok: false, detail: error instanceof Error ? error.message.split('\n')[0]! : String(error) });
     } finally {

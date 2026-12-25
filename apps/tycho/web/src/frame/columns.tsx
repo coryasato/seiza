@@ -51,7 +51,7 @@ export const useColumnsOpen = (): boolean => useSyncExternalStore(subscribeColum
 /** The columns whose name holds `query`, case aside. */
 const matching = (columns: ColumnFacts[], query: string): ColumnFacts[] => {
   const needle = query.trim().toLowerCase();
-  return needle ? columns.filter((column) => column.name.toLowerCase().includes(needle)) : columns;
+  return needle ? columns.filter((column) => column.name.toLowerCase().includes(needle) || column.drawn.toLowerCase().includes(needle)) : columns;
 };
 
 function Search({ value, onChange, placeholder, tall }: { value: string; onChange: (value: string) => void; placeholder: string; tall?: boolean }) {
@@ -87,10 +87,10 @@ export function ShowHideList({ columns }: { columns: ColumnFacts[] }) {
         {matching(columns, query).map((column) => (
           <li key={column.index} data-column={column.index} className="flex h-7 items-center gap-2 pl-1.5">
             <Badge kind={column.type} />
-            <span title={column.name} className={`min-w-0 flex-1 truncate text-[12.5px] ${column.hidden ? 'text-foreground-subtle' : 'text-foreground'}`}>{column.name}</span>
+            <span title={column.drawn} className={`min-w-0 flex-1 truncate text-[12.5px] ${column.hidden ? 'text-foreground-subtle' : 'text-foreground'}`}>{column.drawn}</span>
             <button
               type="button"
-              aria-label={`${column.hidden ? 'Show' : 'Hide'} ${column.name}`}
+              aria-label={`${column.hidden ? 'Show' : 'Hide'} ${column.drawn}`}
               onClick={() => act(`${column.hidden ? 'show' : 'hide'} ${column.typed}`)}
               className={`flex size-[26px] shrink-0 cursor-pointer items-center justify-center rounded-md hover:bg-surface-raised ${column.hidden ? 'text-accent' : 'text-foreground-subtle hover:text-foreground'}`}
             >
@@ -288,7 +288,7 @@ function Profile({ id, column, profile, unsortable, row }: { id: string; column:
   // press for a moment (`hold.ts`); the press names the ask it answers.
   const pressable = usePressable(profile?.ask?.ask ?? null);
   return (
-    <div id={id} role="region" aria-label={`${column.name}'s profile`} aria-busy={profile?.reading ?? true} data-profile={column.name} data-stage={profile?.stage ?? 'none'} className="flex flex-col gap-2.5 border-b border-border bg-surface-raised px-3 pt-2.5 pb-3">
+    <div id={id} role="region" aria-label={`${column.drawn}'s profile`} aria-busy={profile?.reading ?? true} data-profile={column.name} data-stage={profile?.stage ?? 'none'} className="flex flex-col gap-2.5 border-b border-border bg-surface-raised px-3 pt-2.5 pb-3">
       <div className="flex items-baseline justify-between gap-2 text-[10.5px] text-foreground-subtle">
         <span className="shrink-0 font-mono">{column.dataType}</span>
         <span data-line className={`min-w-0 text-right ${profile?.error ? 'text-error' : ''}`}>
@@ -359,7 +359,7 @@ function Profile({ id, column, profile, unsortable, row }: { id: string; column:
             <FootButton icon="eyeoff" label="Hide" onPress={() => act(`hide ${column.typed}`)} />
           </>
         )}
-        <FootButton icon="more" label="More" title={`More: ${column.name}'s menu`} iconOnly onPress={(button) => openColumnMenu(column.index, button)} />
+        <FootButton icon="more" label="More" title={`More: ${column.drawn}'s menu`} iconOnly onPress={(button) => openColumnMenu(column.index, button)} />
       </div>
     </div>
   );
@@ -395,7 +395,7 @@ function ColumnRow({ column, open, file, share, profile, unsortable, focusAsk }:
     rowRef.current.focus({ preventScroll: true });
     keepInSight(rowRef.current);
   }, [focusAsk]);
-  const label = [column.name, column.hidden ? 'hidden' : share].filter(Boolean).join(', ');
+  const label = [column.drawn, column.hidden ? 'hidden' : share].filter(Boolean).join(', ');
   return (
     <li
       ref={itemRef}
@@ -420,7 +420,7 @@ function ColumnRow({ column, open, file, share, profile, unsortable, focusAsk }:
         className={`group flex h-7 w-full cursor-pointer items-center gap-2 pr-2.5 pl-3 text-left outline-none hover:bg-surface-raised focus-visible:bg-surface-raised focus-visible:shadow-[inset_2px_0_0_var(--accent)] ${open ? 'bg-surface-raised' : ''}`}
       >
         <Badge kind={column.type} />
-        <span title={column.name} className={`min-w-0 flex-1 truncate text-[12.5px] ${column.hidden ? 'text-foreground-subtle' : 'text-foreground'}`}>{column.name}</span>
+        <span title={column.drawn} className={`min-w-0 flex-1 truncate text-[12.5px] ${column.hidden ? 'text-foreground-subtle' : 'text-foreground'}`}>{column.drawn}</span>
         {column.hidden ? (
           <Icon name="eyeoff" size={12} className="text-foreground-subtle" />
         ) : (
@@ -525,6 +525,8 @@ function panelKeys(event: KeyboardEvent<HTMLElement>): void {
 /** The left panel, at a wide page while a file is open and it's opened. */
 export function ColumnsPanel({ state }: { state: FrameState }) {
   const open = useColumnsOpen();
+  // Its column kept while another file opens in the last one's place.
+  if (open && state.coming !== null) return <aside data-coming-panel="columns" aria-hidden="true" className="min-h-0 w-[264px] border-r border-border bg-surface [grid-area:cols] max-sm:hidden" />;
   if (!state.file || !open) return null;
   return (
     <aside

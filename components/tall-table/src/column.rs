@@ -64,6 +64,9 @@ pub struct TallTableColumn {
     /// The icon at its header's start (`header-icon`).
     #[cfg(feature = "header-icon")]
     pub(crate) icon: Option<crate::HeaderIcon>,
+    /// What its header draws where that isn't its name (`header-text`).
+    #[cfg(feature = "header-text")]
+    pub(crate) header_text: Option<SharedString>,
 }
 
 /// A set width's least and most, unless a column sets its own (`resize`):
@@ -112,7 +115,29 @@ impl TallTableColumn {
             hidden: false,
             #[cfg(feature = "header-icon")]
             icon: None,
+            #[cfg(feature = "header-text")]
+            header_text: None,
         }
+    }
+
+    /// Draws its header as `text` (`header-text`), its name still what the
+    /// host knows it by: a copy's header line, a sort, and a find read the
+    /// name. Its width is estimated, and fitted, for `text`.
+    #[cfg(feature = "header-text")]
+    pub fn header_text(self, text: impl Into<SharedString>) -> Self {
+        Self {
+            header_text: Some(text.into()),
+            ..self
+        }
+    }
+
+    /// What its header draws: its text if it was given one, else its name.
+    pub(crate) fn header(&self) -> &SharedString {
+        #[cfg(feature = "header-text")]
+        if let Some(text) = &self.header_text {
+            return text;
+        }
+        &self.name
     }
 
     /// The icon at its header's start (`header-icon`): none unless set.
@@ -410,6 +435,9 @@ impl CellKind {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct LaidOutColumn {
     pub(crate) name: SharedString,
+    /// What its header draws ([`TallTableColumn::header`]; `header-text`).
+    #[cfg(feature = "header-text")]
+    pub(crate) header: SharedString,
     pub(crate) x: f32,
     pub(crate) width: f32,
     pub(crate) kind: CellKind,
@@ -429,6 +457,16 @@ pub(crate) struct LaidOutColumn {
     /// column before it.
     #[cfg(feature = "hide")]
     pub(crate) hidden: bool,
+}
+
+impl LaidOutColumn {
+    /// What its header draws.
+    pub(crate) fn header(&self) -> &SharedString {
+        #[cfg(feature = "header-text")]
+        return &self.header;
+        #[cfg(not(feature = "header-text"))]
+        &self.name
+    }
 }
 
 /// `columns`, laid out in index order, put in `order` (`order[place]` the
@@ -570,7 +608,7 @@ fn column_layout(
     if let Some(set) = column.set_width(sizes) {
         return (sizes.set(f32::from(set)), kind);
     }
-    let name = sizes.estimate(column.name.chars().count() as f32);
+    let name = sizes.estimate(column.header().chars().count() as f32);
     #[cfg(feature = "sort")]
     let name = if column.sortable {
         name + sort_room
@@ -619,6 +657,8 @@ pub(crate) fn layout_columns(
                 .max(1.0) as usize;
             let laid_out = LaidOutColumn {
                 name: column.name.clone(),
+                #[cfg(feature = "header-text")]
+                header: column.header().clone(),
                 x,
                 width,
                 kind,
@@ -692,6 +732,36 @@ mod tests {
         };
         assert_eq!(width("f"), 120.0);
         assert_eq!(width("a long column name"), 159.0);
+    }
+
+    /// A header given a text is estimated for it and draws it, its name
+    /// left as it was.
+    #[cfg(feature = "header-text")]
+    #[test]
+    fn a_header_text_is_laid_out_in_its_names_place() {
+        let laid = |column: TallTableColumn| {
+            layout_columns(
+                &[column],
+                8.4,
+                #[cfg(feature = "sort")]
+                30.0,
+                #[cfg(feature = "format")]
+                &[0.0; 7],
+                Sizes::base(),
+            )
+            .0
+            .remove(0)
+        };
+        let plain = laid(TallTableColumn::new(
+            "a long column name",
+            ColumnKind::Float,
+        ));
+        assert_eq!(plain.header(), "a long column name");
+        let given =
+            laid(TallTableColumn::new("f", ColumnKind::Float).header_text("a long column name"));
+        assert_eq!(given.name, "f");
+        assert_eq!(given.header(), "a long column name");
+        assert_eq!(given.width, plain.width);
     }
 
     /// A column with an icon counts its badge and gap in its name's
