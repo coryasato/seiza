@@ -2510,3 +2510,12 @@ Results: no results note (Tycho records no measurements).
 - **No value was wrong.** What was left for a person was order, width, and words: which control answers first, what a disabled button seems to mean, what a pasted address should do next.
 
 Results: no results note (Tycho records no measurements).
+
+## M42 part D, second session: the short list, and the checks left by hand (2026-12-24)
+
+**Surprises:**
+- **A fault filed as headless Chromium's was in a visitor's Chrome.** The canvas's size misreported under an emulated pixel ratio was a rule of the perf harness, worked round in its scripts. The device toolbar does the same in a real window, and every check at a phone's width ran at a ratio of 1, where the two agree.
+- **The shape of what doesn't answer named the cause.** A dead area read as something lying over the table; that it was live in one corner, by the same share across and down, was a ratio.
+- **A console's warning held a cost no check counts.** "Preloaded but not used" is twice the wasm in Safari. The page's weight before first paint is summed from the build's files, and a preload was only ever timed in Chromium; neither sees what a browser asks for.
+
+Results: no results note (Tycho records no measurements).
