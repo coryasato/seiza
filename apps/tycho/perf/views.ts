@@ -12,6 +12,9 @@
 // 3. A row's menu: Rename (a field in its row), Move up and Move down
 //    (each disabled at its end, saying why), and Close, a log entry saying
 //    which view is shown.
+//    A new view, and the bar opened before its table is given the focus:
+//    the bar keeps the keys, and its line; a press on the table still
+//    closes it.
 // 4. `group orbit count` typed: the bar's foot names the view it reads
 //    before Enter; the group editor's line names it too.
 // 5. `duplicates jcat`: its view is in the list at once; nothing repeats,
@@ -29,6 +32,8 @@
 //    index and its copy with no Close; a grouping's view with Close, which
 //    closes it; no collapse button in the panel. The haze's token `--veil`
 //    is set in both themes, and differs.
+// 8. Tab from the bar to the table's field, a tab stop: the bar closes and
+//    the table has the keys.
 // At 390×760 with touch: the top bar's views button opens the list with
 // the same foot, and the panels' sheet has an Engine tab.
 // No console errors.
@@ -212,9 +217,35 @@ async function wide(page: Page, _browser: string, check: Check): Promise<void> {
   const closed = await entryWith(page, /Closed the view "Payloads"/);
   list = await views(page);
   check('Close is in the menu, and a log entry', /Closed the view "Payloads"/.test(closed) && /Showing "/.test(closed) && (await page.locator('#views [aria-label^="Close "]').count()) === 0, closed.trim());
-  await rowMenu(page, third);
-  await menuItem(page, 'Close').click();
-  await viewCount(page, 1);
+  // A new view, and the bar opened in the task its item is pressed in: the
+  // table's focus lands a frame or more later, on a bar already open. (A
+  // switch to a view already drawn moves no focus on the page.)
+  await page.click(`${LIST} [data-new-view]`);
+  await page.waitForFunction(() => !!document.activeElement?.closest('[data-plus-menu]'), null, { timeout: STEP });
+  const took = await page.evaluate(
+    () =>
+      new Promise<boolean>((resolve) => {
+        document.querySelector('body > textarea')!.addEventListener('focus', () => setTimeout(() => resolve(true)), { once: true }); // wait: fixed, the task that moved the focus over
+        setTimeout(() => resolve(false), 5000); // wait: deadline
+        document.querySelectorAll<HTMLElement>('[data-plus-menu] [role=menuitem]')[3]!.click();
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, cancelable: true }));
+      }),
+  );
+  await page.keyboard.type('jump 5');
+  const kept = await page.evaluate(() => {
+    const input = document.querySelector<HTMLInputElement>('#command-bar [role=combobox]');
+    return { line: input?.value ?? null, focused: !!input && document.activeElement === input };
+  });
+  check("the bar opened as a new view's focus lands keeps the keys and its line", took && kept.focused && kept.line === 'jump 5', `focus given to the table meanwhile: ${took}; ${JSON.stringify(kept)}`);
+  await page.locator('#table-slot canvas').click({ position: { x: 300, y: 600 } });
+  const left = await page.waitForSelector('#command-bar', { state: 'detached', timeout: STEP }).then(() => page.waitForFunction(() => document.activeElement?.matches('body > textarea'), null, { timeout: STEP })).then(() => true, () => false);
+  check("…and a press on the table closes it, the keys the table's", kept.focused && left, `closed, the table focused: ${left}`);
+  for (const { id } of (await views(page)).slice(1)) {
+    const left = (await views(page)).length - 1;
+    await rowMenu(page, id);
+    await menuItem(page, 'Close').click();
+    await viewCount(page, left);
+  }
 
   // 4. The view a new one reads, in the bar's foot and the editor's line.
   await type(page, 'group orbit count');
@@ -345,6 +376,21 @@ async function wide(page: Page, _browser: string, check: Check): Promise<void> {
   await page.waitForFunction((theme) => document.documentElement.dataset.theme !== theme, one[0], { timeout: STEP });
   const other = await veil();
   check("the haze's token is set in both themes", one[1] !== '' && other[1] !== '' && one[1] !== other[1], `${one[0]}: ${one[1]}; ${other[0]}: ${other[1]}`);
+
+  // 8. Tab from the bar to the table's field, a tab stop of its own: the
+  // stops between them are taken out, since each browser has its own (Safari
+  // skips buttons, the others stop at a list that scrolls). Last, as the page is left so.
+  await page.keyboard.press(`${MOD}+K`);
+  await page.waitForFunction(() => !!document.activeElement?.closest('#command-bar'), null, { timeout: STEP });
+  await page.evaluate(() => {
+    for (const stop of document.querySelectorAll<HTMLElement>('body *')) if (stop !== document.activeElement && !stop.matches('body > textarea')) stop.tabIndex = -1;
+  });
+  await page.keyboard.press('Tab');
+  const tabbed = await page
+    .waitForFunction(() => !document.querySelector('#command-bar') && document.activeElement?.matches('body > textarea'), null, { timeout: 3000 })
+    .then(() => true, () => false);
+  const on = await page.evaluate(() => `${document.querySelector('#command-bar') ? 'the bar open' : 'the bar closed'}, focus on ${document.activeElement?.tagName}`);
+  check('Tab from the bar to the table closes the bar and gives the table the keys', tabbed, on);
 }
 
 async function phone(page: Page, _browser: string, check: Check): Promise<void> {

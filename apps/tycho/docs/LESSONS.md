@@ -2529,3 +2529,12 @@ Results: no results note (Tycho records no measurements).
 - **A check of "the last press wins" passes whoever wins, if two presses ask one thing.** The three ways back it presses each ask for a different reading, and the first of the log's two entries with the same words had no way back at all: its read had been replaced.
 
 Results: no results note (Tycho records no measurements).
+
+## Bugs, session C: focus, and the checks that fail on a busy machine (2026-12-25)
+
+**Surprises:**
+- **The step that failed under load tested nothing when it passed.** Allow is `aria-disabled` while a link's ask holds it, and Playwright's `click()` waits for that to end: on an idle machine it gave up at 300 ms with no click sent, and on a busy one it clicked just past the hold, where Allow is right to answer. The guess in the plan (a click sent late) had the time right and the reason wrong.
+- **The click, once it landed, found a fault.** It was refused, and it moved the focus onto Allow, where the next Enter would have been the yes.
+- **A switch to a view already drawn moves no focus on the page.** The race was written down as any switch's; the first step written for it saw no focus land in five seconds. It takes a table not yet drawn (a new view) or a popup's close.
+
+Results: no results note (Tycho records no measurements).

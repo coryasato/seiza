@@ -1304,9 +1304,25 @@ async function nested(page: Page, check: Check): Promise<void> {
   // The twists kept on the next row, by their path; the head names the new
   // row while the last one is still drawn, faded.
   await page.click('#log [data-row-step=next]');
-  await page.waitForFunction(() => document.querySelector('[data-row-head]')?.textContent === 'Row 2' && !document.querySelector('[data-nested-reading]') && /seats\s+1\s/.test((document.querySelector('#row-view [data-field][aria-label^=deep]') as HTMLElement | null)?.innerText ?? ''), null, { timeout: STEP }).catch(() => null);
+  // Its values late, after "Reading…" was drawn, its tree lands closed so
+  // nothing moves: pressed open, its inner levels are as they were left.
+  await page.waitForFunction(
+    () => {
+      const field = document.querySelector<HTMLElement>('#row-view [data-field][aria-label^=deep]');
+      const landed = !!field?.querySelector('[data-twist=own][aria-expanded=false]') || /seats\s+1\s/.test(field?.innerText ?? '');
+      return document.querySelector('[data-row-head]')?.textContent === 'Row 2' && !document.querySelector('[data-nested-reading]') && landed;
+    },
+    null,
+    { timeout: STEP },
+  );
+  const shut = deepField.locator('[data-twist=own][aria-expanded=false]');
+  const late = (await shut.count()) > 0;
+  if (late) {
+    await shut.click();
+    await deepField.locator('[data-twist=own][aria-expanded=true]').waitFor({ timeout: STEP });
+  }
   const kept = ((await rowFields(page))['deep'] ?? '').replace(/\s+/g, ' ');
-  check("the next row's tree opens where the last one was left", /seats 1 regions 1 item 0 "eu"/.test(kept), kept);
+  check("the next row's tree opens where the last one was left", /seats 1 regions 1 item 0 "eu"/.test(kept), `${late ? 'landed late, pressed open; ' : ''}${kept}`);
   // A copy writes what the cell shows.
   const before = (await copied(page)).length;
   await pressAt(page, await activate(page, 'calls', 0), { button: 'right' });
@@ -1475,13 +1491,11 @@ async function share(page: Page, item: string): Promise<void> {
   await page.click(`#share [data-share=${item}]`);
 }
 
-/** Share closed, and the table's focus landed: its close focuses the table
- *  at GPUI's next frame, which closes a bar opened before it (the open
- *  question "A view switch's focus", `PLAN.md`). */
+/** Share closed. The focus it gives the table may land after the bar opens,
+ *  which keeps the keys (`bar.tsx`). */
 async function closeShare(page: Page): Promise<void> {
   await page.keyboard.press('Escape');
   await page.waitForSelector('#share', { state: 'hidden', timeout: STEP });
-  await page.waitForFunction(() => document.activeElement?.tagName === 'TEXTAREA', null, { timeout: STEP });
 }
 
 async function exportScenario(page: Page, check: Check): Promise<void> {

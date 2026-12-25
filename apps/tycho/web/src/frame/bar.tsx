@@ -18,7 +18,7 @@ import { type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useMemo
 import sample from 'virtual:tycho-sample';
 import { isAddress } from './address.ts';
 import { AskPanel, FooterAskPanel } from './ask.tsx';
-import { appNow, boxHydrated, closeBar, commandOf, dismissAsk, focusTable, getOpenAsked, isBarOpen, modKey, openBar, sendCommand, setFirstAsk, subscribeBar, subscribeBarSeed, subscribeOpenAsked, takeBarSeed } from './core.ts';
+import { appNow, boxHydrated, canvasKeys, closeBar, commandOf, dismissAsk, focusTable, getOpenAsked, isBarOpen, modKey, openBar, sendCommand, setFirstAsk, subscribeBar, subscribeBarSeed, subscribeOpenAsked, takeBarSeed } from './core.ts';
 import { Badge, Icon, type IconName } from './icons.tsx';
 import { LinkBlock, pressBlock, shownBlock } from './link.tsx';
 import { TopValues } from './log.tsx';
@@ -773,22 +773,45 @@ export function TopBarCommand({ state }: { state: FrameState }) {
   }, []);
 
   // Opened: its input takes the keys. A press outside, or focus leaving
-  // it, closes it and leaves focus where it went.
+  // it, closes it and leaves focus where it went. Focus that a script moves
+  // to the canvas's input (a press on the table has closed the bar by then)
+  // is a new view's or a closed popup's, landing a frame after the bar
+  // opened: the bar takes it back, its line and caret kept. That input is a
+  // tab stop too, so a Tab there, or a screen reader's move, closes the bar.
   useEffect(() => {
     if (!open) return;
     panel.current?.querySelector<HTMLInputElement>('[role=combobox]')?.focus();
     const outside = (event: PointerEvent) => {
       if (!panel.current?.contains(event.target as Node)) closeBar('none');
     };
+    let tabbing = false;
+    const tab = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Tab') return;
+      // The focus it moves is moved before the next task.
+      tabbing = true;
+      setTimeout(() => (tabbing = false));
+    };
     const away = (event: FocusEvent) => {
       const to = event.relatedTarget as Node | null;
-      if (to && !panel.current?.contains(to)) closeBar('none');
+      if (to && to === canvasKeys() && !tabbing) {
+        // A microtask waits for the script that moves the focus to end (GPUI
+        // may be mid-frame), so the move is over by then; it runs before a
+        // move of the browser's own is.
+        const from = event.target as HTMLElement;
+        queueMicrotask(() => {
+          if (!isBarOpen() || panel.current?.contains(document.activeElement)) return;
+          if (from.isConnected && document.activeElement === to) from.focus({ preventScroll: true });
+          else closeBar('none');
+        });
+      } else if (to && !panel.current?.contains(to)) closeBar('none');
     };
     const node = panel.current;
     document.addEventListener('pointerdown', outside, true);
+    node?.addEventListener('keydown', tab, true);
     node?.addEventListener('focusout', away);
     return () => {
       document.removeEventListener('pointerdown', outside, true);
+      node?.removeEventListener('keydown', tab, true);
       node?.removeEventListener('focusout', away);
     };
   }, [open]);

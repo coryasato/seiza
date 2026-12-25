@@ -88,7 +88,7 @@ What's next for Tycho: milestone status, the next milestone's "done when" checks
 
 ## Active milestone
 
-None. Next are the three sessions of "Bugs" below, C, then B and A; then the roadmap's head, "Mutation testing, a module a session", which opens once all three are on master.
+None. Next are the two sessions of "Bugs" below, B and A; then the roadmap's head, "Mutation testing, a module a session", which opens once both are on master.
 
 ---
 
@@ -166,17 +166,16 @@ Built locally; production stays as deployed until its last item. The order is de
 
 Found outside a milestone's diff, or asked and now to be settled, and left for a session of their own: each is confirmed, fixed or decided, and checked there, then leaves this list (its fix in `docs/LESSONS.md` if it surprised, its decision in `docs/DECISIONS.md`). Grouped by session; a new one joins the group it fits, or its own by its importance.
 
-**All three come before the mutation testing** (sorted with "Open questions" 2026-12-25; `docs/DECISIONS.md`, "Scope"). None changes a module it covers: a session that finds it must says so here, and that module's mutation session waits for it.
+**Both come before the mutation testing** (sorted with "Open questions" 2026-12-25; `docs/DECISIONS.md`, "Scope"). None changes a module it covers: a session that finds it must says so here, and that module's mutation session waits for it.
 
 **The order,** the owner starting each session by hand:
 
 | Step | Session | Where | Waits for |
 |---|---|---|---|
-| 1 | C. Focus, and the checks that fail on a busy machine | master | Nothing. First, since the sessions side by side are what makes those checks fail |
-| 2 | B. Export | master | C |
-| 2, beside B | A. Opening a CSV: its fix (A1) | a worktree from C's commit | C |
-| 3 | A. Opening a CSV: its timing (A2) | the same worktree | B done, and the machine quiet |
-| 4 | Mutation testing, the ledger first | master | A and B merged |
+| 1 | B. Export | master | Nothing |
+| 1, beside B | A. Opening a CSV: its fix (A1) | a worktree from master | Nothing |
+| 2 | A. Opening a CSV: its timing (A2) | the same worktree | B done, and the machine quiet |
+| 3 | Mutation testing, the ledger first | master | A and B merged |
 
 **The machine is shared with another project,** so:
 - Two Tycho sessions at once at most, and one worktree. If the machine is short of memory, A waits for B: only the time is lost.
@@ -185,14 +184,9 @@ Found outside a milestone's diff, or asked and now to be settled, and left for a
 - A check that fails while the other session works is run again alone before it's read as a fault.
 - B and A share no code file. Both write in this file, `README.md`, and `docs/`: B commits first, then A's worktree is rebased.
 
-### Session C. Focus, and the checks that fail on a busy machine
+### In no session yet
 
-Files: `web/src/frame/bar.tsx`, `perf/jsonl.ts`, `perf/remote.ts`; `crate/src/workbench/viewing.rs` only if the focus is mended in the app.
-
-- **A view switch's focus.** A switch (the views list, New view, a close of the shown view) focuses its table, but the page's focus moves to GPUI's hidden input only at GPUI's next frame, which builds answering hold back past 100 ms: a command bar opened within it closes as that frame lands (its `focusout`), its line going to the table (found in M19 as F5, where the check's own wait was the fix). Rare and seen, nothing run in secret. Met again 2026-12-14 by `perf/remote.ts`'s `held` in Chromium, 3 runs of 5 (M33's A3): Escape closing Share's popover, then `export csv` typed into the bar, the line lost to the table's focus, no export asked. Met again 2026-12-20 (M37's F2), 5 runs of 8, traced: the bar open, then closed before its line was typed, focus in GPUI's input; the check now waits for that focus to land after Share closes (0 of 11 after). Two ways, each with a cost: the bar keeping its focus against GPUI's input for a moment after it opens (a press on the table still closes it, so the rule blurs only for focus that moved by itself), or the workbench not focusing the table while the page's focus is in the bar, which the page would have to tell the app. Asked 2026-12-02.
-  **To do, proposed:** the first way, in the page alone: the bar stays open when focus leaves it for GPUI's input with no press behind it. A step that opens the bar as a view switch's frame is held back fails before the fix, and `remote`'s `held` loses the wait it was given for this.
-- **`just tycho jsonl`'s "the next row's tree opens where the last one was left" fails when the row's nested values land late** (found 2026-12-23: 9 of 12 runs in Chromium with four at once, 0 of 4 alone). A tree that lands after "Reading…" was drawn is closed on purpose, so nothing moves (`DrawnRow.shut`, `web/src/frame/nested.tsx`), and the step wants it open (`perf/jsonl.ts`, `nested`), its wait's timeout swallowed. Proposed: where the tree landed closed, the step presses it open, then holds its inner levels to what was left open.
-- **`just tycho remote --only links`' "Enter and a click as it draws answer nothing" fails in Firefox when the machine is loaded, and the steps after it with it** (found 2026-12-23: 2 of 4 runs with two or three other checks beside it, once on a build without that day's change; 0 of 4 alone; again 2026-12-25, `big` in Firefox with it, 0 of 3 alone). A link's ask takes no press for its first 500 ms (`ask.tsx`, `LINK_HELD_FOR`), and the step's click is sent whenever the machine gets to it, up to 300 ms after two key presses: likely past the hold, so Allow answers as it should. Not confirmed. Proposed: the step reads when the ask was drawn and when its click landed, and judges only a click inside the hold.
+- **`just tycho jsonl`'s "DuckDB stopped after the load: back by itself" waits out its 5 minutes when the machine is loaded** (found 2026-12-25: once in Chromium at a load average near 40, 0 of 3 alone). Likely, not traced: a file whose first open took over 3 s is a slow one, which waits for the offer's press (`recovery::SLOW_OPEN_MS`), and the step presses nothing (`perf/jsonl.ts`, `views`). Proposed: the step reads which of the two it was given, and presses the offer where it's drawn.
 
 ### Session B. Export
 

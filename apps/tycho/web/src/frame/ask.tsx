@@ -151,6 +151,9 @@ export function AskPanel({ ask, foot, back, link }: { ask: AskState; foot: boole
             type="button"
             data-ask-allow=""
             aria-disabled={pressable && !allowing ? undefined : true}
+            // Held, a click moves no focus here either, or the next Enter
+            // would be its answer.
+            onMouseDown={(event) => !pressable && event.preventDefault()}
             onClick={press}
             className="h-[34px] shrink-0 cursor-pointer rounded-[7px] bg-accent-fill px-4 text-[13.5px] font-semibold text-accent-on outline-none focus-visible:shadow-[0_0_0_2px_var(--surface),0_0_0_4px_var(--accent)] max-sm:h-11 max-sm:w-full"
           >

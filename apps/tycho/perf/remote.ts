@@ -194,6 +194,9 @@ const PORT = Number(flag('port') ?? 4296);
 const HOST = `127.0.0.1:${PORT}`;
 const AT = `http://${HOST}`;
 const TIMEOUT = 60_000;
+/** ms after a link's ask is drawn in which its buttons must be held: inside
+ *  the page's hold (`ask.tsx`, `LINK_HELD_FOR`, 500). */
+const ASK_HELD = 400;
 const MOD = process.platform === 'darwin' ? 'Meta' : 'Control';
 const WIDE = { width: 1440, height: 900 };
 const PHONE = { width: 390, height: 760 };
@@ -353,6 +356,10 @@ type CheckGlobal = {
   __tychoBridge?: Record<string, (...args: unknown[]) => Promise<unknown>>;
   __checkHeld?: Map<string, string>;
   __checkWorkers?: Worker[];
+  /** When a link's ask was drawn, and how long after it Allow's click
+   *  landed (`links`). */
+  __checkAskDrawn?: number;
+  __checkAskClick?: number;
   /** The last remote name registered, and the head of each query sent
    *  since naming a remote name before it (`queued`). */
   __checkLastRemote?: string;
@@ -1016,18 +1023,48 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
     async run({ context, page, say }) {
       fileOr('x3.parquet');
       await watchHeading(page);
+      await page.addInitScript(() => {
+        new MutationObserver((_, seen) => {
+          if (!document.querySelector('[data-ask=link]')) return;
+          (globalThis as unknown as CheckGlobal).__checkAskDrawn = performance.now();
+          seen.disconnect();
+        }).observe(document, { subtree: true, childList: true });
+      });
       await page.goto(`${page0.href}#${address('x3.parquet')}`);
-      await firstFrame(page);
-      await page.waitForSelector('[data-ask=link]', { timeout: TIMEOUT });
       // Keys held from the link's page: Enter as the ask draws, and a click
-      // on Allow within its first half second, answer nothing; focus is on
-      // the ask's group, not its yes.
+      // on Allow within its hold, answer nothing; focus is on the ask's
+      // group, not its yes. The click goes by the mouse, since a locator's
+      // waits for the hold to end (`aria-disabled`). One that lands past
+      // the hold, the machine busy, is stopped before the page hears it,
+      // and the page loaded again for another.
+      let click: number | null = null;
+      for (let tries = 0; tries < 5; tries++) {
+        if (tries > 0) await page.reload();
+        await firstFrame(page);
+        await page.waitForSelector('[data-ask=link]', { timeout: TIMEOUT });
+        await page.evaluate((within) => {
+          const g = globalThis as unknown as CheckGlobal;
+          addEventListener(
+            'click',
+            (event) => {
+              if (!(event.target as Element).closest('[data-ask-allow]')) return;
+              g.__checkAskClick = performance.now() - g.__checkAskDrawn!;
+              if (g.__checkAskClick > within) event.stopImmediatePropagation();
+            },
+            { capture: true, once: true },
+          );
+        }, ASK_HELD);
+        await page.keyboard.press('Enter');
+        const allow = (await page.locator('[data-ask-allow]').boundingBox())!;
+        await page.mouse.click(allow.x + allow.width / 2, allow.y + allow.height / 2);
+        // Null where the click was answered: the page is on its way out.
+        click = await page.evaluate(() => (globalThis as unknown as CheckGlobal).__checkAskClick ?? null).catch(() => null);
+        if (click === null || click <= ASK_HELD) break;
+      }
       await page.keyboard.press('Enter');
-      await page.keyboard.press('Enter');
-      await page.locator('[data-ask-allow]').click({ timeout: 300 }).catch(() => {});
       await page.waitForTimeout(1500); // wait: fixed, nothing may answer the ask in this span
       const held = await page.evaluate(() => ({ remote: document.documentElement.hasAttribute('data-remote'), ask: !!document.querySelector('[data-ask=link]'), group: document.activeElement?.matches('[data-ask=link]') ?? false }));
-      say("a link's ask: Enter and a click as it draws answer nothing", !held.remote && held.ask, held);
+      say("a link's ask: Enter and a click as it draws answer nothing", click !== null && click <= ASK_HELD && !held.remote && held.ask, { ...held, click });
       say("…focus on its group, not on Allow", held.group, held);
       await page.keyboard.press('Enter');
       await page.waitForTimeout(500); // wait: fixed, nothing may answer the ask in this span
@@ -1971,11 +2008,9 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       const parquet = await until("the Parquet item's size", () => text(page, '#share [data-share=parquet] [data-share-line]'), (t) => /about [\d.]+ (kB|MB|GB)/.test(t ?? ''), 30_000).catch(() => text(page, '#share [data-share=parquet] [data-share-line]'));
       const csv = await text(page, '#share [data-share=csv] [data-share-line]');
       await page.keyboard.press('Escape');
-      // Its close gives the table focus, which lands in GPUI's input at its
-      // next frame and closes a bar opened before it (the open question "A
-      // view switch's focus", PLAN.md): the command waits for it to land.
+      // The focus its close gives the table may land after the bar below
+      // opens, which keeps the keys (`bar.tsx`).
       await page.waitForSelector('#share', { state: 'hidden', timeout: 5000 });
-      await page.waitForFunction(() => document.activeElement?.tagName === 'TEXTAREA', null, { timeout: 5000 });
       say("pages held: the Parquet item's size from the footer, nothing read", !!held && /about [\d.]+ (kB|MB|GB)/.test(parquet ?? '') && bytesAsked() - from < 1e6, { held, parquet, csv, fetched: bytesAsked() - from });
       await bound.settled(page);
       // Its CSV: asked as its task is, its first rows' read counted, then
