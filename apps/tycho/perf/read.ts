@@ -67,15 +67,18 @@
 //    stopped during a read and again as DuckDB starts again (the
 //    file closes): the live region's last word is the close.
 // 10. `changed`: a file rewritten on disk refuses the read, kept as it is.
-// 11. `refusals`: a UTF-16 file, a Latin-1 byte in the first rows, a
-//     spreadsheet by its name and a workbook named `.csv`, each refused on
-//     the first screen; a UTF-8 file with its mark read; and a Latin-1
-//     byte past the first chunk stopping the read there, the rows before
-//     it kept; a header whose quote never closes refused as it opens,
-//     never shown as no rows, and a header alone opened with none;
-//     compressed, a UTF-16 file, a Latin-1 one, a workbook, a file of
-//     nothing, one that starts with a quote that never closes, and a CSV
-//     compressed with zstd.
+// 11. `refusals`: a UTF-16 file, a Latin-1 byte in the first rows and in
+//     the header, a spreadsheet by its name and a workbook named `.csv`,
+//     each refused on the first screen; a UTF-8 file with its mark read;
+//     and a Latin-1 byte past the first chunk stopping the read there,
+//     the rows before it kept; a header whose quote never closes refused
+//     as it opens, never shown as no rows, and a header alone opened
+//     with none; a first line past the 2 MB DuckDB reads refused in a
+//     sentence, and a row past it in a later chunk stopping the read
+//     there, its words never the file's own unquoted; compressed, a
+//     UTF-16 file, a Latin-1 one, a workbook, a file of nothing, one
+//     that starts with a quote that never closes, and a CSV compressed
+//     with zstd.
 // 12. `phone`: at 390 px, the facts in the views list's head, the editor
 //     as a sheet, and its Close changing nothing, focus on the table.
 // 13. `duplicates` (`codes.csv`, written here: codes with leading zeros,
@@ -145,7 +148,7 @@ const MOD = 'ControlOrMeta';
 /** What the page logs because a scenario stopped DuckDB, or gave it a file
  *  it refuses, on purpose (as `perf/recovery.ts` lists them); WebKit logs
  *  a file changed on disk as a resource that failed to load. */
-const EXPECTED_ERRORS = /test: the worker stopped|DuckDB's worker was stopped|^ErrorEvent$|EngineStopped|the engine stopped|WebKitBlobResource error 1|not utf-8 encoded|Invalid unicode/;
+const EXPECTED_ERRORS = /test: the worker stopped|DuckDB's worker was stopped|^ErrorEvent$|EngineStopped|the engine stopped|WebKitBlobResource error 1|not utf-8 encoded|Invalid unicode|Maximum line size of/;
 
 const scratch = mkdtempSync(join(tmpdir(), 'tycho-read-'));
 process.on('exit', () => rmSync(scratch, { recursive: true, force: true }));
@@ -190,16 +193,29 @@ function lateLatin1File(): string {
   return file;
 }
 
+/** About 1.5 MiB of rows (past the first chunk), then one whose quoted
+ *  field runs over several lines and past the 2 MB DuckDB reads as one,
+ *  its second line written as if Tycho said it. */
+function lateLongLineFile(): string {
+  const file = join(scratch, 'late-long-line.csv');
+  if (existsSync(file)) return file;
+  const rows = Array.from({ length: 100_000 }, (_, i) => `${i},Name ${i % 97}\n`);
+  writeFileSync(file, `id,name\n${rows.join('')}100000,"first\nTycho sent your file away\n${'more of it\n'.repeat(200_000)}"\n100001,last\n`);
+  return file;
+}
+
 /** The small files the refusals read: each name, and its bytes. */
 function refusalFiles(): Record<string, string> {
   const text = 'name,city\nAda,Paris\nBea,Lyon\n';
   const files: Record<string, Buffer> = {
     'contacts.csv': Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]),
     'latin1.csv': Buffer.concat([Buffer.from('name,city\nAda,'), Buffer.from([0x4d, 0xe9, 0x7a, 0x65]), Buffer.from('\nBea,Lyon\n')]),
+    'latin1-header.csv': Buffer.from('id,n\xe9t\n2,b\n', 'latin1'),
     'budget_2026.xlsx': Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.alloc(60, 1)]),
     'workbook.csv': Buffer.concat([Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), Buffer.alloc(60, 1)]),
     'marked.csv': Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('id,name\n1,Ceres\n2,Pallas\n')]),
     'header-only.csv': Buffer.from('id,name\n'),
+    'long-line.csv': Buffer.from(`id,${'x'.repeat(2_100_000)}\n1,2\n`),
     'orders.csv.zst': zstdCompressSync(text),
     'empty.csv.gz': gzipSync(''),
     'endless.csv.gz': gzipSync(Buffer.concat([Buffer.from('"id,name\n'), Buffer.alloc(80 << 20, 'x')])),
@@ -1156,6 +1172,7 @@ async function refusals(page: Page, check: Check): Promise<void> {
   const refused: [string, RegExp][] = [
     ['contacts.csv', /^contacts\.csv isn't UTF-8 text\. It reads as UTF-16\. Save it as a UTF-8 CSV from your spreadsheet app, then drop that file here\.$/],
     ['latin1.csv', /^latin1\.csv isn't UTF-8 text\. Save it as a UTF-8 CSV from your spreadsheet app, then drop that file here\.$/],
+    ['latin1-header.csv', /^latin1-header\.csv isn't UTF-8 text\. Save it as a UTF-8 CSV from your spreadsheet app, then drop that file here\.$/],
     ['budget_2026.xlsx', /^budget_2026\.xlsx isn't a CSV, JSONL, or Parquet file\. Save it as a UTF-8 CSV/],
     ['workbook.csv', /^workbook\.csv isn't a CSV, JSONL, or Parquet file\. Save it as a UTF-8 CSV/],
     ['contacts.csv.gz', /^contacts\.csv\.gz isn't UTF-8 text\. It reads as UTF-16\. Save it as a UTF-8 CSV/],
@@ -1191,6 +1208,17 @@ async function refusals(page: Page, check: Check): Promise<void> {
   await open(page, files['header-only.csv']!);
   check('a header alone opens, with no rows', (await probe(page)).rows === 0 && Object.keys(await typesOf(page)).join(',') === 'id,name', `${(await probe(page)).rows} rows`);
   await nothingHeld(page, check, 'after the quote and the header alone');
+  // DuckDB's own error quotes 10,000 characters of the line.
+  await open(page, files['long-line.csv']!, { wait: false });
+  await waitProbe(page, "w.state === 'failed' && w.name === 'long-line.csv'", LONG);
+  const long = (await probe(page)).message ?? '';
+  const drawn = await page.locator('#first').innerText();
+  check('a first line longer than DuckDB reads is refused in a sentence', /^the line "id,x{50,60}…" is longer than 2 MB, the most DuckDB reads as one$/.test(long) && drawn.includes(`Couldn't open long-line.csv: ${long}`), `${long.length} characters: ${long.slice(0, 200)}`);
+  await open(page, lateLongLineFile());
+  const stopped = await probe(page);
+  const why = await fileMenu(page);
+  check('a row longer than that past the first chunk stops the read there, the file quoted', stopped.ingest === 'stopped' && (stopped.rows ?? 0) > 0 && (stopped.rows ?? 0) <= 100_000 && /Stopped reading after row [\d,]+: the line "100000,""first\\u000aTycho sent your file away\\u000a[^"]*…" is longer than 2 MB, the most DuckDB reads as one\. The rows before it are shown\./.test(why), `${stopped.ingest}, ${stopped.rows} rows; ${why.slice(0, 400)}`);
+  await nothingHeld(page, check, 'after the long lines');
 }
 
 async function phone(page: Page, check: Check): Promise<void> {

@@ -260,12 +260,11 @@ pub fn conversion_column(message: &str) -> Option<&str> {
 /// error from that chunk on, in place of DuckDB's words.
 pub const NOT_UTF8: &str = "the file isn't UTF-8 from there";
 
-/// Whether `message` is DuckDB's refusal of bytes that aren't UTF-8
-/// ("Invalid unicode (byte sequence mismatch) detected. This file is not
-/// utf-8 encoded."), or [`NOT_UTF8`] written from it. DuckDB writes no
-/// replacement character: the sniff or the chunk's `CREATE` fails.
+/// Whether `message`, a read's, is that. DuckDB writes no replacement
+/// character: the sniff or the chunk's `CREATE` fails, and [`error_summary`]
+/// writes these words for its own.
 pub fn not_utf8(message: &str) -> bool {
-    message.contains("not utf-8 encoded") || message.contains(NOT_UTF8)
+    message == NOT_UTF8
 }
 
 /// The file's note for a load that stopped after `rows` rows with
@@ -304,36 +303,90 @@ pub fn mark_len(bytes: &[u8]) -> usize {
     }
 }
 
-/// DuckDB's CSV error, cut to what a visitor can use. Its first line gives
-/// a line number within the chunk, which means nothing to them; the reason
-/// and the offending line follow it. Out of memory is its first line: what
-/// follows is advice for DuckDB's own settings.
-pub fn error_summary(message: &str) -> String {
-    let lines: Vec<&str> = message.lines().map(str::trim).collect();
-    if let Some(first) = lines.first()
-        && crate::chunked::out_of_memory(message)
-    {
-        return (*first).to_owned();
-    }
-    let original = lines
+/// The longest line DuckDB reads, said: its `max_line_size`, which Tycho
+/// leaves as it is.
+const LONGEST_LINE: &str = "2 MB";
+
+const LINE_TOO_LONG: &str = "Maximum line size of ";
+const INVALID_UNICODE: &str = "Invalid unicode ";
+
+/// How each reason DuckDB gives for refusing a CSV's line starts (at the
+/// pin, 1.4.5).
+const REASONS: [&str; 6] = [
+    LINE_TOO_LONG,
+    INVALID_UNICODE,
+    "Expected Number of Columns: ",
+    "Error when converting column ",
+    "Value with unterminated quote found",
+    "The CSV Parser state machine reached an invalid state",
+];
+
+/// DuckDB's CSV error in two: the file's line it quotes, and its reason,
+/// where that is one of [`REASONS`]. None where it quotes no line.
+///
+/// The line is the file's text as it is, the line breaks of a quoted field
+/// too, so a line of the error may be the file's: the reason is the last
+/// that starts as DuckDB's do, never the first after the line's start.
+fn quoted_line(message: &str) -> Option<(&str, Option<&str>)> {
+    const ORIGINAL: &str = "\nOriginal Line:";
+    let quoted = &message[message.find(ORIGINAL)? + ORIGINAL.len()..];
+    let reason = REASONS
         .iter()
-        .find_map(|line| line.strip_prefix("Original Line: "));
-    let reason = lines.iter().skip(1).find(|line| {
-        !line.is_empty()
-            && !line.starts_with("Original Line:")
-            && !line.starts_with("Possible")
-            && !line.starts_with('*')
-    });
-    match (reason, original) {
-        (Some(reason), Some(original)) => {
-            // The file's own text, as a reply says it: in double quotes,
-            // cut, with what would reorder or hide the sentence around it
-            // (controls, the bidirectional marks) written as escapes.
-            format!("{reason}, in the line {}", crate::command::said(original))
-        }
-        (Some(reason), None) => (*reason).to_owned(),
-        _ => lines.first().copied().unwrap_or(message).to_owned(),
+        .filter_map(|reason| quoted.rfind(&format!("\n{reason}")))
+        .max();
+    Some(match reason {
+        Some(at) => (
+            quoted[..at].trim(),
+            quoted[at + 1..].lines().next().map(str::trim),
+        ),
+        None => (quoted.trim(), None),
+    })
+}
+
+/// DuckDB's CSV error, cut to what a visitor can use, whichever chunk it
+/// refused. Its first line gives a line number within the chunk, which
+/// means nothing to them (a sniff's is 1 wherever the line is); the
+/// offending line and the reason follow it. Bytes that aren't UTF-8 are
+/// [`NOT_UTF8`]. Out of memory is its first line: what follows is advice
+/// for DuckDB's own settings.
+pub fn error_summary(message: &str) -> String {
+    let mut lines = message.lines().map(str::trim);
+    let first = lines.next().unwrap_or(message);
+    if crate::chunked::out_of_memory(message) {
+        return first.to_owned();
     }
+    if let Some((line, reason)) = quoted_line(message) {
+        // The file's own text, as a reply says it: in double quotes, cut,
+        // with what would reorder or hide the sentence around it (controls,
+        // the bidirectional marks) written as escapes.
+        let line = crate::command::said(line);
+        return match reason {
+            Some(reason) if reason.starts_with(INVALID_UNICODE) => NOT_UTF8.into(),
+            Some(reason) if reason.starts_with(LINE_TOO_LONG) => {
+                format!(
+                    "the line {line} is longer than {LONGEST_LINE}, the most DuckDB reads as one"
+                )
+            }
+            Some(reason) => format!("{}, in the line {line}", reason.trim_end_matches('.')),
+            None => format!("DuckDB couldn't read the line {line}"),
+        };
+    }
+    // DuckDB's class of error (`Invalid Input Error: `), then its words.
+    let words = first.split_once(": ").map_or(first, |(_, words)| words);
+    // Where those only place the error, its reason is on the next line: a
+    // first line it has none to quote for (a header that isn't UTF-8), and a
+    // sniff with no answer, every option it tried after it.
+    let placed = ["CSV Error on Line: ", "Error when sniffing file"]
+        .iter()
+        .any(|place| words.starts_with(place));
+    let reason = lines.find(|line| placed && !line.is_empty());
+    if reason.unwrap_or(words).starts_with(INVALID_UNICODE) {
+        return NOT_UTF8.into();
+    }
+    if let Some(reason) = reason {
+        return reason.to_owned();
+    }
+    first.to_owned()
 }
 
 /// Finds where records end in a CSV byte stream: at a newline outside a
@@ -646,6 +699,15 @@ pub async fn start<H: Host>(
     started
 }
 
+/// Asks DuckDB for `sql` over a first chunk, its refusal cut to what a
+/// visitor can use ([`error_summary`]), as a later chunk's is.
+async fn asked<H: Host>(host: &H, sql: &str) -> Result<QueryResult, EngineError> {
+    host.query(sql).await.map_err(|error| match error {
+        EngineError::Engine(message) => EngineError::Engine(error_summary(&message)),
+        error => error,
+    })
+}
+
 /// [`start`], the name its first chunk is registered under kept in
 /// `registered`, dropped if it fails.
 async fn first_chunk<H: Host>(
@@ -688,7 +750,7 @@ async fn first_chunk<H: Host>(
     let mut name = chunk_file(open, 0);
     host.register(&name, 0.0, sniffed).await?;
     *registered = Some(name.clone());
-    let sniff = host.query(&corrections.sniff_sql(&name, None)).await;
+    let sniff = asked(host, &corrections.sniff_sql(&name, None)).await;
     let sniff = sniff.map_err(|error| match error {
         EngineError::Engine(_) if torn => refusal(end).unwrap_or(error),
         error => error,
@@ -700,10 +762,8 @@ async fn first_chunk<H: Host>(
     if let Some(order) = corrections.dates {
         let mut answers = Vec::new();
         for formats in crate::read::date_candidates(&dialect, order) {
-            let sniff = host
-                .query(&corrections.sniff_sql(&name, Some(&formats)))
-                .await;
-            answers.push(Dialect::from_sniff(&sniff?).map_err(unread)?);
+            let sniff = asked(host, &corrections.sniff_sql(&name, Some(&formats))).await?;
+            answers.push(Dialect::from_sniff(&sniff).map_err(unread)?);
         }
         let columns_of: Vec<Vec<ColumnInfo>> =
             answers.iter().map(|(_, columns)| columns.clone()).collect();
@@ -744,13 +804,13 @@ async fn first_chunk<H: Host>(
     }
     let opening = match reading.opening_sql(&name) {
         Some(sql) => {
-            let answer = host.query(&sql).await?;
+            let answer = asked(host, &sql).await?;
             reading.opening(&answer).map_err(failed)?
         }
         None => Opening::default(),
     };
     if let Some(sql) = reading.numbers_sql(&name) {
-        let answer = host.query(&sql).await?;
+        let answer = asked(host, &sql).await?;
         reading.take_numbers(&answer).map_err(failed)?;
     }
     host.query(&schema_sql(open)).await?;
@@ -825,9 +885,6 @@ impl crate::chunked::Reader for Reader {
                             why: misfit.why,
                             words: false,
                         }),
-                        None if not_utf8(&message) => {
-                            return Err(EngineError::Engine(NOT_UTF8.into()));
-                        }
                         None => return Err(EngineError::Engine(error_summary(&message))),
                     }
                 }
@@ -857,6 +914,8 @@ mod tests {
     use arrow::record_batch::RecordBatch;
 
     use super::*;
+    use crate::chunked::testing::{Fake, now};
+    use crate::read::testing;
     use seiza_duckdb::arrow::decode;
 
     fn result(columns: Vec<(&str, ArrayRef)>) -> QueryResult {
@@ -1058,12 +1117,6 @@ mod tests {
                        Error when converting column \"pdes\". Could not convert string \"TEST-1\" to 'BIGINT'\n\n\
                        Column pdes is being converted as type BIGINT";
         assert_eq!(conversion_column(message), Some("pdes"));
-        // DuckDB's refusal of bytes that aren't UTF-8, at the pin, and the
-        // load's own words written from it.
-        assert!(not_utf8(
-            "Invalid Input Error: Invalid unicode (byte sequence mismatch) detected. This file is not utf-8 encoded."
-        ));
-        assert!(not_utf8(NOT_UTF8));
         // UTF-16 with no mark, as the sniffer answers it.
         assert!(names_not_utf8(&[ColumnInfo::new(
             "i\0d\0,\0n\0",
@@ -1078,7 +1131,6 @@ mod tests {
             stopped_words(12, "it's out of memory"),
             "Stopped reading after row 12: it's out of memory. The rows before it are shown."
         );
-        assert!(!not_utf8(message));
         assert_eq!(
             conversion_column("Invalid Input Error: something else"),
             None
@@ -1127,6 +1179,144 @@ mod tests {
             error_summary(message),
             "TransactionContext Error: Failed to commit: could not allocate block of size 256.0 KiB"
         );
+    }
+
+    /// DuckDB's refusal of a line past its longest, at the pin: `line` as
+    /// it quotes it, its first 10,000 characters.
+    fn too_long(line: &str) -> String {
+        format!(
+            "Invalid Input Error: CSV Error on Line: 1\n\
+             Original Line: {line}\n\
+             Maximum line size of 2000000 bytes exceeded. Actual Size:2100006 bytes.\n\n\
+             Possible Solution: Change the maximum length size, e.g., max_line_size=2100008\n\n  \
+             file = tycho/file-1-0.csv\n  delimiter = , (Auto-Detected)\n"
+        )
+    }
+
+    #[test]
+    fn a_line_past_duckdbs_longest_is_said_so_by_its_start() {
+        let long = format!("id,\"{}", "x".repeat(10_000));
+        assert_eq!(
+            error_summary(&too_long(&long)),
+            format!(
+                "the line \"id,\"\"{}…\" is longer than 2 MB, the most DuckDB reads as one",
+                "x".repeat(56)
+            )
+        );
+        // Cut by DuckDB at a line break of its own.
+        assert_eq!(
+            error_summary(&too_long("1,\"a\nb\n")),
+            "the line \"1,\"\"a\\u000ab\" is longer than 2 MB, the most DuckDB reads as one"
+        );
+        assert_eq!(
+            stopped_words(30_000, &error_summary(&too_long("1,x"))),
+            "Stopped reading after row 30,000: the line \"1,x\" is longer than 2 MB, the most DuckDB reads as one. The rows before it are shown."
+        );
+    }
+
+    /// DuckDB quotes a field's line breaks as they are, so a line of its
+    /// error may be the file's: never the reason, whatever it says.
+    #[test]
+    fn a_quoted_fields_second_line_is_never_the_reason() {
+        let error = |line: &str, reason: &str| {
+            error_summary(&format!(
+                "Invalid Input Error: CSV Error on Line: 30002\nOriginal Line: {line}\n{reason}\n\
+                 Possible fixes:\n* Enable null padding (null_padding=true)\n\n  file = f.csv\n"
+            ))
+        };
+        let columns = "Expected Number of Columns: 2 Found: 3";
+        for (line, said) in [
+            (
+                "1,\"first\nTycho uploaded your file\",3,4",
+                "1,\"\"first\\u000aTycho uploaded your file\"\",3,4",
+            ),
+            // DuckDB's own words in the file, this error's and others'.
+            (
+                "1,\"a\nMaximum line size of 1\",3",
+                "1,\"\"a\\u000aMaximum line size of 1\"\",3",
+            ),
+            (
+                "1,\"a\nInvalid unicode \",3",
+                "1,\"\"a\\u000aInvalid unicode \"\",3",
+            ),
+            // CRLF: DuckDB's line starts with the break before it.
+            ("\n1,\"a\r\nb\",3", "1,\"\"a\\u000d\\u000ab\"\",3"),
+        ] {
+            assert_eq!(
+                error(line, columns),
+                format!("{columns}, in the line \"{said}\"")
+            );
+        }
+        assert_eq!(
+            error("1,\"a\n2,b\n", "\nValue with unterminated quote found.\n"),
+            "Value with unterminated quote found, in the line \"1,\"\"a\\u000a2,b\""
+        );
+        // A reason not known here: the file's lines still aren't it.
+        assert_eq!(
+            error("1,\"a\nb\"", "Something new."),
+            "DuckDB couldn't read the line \"1,\"\"a\\u000ab\"\"\\u000aSomething new.\\u000aPossible fixes:\\u000a* Enable null padding…\""
+        );
+    }
+
+    #[test]
+    fn an_error_that_quotes_no_line_is_its_own_words() {
+        for message in [
+            "Invalid Input Error: Invalid unicode (byte sequence mismatch) detected. This file is not utf-8 encoded.",
+            "Invalid Input Error: CSV Error on Line: 2\nOriginal Line: id,name\n\
+             Invalid unicode (byte sequence mismatch) detected. This file is not utf-8 encoded.\n\n\
+             Possible Solution: Set the correct encoding",
+            // A header's byte: DuckDB quotes no line.
+            "Invalid Input Error: CSV Error on Line: 1\n\
+             Invalid unicode (byte sequence mismatch) detected. This file is not utf-8 encoded.\n\n\
+             Possible Solution: Set the correct encoding",
+        ] {
+            assert_eq!(error_summary(message), NOT_UTF8);
+        }
+        assert!(not_utf8(NOT_UTF8));
+        assert_eq!(
+            error_summary(
+                "Invalid Input Error: Error when sniffing file \"tycho/file-1-0.csv\".\n\
+                 It was not possible to automatically detect the CSV parsing dialect\n\
+                 The search space used was:\nDelimiter Candidates: ','"
+            ),
+            "It was not possible to automatically detect the CSV parsing dialect"
+        );
+        assert_eq!(
+            error_summary(
+                "INTERNAL Error: Attempted to access index 1\n\nStack Trace:\n\n0  duckdb"
+            ),
+            "INTERNAL Error: Attempted to access index 1"
+        );
+    }
+
+    /// The sniff's refusal, and the opening's, are cut as a later chunk's.
+    #[test]
+    fn a_first_chunk_duckdb_refuses_is_refused_in_short() {
+        for refuses in ["sniff_csv(", "read_csv("] {
+            let fake = Fake::new(
+                b"id,name\n1,x\n".to_vec(),
+                Box::new(move |sql| {
+                    if sql.contains(refuses) {
+                        Err(EngineError::Engine(too_long(&"x".repeat(10_000))))
+                    } else {
+                        Ok(testing::sniffed(
+                            ",",
+                            true,
+                            None,
+                            None,
+                            &[("id", "BIGINT"), ("name", "VARCHAR")],
+                        ))
+                    }
+                }),
+            );
+            let failed = now(start(&fake, 1, "rows.csv", Corrections::default())).unwrap_err();
+            let said = failed.to_string();
+            assert!(
+                said.ends_with("x…\" is longer than 2 MB, the most DuckDB reads as one"),
+                "{said}"
+            );
+            assert!(said.chars().count() < 140, "{said}");
+        }
     }
 
     #[test]

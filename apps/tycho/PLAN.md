@@ -193,9 +193,8 @@ Found outside a milestone's diff, or asked and now to be settled, and left for a
 
 | Step | Session | Where | Waits for |
 |---|---|---|---|
-| 1 | A. Opening a CSV: its fix (A1) | a worktree from master | Nothing |
-| 2 | A. Opening a CSV: its timing (A2) | the same worktree | The machine quiet |
-| 3 | Mutation testing, the ledger first | master | A merged |
+| 1 | A. Opening a CSV: its timing (A2; its fix is done) | the fix's worktree | The machine quiet |
+| 2 | Mutation testing, the ledger first | master | A merged |
 
 **The machine is shared with another project,** so:
 - Two Tycho sessions at once at most, and one worktree.
@@ -212,7 +211,6 @@ Found outside a milestone's diff, or asked and now to be settled, and left for a
 
 Files: `crate/src/csv.rs`, `crate/src/chunked.rs`.
 
-- **A1.** **A CSV whose first line is longer than DuckDB reads fills the first screen with it** (found 2026-12-23 by M41 part D; older than it): a header over 2 MB gives "Couldn't open long-field.csv: Invalid Input Error: CSV Error on Line: 1 Original Line: …", some 10,700 characters of the file and DuckDB's options. The sniff's error is passed on as it is (`csv.rs`, `first_chunk`), where a later chunk's goes through `csv::error_summary`. To do: the first chunk's too, and words for a line over the most DuckDB reads.
 - **A2, on a quiet machine.** **A CSV's load and DuckDB's compaction.** A JSON Lines load sends `CHECKPOINT` after every chunk, because on long text DuckDB's own compaction was one chunk of 5 s (`docs/DECISIONS.md`, "Files and CSV", 2026-12-20). A CSV's load sends none: whether a CSV of long text stalls the same way, and what a checkpoint a chunk costs its load, isn't measured (`just tycho jsonl-limits --files flat-1g.csv --checkpoint 1` is the start; a CSV of long text is to write). **Read again at JSON Lines' close (2026-12-21, the app's own load, the release build in Chromium, the panel's "File chunks"):** with a checkpoint after every chunk, the slowest chunk was 387 ms on 1 GB of long text, 358 on 1 GB of flat keys, 441 on 1 GB of embeddings, and 350 to 386 on 4 GB of long text up to the budget's stop, against the stand-in's 142, 40, and 33 ms; no chunk stalled as the 5 s one did. The app's load reads each chunk's keys as well as its rows and guards its columns, so its whole load ran 35 s for long text and 49 s for flat keys, where the stand-in's took 10 and 9. So a checkpoint a chunk holds the stall away in the app as it did in the stand-in, and what it would cost a CSV is still unmeasured.
   **To do:** a 1 GB CSV of long text written (`data/jsonl_files.ts` makes the JSON Lines one), loaded in the app with and without a checkpoint a chunk, its slowest chunk and its whole load read, and `flat-1g.csv` beside it. If no chunk stalls, that is the answer and nothing is built; if one does, a CSV's load takes the checkpoint where it pays.
 

@@ -122,6 +122,7 @@ Everything runs in one browser tab, and the engine (DuckDB-Wasm, a 32-bit wasm b
 - **A step's reply in the log says the view as it is now.** After a read makes a grouping's summary unwritable, that grouping's `group …` entry shows the grouping's error, and after `undo` its reply is the rows and columns shown until the grouping is made again, not the groups it first made.
 - **Stop keeps the rows read so far.** A read stopped part way can't be read again as it was if DuckDB stops: the file closes, saying why.
 - **Not UTF-8:** a UTF-16 or UTF-32 file and a spreadsheet's file (`.xlsx`, `.xls`, or a workbook named `.csv`) are refused before anything is read, and a file whose first rows aren't UTF-8 at DuckDB's first read. A part that isn't UTF-8 further down stops the read there, the rows before it kept, saying so. Other encodings aren't read.
+- **A line longer than 2 MB** (a quoted field's line breaks are part of its line) is the most DuckDB reads: at the first rows the file is refused, and further down the read stops there, the rows before it kept. Either says so and quotes the line's start.
 - **A link to a view and a kept view carry your corrections:** the CSV they ask for is read with them from its first chunk. Over a CSV already open, a link's corrections aren't taken, and that is said.
 
 ## Reading a compressed file: limits

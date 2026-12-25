@@ -2548,3 +2548,12 @@ Results: no results note (Tycho records no measurements).
 - **The check's own reading renamed a key.** The export check reads the view through its copied SQL inside a subquery, where DuckDB renames the second of two such columns, so the right file failed against it.
 
 Results: no results note (Tycho records no measurements).
+
+## Bugs, session A: a first line too long for DuckDB (2026-12-25)
+
+**Surprises:**
+- **The short words a later chunk already had could be the file's.** DuckDB quotes the row it refuses with its line breaks as they are, so where a quoted field held one, the summary took the row's second line for DuckDB's reason and said it unquoted: a file could write Tycho's sentence. Sending the first chunk's error the same way, which was all the plan asked, would have brought that to the first screen.
+- **The sniffer calls every line it refuses line 1.** The bug was written down as the first line's; a long row at 500 gives the same error, so the words name the line by its start, not its place.
+- **DuckDB quotes no line where the first one is at fault.** A byte that isn't UTF-8 in the header puts its reason where the quoted line would be, and the rewritten summary dropped it, with the way on. The check's Latin-1 file had its byte in a row; the code review found it.
+
+Results: no results note (Tycho records no measurements).
