@@ -46,7 +46,7 @@ use crate::export::machine::{
     Machine, Name, Pick, Press, Sample, Save, Stage, Stored,
 };
 use crate::export::texts::Texts;
-use crate::export::{self, Estimate, ExportView, Format, Said, Storage, Target};
+use crate::export::{self, Dated, Estimate, ExportView, Format, Said, Storage, Target};
 use crate::log::{Origin, Reply};
 use crate::task::{Kind, Progress, TaskId};
 use crate::view_rows::Unreadable;
@@ -103,6 +103,8 @@ pub(super) struct Exports {
     /// What the notice said of the exports DuckDB's last stop failed,
     /// said again with the recovery's notice, which replaces it.
     stopped: Option<String>,
+    /// The names this visit's downloads were given: no two have one.
+    downloads: std::collections::BTreeSet<String>,
 }
 
 /// What only the workbench holds of an export.
@@ -301,7 +303,7 @@ impl Workbench {
         let Some(view) = self.views().map(crate::views::Views::current) else {
             return;
         };
-        let name = self.export_name(view, format, cx);
+        let named = self.export_named(view);
         let run = Run {
             format,
             file: self.file_open,
@@ -323,34 +325,52 @@ impl Workbench {
             watching: None,
         };
         if let Some(storage) = self.exports.storage {
-            return self.press_export(view, name, storage, run, cx);
+            return self.press_export(view, named, storage, run, cx);
         }
         cx.spawn(async move |this, cx| {
             let storage = page::room().await.unwrap_or(Storage::None);
             let _ = this.update(cx, |this, cx| {
                 let storage = *this.exports.storage.get_or_insert(storage);
-                this.press_export(view, name, storage, run, cx);
+                this.press_export(view, named, storage, run, cx);
             });
         })
         .detach();
     }
 
     /// The export pressed, its route known: the machine takes it from here.
+    /// `named` is what its file's name is made of ([`Self::export_named`]).
+    /// With no save dialog to open it downloads, its name with the press's
+    /// time.
     fn press_export(
         &mut self,
         view: ViewId,
-        name: String,
+        named: (String, String),
         storage: Storage,
-        run: Run,
+        mut run: Run,
         cx: &mut Context<Self>,
     ) {
         let stored = storage != Storage::None;
+        let pickable = stored && page::pickable();
+        let (file, named) = named;
+        let name = if pickable {
+            export::file_name(&file, &named, &Dated::No, run.format)
+        } else {
+            let names = &self.exports.downloads;
+            let name = export::download_name(&file, &named, &page::stamp(), run.format, |name| {
+                names.contains(name)
+            });
+            self.exports.downloads.insert(name.clone());
+            // The words the bar said before the press, its name now known.
+            let before = export::file_name(&file, &named, &Dated::Later, run.format);
+            run.words = run.words.replacen(&before, &name, 1);
+            name
+        };
         let press = Press {
             view,
             name,
             format: run.format,
             storage: stored,
-            pickable: stored && page::pickable(),
+            pickable,
         };
         let (id, effects) = self.exports.machines.press(press);
         self.exports.runs.insert(id, run);
@@ -1246,10 +1266,9 @@ impl Workbench {
         }
     }
 
-    /// The file `format` saves of view `view`: the file's stem and the
-    /// view's name.
-    fn export_name(&self, view: ViewId, format: Format, cx: &App) -> String {
-        let _ = cx;
+    /// What the name of a file saved of view `view` is made of
+    /// (`export::file_name`): the open file's name and the view's.
+    fn export_named(&self, view: ViewId) -> (String, String) {
         let file = match &self.load {
             Load::Open { view: shown, .. } => shown.source().name.clone(),
             _ => String::new(),
@@ -1259,7 +1278,7 @@ impl Workbench {
             .and_then(|views| views.get(view))
             .map(|view| view.name.text())
             .unwrap_or_default();
-        export::file_name(&file, &named, format)
+        (file, named)
     }
 
     /// The view's rows as one relation, and the columns written: what
@@ -1814,6 +1833,7 @@ impl Workbench {
             estimates,
             storage: self.exports.storage,
             refused: self.export_refused(cx),
+            downloads: self.exports.storage == Some(Storage::None) || !page::pickable(),
         }
     }
 
@@ -1845,9 +1865,15 @@ impl Workbench {
                 .unwrap_or_default();
             let item = |format: Format| {
                 let name = match shown {
-                    Some(view) => self.export_name(view, format, cx),
+                    Some(view) => {
+                        let (file, named) = self.export_named(view);
+                        export::file_name(&file, &named, &facts.dated(), format)
+                    }
                     None => String::new(),
                 };
+                let note = shown
+                    .and_then(|view| self.view_parts(view))
+                    .and_then(|(_, view)| export::not_reopened(view, format));
                 let estimate = facts.estimates.of(format);
                 let room = facts
                     .storage
@@ -1856,7 +1882,7 @@ impl Workbench {
                 let switch = facts
                     .storage
                     .and_then(|storage| export::smallest_other(format, facts.estimates, storage));
-                export::item(name, format, facts.rows, estimate, room, shape, switch)
+                export::item(name, format, facts.rows, estimate, room, shape, switch).noted(note)
             };
             ExportView {
                 csv: Some(item(Format::Csv)),
@@ -2120,6 +2146,15 @@ mod page {
 
     pub(super) fn pickable() -> bool {
         sink(|frame| frame.export_pickable().unwrap_or(false)).unwrap_or(false)
+    }
+
+    /// The time now on the visitor's clock, as a download's name holds it.
+    pub(super) fn stamp() -> String {
+        let now = js_sys::Date::new_0();
+        crate::export::stamp(
+            [now.get_full_year(), now.get_month() + 1, now.get_date()],
+            [now.get_hours(), now.get_minutes(), now.get_seconds()],
+        )
     }
 
     /// What the save dialog answered.

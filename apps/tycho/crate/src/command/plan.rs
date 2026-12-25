@@ -137,9 +137,21 @@ pub struct ExportFacts {
     pub storage: Option<crate::export::Storage>,
     /// Why it can't be saved now, if so (DuckDB restarting).
     pub refused: Option<String>,
+    /// It downloads, no save dialog opening: its name takes the date and
+    /// time.
+    pub downloads: bool,
 }
 
 impl ExportFacts {
+    /// The end of the file's name, as it's said before the press.
+    pub fn dated(&self) -> crate::export::Dated {
+        if self.downloads {
+            crate::export::Dated::Later
+        } else {
+            crate::export::Dated::No
+        }
+    }
+
     /// Why `format` can't be saved for its size, where its estimate and
     /// the storage are known: no room, or over a private window's cap.
     pub fn room_refusal(&self, format: crate::export::Format) -> Option<String> {
@@ -148,9 +160,9 @@ impl ExportFacts {
 
     /// The file `format` saves, as the bar's preview says it: "Saves
     /// gcat-all-rows.csv · 29,118 rows · about 8 MB", each part said once
-    /// it's known.
+    /// it's known, and last why Tycho couldn't open it again, if so.
     pub fn saves(&self, view: &Controller, format: crate::export::Format) -> String {
-        let name = crate::export::file_name(&view.source().name, &self.view, format);
+        let name = crate::export::file_name(&view.source().name, &self.view, &self.dated(), format);
         let mut words = format!("Saves {name}");
         if let Some(rows) = self.rows {
             let s = if rows == 1 { "" } else { "s" };
@@ -159,6 +171,9 @@ impl ExportFacts {
         let estimate = self.estimates.of(format);
         if let Some(about) = estimate.and_then(crate::export::Estimate::words) {
             words.push_str(&format!(" · {about}"));
+        }
+        if let Some(note) = crate::export::not_reopened(view, format) {
+            words.push_str(&format!(" · {note}"));
         }
         words
     }
@@ -2175,6 +2190,7 @@ mod tests {
                 kept: 0,
             }),
             refused: None,
+            downloads: false,
         };
         let csv = run("export csv", &catalog).unwrap();
         assert_eq!(
@@ -2194,6 +2210,13 @@ mod tests {
             "Saves quakes-all-rows.parquet · 29,118 rows"
         );
         assert_eq!(parquet.export, Some(Exporting::File(Format::Parquet)));
+        // A download's name takes the time of its press, said as such.
+        catalog.export.downloads = true;
+        assert_eq!(
+            run("export csv", &catalog).unwrap().steps[0].words,
+            "Saves quakes-all-rows-[date and time].csv · 29,118 rows · about 8.1 MB"
+        );
+        catalog.export.downloads = false;
         // No room: refused in the bar, before the press does anything; a
         // kept copy counts as free.
         catalog.export.storage = Some(crate::export::Storage::Room {

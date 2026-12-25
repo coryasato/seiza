@@ -62,7 +62,9 @@
 //     0 bytes), five lines of
 //     160 kB as JSONL (their memory reserved by their own text), four rows
 //     of a JSON Lines and of a CSV file as Parquet, a pivot's spread
-//     names (an empty value, one that reads as the key's name), a CSV read
+//     names (an empty value, one that reads as the key's name), a pivot of
+//     `NY` and `ny` (its JSONL said not to open again in Share and the bar,
+//     and refused; its CSV and Parquet file opened), a CSV read
 //     with a correction (its column text in the Parquet file) whose Parquet
 //     item has no size ("smaller than the CSV"), a CSV still loading refused,
 //     and a source changed on disk failing the export, as CSV and as JSONL,
@@ -99,7 +101,8 @@
 // phone (390×760, touch): Share the top bar's icon, its menu a sheet; an
 //     export from it saved.
 // ends (the sample; its machine's ends): a download's entry and notice
-//     "Sent … to your downloads"; a canceled dialog answering its command
+//     "Sent … to your downloads"; the same view saved twice more at once,
+//     each under a name of its own, dated; a canceled dialog answering its command
 //     and keeping the last export's notice; "Save again" failing said in
 //     its entry, the copy kept; a picked file's write failing part way
 //     (failed, its stored file and lock let go, no prompt); the menu's
@@ -670,6 +673,10 @@ function lineValue(given: unknown, type: DuckType): unknown {
 }
 /** A line's value as text, a number's digits told from a string of them. */
 const spelled = (value: unknown) => JSON.stringify(value, (_key, each: unknown) => (each instanceof Digits ? { '#': each.digits } : each));
+/** A JSONL line's key as native DuckDB names the view's column: the second
+ *  of two that differ only by case ends in `_1`. */
+const asRead = (key: string, at: number, keys: string[]): string => (keys.slice(0, at).some((other) => other.toLowerCase() === key.toLowerCase()) ? `${key}_1` : key);
+
 type Wanted = { names: string[]; lines: string[][] };
 /** The last of them, kept: one view is saved several ways in a row. */
 let lastWanted: { sql: string; wanted: Wanted } | null = null;
@@ -702,7 +709,7 @@ async function compareLines(file: string, query: string, order: string): Promise
       return { ok: false, detail: `line ${at + 1} isn't JSON (${(error as Error).message}): ${line.slice(0, 160)}` };
     }
     const keys = Object.keys(object);
-    if (keys.join('\0') !== want.names.join('\0')) return { ok: false, detail: `line ${at + 1}'s keys are ${keys.join(', ')}, the view's columns ${want.names.join(', ')}` };
+    if (keys.map(asRead).join('\0') !== want.names.join('\0')) return { ok: false, detail: `line ${at + 1}'s keys are ${keys.join(', ')}, the view's columns ${want.names.join(', ')}` };
     got.push(Object.values(object).map(spelled));
   }
   if (got.length !== want.lines.length) return { ok: false, detail: `${got.length} lines of ${want.lines.length} rows` };
@@ -850,11 +857,11 @@ async function shapes(ctx: Ctx): Promise<void> {
     await page.click('#share [data-share=csv]');
   }, files, 'total');
   if (csv) {
-    check('its entry offers "Save again"', /^Sent "gcat-all-rows\.csv" to your downloads · [\d.]+ MB$/.test(csv.entry.reply) && !!csv.entry.saveAgain, `"${csv.entry.reply}", ${csv.entry.saveAgain ? `"${csv.entry.saveAgain}"` : 'no Save again'}`);
+    check('its entry offers "Save again"', /^Sent "gcat-all-rows-\d{4}-\d\d-\d\d-\d{6}(?:-\d+)?\.csv" to your downloads · [\d.]+ MB$/.test(csv.entry.reply) && !!csv.entry.saveAgain, `"${csv.entry.reply}", ${csv.entry.saveAgain ? `"${csv.entry.saveAgain}"` : 'no Save again'}`);
     const heard = await until('the live region', () => page.textContent('[data-export-news]').then((t) => t ?? ''), (t) => /^Sent /.test(t)).catch(() => 'nothing');
-    check('the live region says it was handed over', /^Sent "gcat-all-rows\.csv" to your downloads/.test(heard), heard);
+    check('the live region says it was handed over', /^Sent "gcat-all-rows-\d{4}-\d\d-\d\d-\d{6}(?:-\d+)?\.csv" to your downloads/.test(heard), heard);
     const again = await download(page, ctx.dir, () => page.click(`#log li[data-entry="${csv.entry.id}"] [data-save-again] button`));
-    check('"Save again" downloads it again, alike', readFileSync(again.path).equals(readFileSync(csv.path)) && again.name === 'gcat-all-rows.csv', `${again.name}, ${statSync(again.path).size} bytes`);
+    check('"Save again" downloads it again, alike', readFileSync(again.path).equals(readFileSync(csv.path)) && csv.entry.reply.startsWith(`Sent "${again.name}"`), `${again.name}, ${statSync(again.path).size} bytes`);
     await nothingHeld(page, check, 'a kept copy', 1);
   }
 
@@ -867,28 +874,28 @@ async function shapes(ctx: Ctx): Promise<void> {
   const infinite = Number(await one(`SELECT count(*) FROM read_parquet(${lit(GCAT)}) WHERE isinf(apogee_km)`));
   const asText = `"apogee_km": ${infinite} values written as text (Infinity)`;
   if (lined) {
-    check('its values written as text, counted above "Save again" (Export 16)', infinite > 0 && lined.entry.wrote.join() === asText && !!lined.entry.saveAgain && basename(lined.path).endsWith('-gcat-all-rows.jsonl'), `${JSON.stringify(lined.entry.wrote)}, ${infinite} natively`);
+    check('its values written as text, counted above "Save again" (Export 16)', infinite > 0 && lined.entry.wrote.join() === asText && !!lined.entry.saveAgain && /-gcat-all-rows-\d{4}-\d\d-\d\d-\d{6}(?:-\d+)?\.jsonl$/.test(lined.path), `${JSON.stringify(lined.entry.wrote)}, ${infinite} natively`);
     const told = await noticeNow(page);
-    check('and in the notice', new RegExp(`^Sent "gcat-all-rows\\.jsonl" to your downloads · [\\d.]+ MB\\. ${asText.replace(/[()]/g, '\\$&')}\\.$`).test(told?.text ?? '') && told?.tone === 'plain', `${told?.tone}: "${told?.text}"`);
+    check('and in the notice', new RegExp(`^Sent "gcat-all-rows-\\d{4}-\\d\\d-\\d\\d-\\d{6}\\.jsonl" to your downloads · [\\d.]+ MB\\. ${asText.replace(/[()]/g, '\\$&')}\\.$`).test(told?.text ?? '') && told?.tone === 'plain', `${told?.tone}: "${told?.text}"`);
   }
   let typedPreview = '';
   await saved(ctx, '`export jsonl` typed', 'jsonl', async () => {
     await openBar(page);
     await page.keyboard.type('export jsonl');
-    typedPreview = await until('the preview', () => barText(page), (t) => /Saves gcat-all-rows\.jsonl/.test(t)).catch(() => barText(page));
+    typedPreview = await until('the preview', () => barText(page), (t) => /Saves gcat-all-rows-\[date and time\]\.jsonl/.test(t)).catch(() => barText(page));
     await page.keyboard.press('Enter');
   }, files, 'total');
-  check("its preview in the bar", /Saves gcat-all-rows\.jsonl · 71,431 rows · about [\d.]+ MB/.test(typedPreview), typedPreview.trim().slice(0, 140));
+  check("its preview in the bar", /Saves gcat-all-rows-\[date and time\]\.jsonl · 71,431 rows · about [\d.]+ MB/.test(typedPreview), typedPreview.trim().slice(0, 140));
 
   // 3. `export parquet` typed, its preview first.
   let preview = '';
   const parquet = await saved(ctx, '`export parquet` typed', 'parquet', async () => {
     await openBar(page);
     await page.keyboard.type('export parquet');
-    preview = await until('the preview', () => barText(page), (t) => /Saves gcat-all-rows\.parquet/.test(t)).catch(() => barText(page));
+    preview = await until('the preview', () => barText(page), (t) => /Saves gcat-all-rows-\[date and time\]\.parquet/.test(t)).catch(() => barText(page));
     await page.keyboard.press('Enter');
   }, files, 'total');
-  check("the bar's preview", /Saves gcat-all-rows\.parquet · 71,431 rows · about [\d.]+ MB/.test(preview), preview.trim().slice(0, 140));
+  check("the bar's preview", /Saves gcat-all-rows-\[date and time\]\.parquet · 71,431 rows · about [\d.]+ MB/.test(preview), preview.trim().slice(0, 140));
   if (csv && parquet) {
     const csvEntry = (await log(page)).find((entry) => entry.id === csv.entry.id);
     check('the next export frees the kept copy', !csvEntry?.saveAgain && (csvEntry?.reply ?? '').includes(COPY_GONE), `the CSV's entry: "${csvEntry?.reply}"${csvEntry?.saveAgain ? ', Save again still there' : ''}`);
@@ -1095,6 +1102,8 @@ leave', -2.00, NULL, '1999-12-31'::DATE, -0.5),
   ) TO ${lit(oddFile)} (FORMAT parquet)`);
   const pivotFile = join(dir, 'pivot.parquet');
   await native.run(`COPY (SELECT * FROM (VALUES ('a', '', 1), ('a', 'k', 2), ('b', 'x', 3), ('b', NULL, 4), ('c', 'k', 5)) AS t(k, cat, v)) TO ${lit(pivotFile)} (FORMAT parquet)`);
+  const twinsFile = join(dir, 'twins.parquet');
+  await native.run(`COPY (SELECT * FROM (VALUES ('a', 'NY', 1), ('a', 'ny', 2), ('b', 'NY', 3), ('b', 'LA', 4), ('c', 'ny', 5), ('c', 'NY', 6)) AS t(k, city, v)) TO ${lit(twinsFile)} (FORMAT parquet)`);
   const codes = join(dir, 'codes.csv');
   writeFileSync(codes, 'code,amount\n' + Array.from({ length: 200 }, (_, i) => `${String(i + 1).padStart(3, '0')},${i}`).join('\n') + '\n');
   const big = join(dir, 'big.csv');
@@ -1165,6 +1174,46 @@ leave', -2.00, NULL, '1999-12-31'::DATE, -0.5),
     const names = String(await one(`SELECT string_agg(column_name, '|') FROM (DESCRIBE SELECT * FROM ${csvTable(pivot.path)})`)).split('|').slice(1);
     check("a pivot's spread named as the table heads them", names.join('|') === heads.join('|'), `file ${header}; table ${heads.join(', ')}`);
   }
+  // Two of a pivot's headers that differ only by case: the JSONL keeps both
+  // and says before it's written that Tycho can't open it again; the CSV
+  // and the Parquet file open.
+  await open(page, twinsFile);
+  await ensureLog(page);
+  name = await g(page, (x) => x.__tychoView!.source.name);
+  await command(page, 'group k across city sum(v)');
+  await noTasks(page);
+  const twinsNote = `Tycho can't open it again: "NY" and "ny" differ only by case. It opens the CSV and the Parquet file`;
+  const twinLines = await until("Share's items", () => shareLines(page), (l) => l.jsonl.includes('about')).catch(() => shareLines(page));
+  await shareClose(page);
+  check('a pivot of NY and ny: its JSONL item says it can\'t be opened again, the others nothing', twinLines.jsonl.endsWith(` · ${twinsNote}`) && !/again/.test(twinLines.csv + twinLines.parquet), JSON.stringify(twinLines));
+  await openBar(page);
+  await page.keyboard.type('export jsonl');
+  const twinPreview = await until('the preview', () => barText(page), (t) => t.includes(twinsNote)).catch(() => barText(page));
+  check('and so does the bar, before the press', twinPreview.includes(twinsNote), twinPreview.trim().slice(0, 220));
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  const twins: Record<string, string> = {};
+  for (const format of ['jsonl', 'csv', 'parquet'] as const) {
+    const file = await saved(ctx, `that pivot as ${format}`, format, () => command(page, `export ${format}`), { [name]: twinsFile }, 'none');
+    if (file) twins[format] = file.path;
+  }
+  if (twins.jsonl) check('its keys as the table heads them', Object.keys(JSON.parse(readFileSync(twins.jsonl, 'utf8').split('\n')[0]!) as object).filter((key) => /^ny$/i.test(key)).sort().join() === 'NY,ny', readFileSync(twins.jsonl, 'utf8').split('\n')[0]!);
+  for (const format of ['csv', 'parquet'] as const) {
+    if (!twins[format]) continue;
+    await open(page, twins[format]);
+    const heads = await drawn(page);
+    check(`its ${format} opens again, both columns in it`, heads.filter((head) => /^ny(_1)?$/i.test(head)).length === 2, heads.join(', '));
+  }
+  if (twins.jsonl) {
+    await dropFile(page, twins.jsonl);
+    const why = await until('the refusal', () => page.evaluate(() => document.body.innerText), (t) => /differ only by their case/.test(t), TIMEOUT).catch(() => '');
+    check('its JSONL is refused, as said', /keys that differ only by their case/.test(why), why ? why.match(/[^\n]*differ only by their case[^\n]*/)![0] : 'no refusal');
+  }
+  await open(page, pivotFile);
+  await ensureLog(page);
+  name = await g(page, (x) => x.__tychoView!.source.name);
+  await command(page, 'group k across cat sum(v)');
+  await noTasks(page);
   await saved(ctx, 'that pivot as Parquet', 'parquet', () => command(page, 'export parquet'), { [name]: pivotFile }, 'none');
 
   // A CSV read with a correction.
@@ -1241,7 +1290,7 @@ leave', -2.00, NULL, '1999-12-31'::DATE, -0.5),
     await page.waitForTimeout(500);
     const said = await noticeNow(page);
     const drawn = await page.$eval('[data-notice-text]', (el) => ({ cut: el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1, lines: Math.round(el.clientHeight / 18) }));
-    check(`the notice names the first and counts the rest, whole at ${width} px`, /^Sent "train-runs-2026-q4-sweep-07-all-rows\.jsonl" to your downloads · [\d.]+ kB\. "grad_norm" and 2 more columns have values written as text\.$/.test(said?.text ?? '') && !drawn.cut && drawn.lines <= 3, `${drawn.lines} lines${drawn.cut ? ', CUT' : ''}: "${said?.text}"`);
+    check(`the notice names the first and counts the rest, whole at ${width} px`, /^Sent "train-runs-2026-q4-sweep-07-all-rows-\d{4}-\d\d-\d\d-\d{6}\.jsonl" to your downloads · [\d.]+ kB\. "grad_norm" and 2 more columns have values written as text\.$/.test(said?.text ?? '') && !drawn.cut && drawn.lines <= (width === 390 ? 8 : 3), `${drawn.lines} lines${drawn.cut ? ', CUT' : ''}: "${said?.text}"`);
   }
   await page.setViewportSize({ width: 1440, height: 900 });
 }
@@ -1587,13 +1636,13 @@ async function nostore(ctx: Ctx): Promise<void> {
   let count = (await exportEntries(page)).length + 1;
   await command(page, 'export parquet');
   const threw = await ended(page, count, TIMEOUT);
-  check('its download throwing fails the export', /^Couldn't write "gcat-all-rows\.parquet": .+ Nothing was saved\.$/.test(threw.reply) && (await noTasks(page, STEP).then(() => true, () => false)) && !(await prompts(page)), threw.reply);
+  check('its download throwing fails the export', /^Couldn't write "gcat-all-rows-\d{4}-\d\d-\d\d-\d{6}(?:-\d+)?\.parquet": .+ Nothing was saved\.$/.test(threw.reply) && (await noTasks(page, STEP).then(() => true, () => false)) && !(await prompts(page)), threw.reply);
   await set(page, { __xBlobThrow: false });
   // JSONL: built in memory as CSV is, its values counted.
   count = (await exportEntries(page)).length + 1;
   const built = await download(page, ctx.dir, () => command(page, 'export jsonl')).catch(() => null);
   const counted = await ended(page, count, TIMEOUT);
-  check('as JSONL: built, and its values written as text counted', !!built && statSync(built.path).size > 1e6 && /^Sent "gcat-all-rows\.jsonl"/.test(counted.reply) && counted.wrote.length === 1, `"${counted.reply}"; ${JSON.stringify(counted.wrote)}`);
+  check('as JSONL: built, and its values written as text counted', !!built && statSync(built.path).size > 1e6 && /^Sent "gcat-all-rows-\d{4}-\d\d-\d\d-\d{6}(?:-\d+)?\.jsonl"/.test(counted.reply) && counted.wrote.length === 1, `"${counted.reply}"; ${JSON.stringify(counted.wrote)}`);
   // ×3 with no estimate known: measured at its turn, refused past the cap.
   await failEstimates(page, () => open(page, X3));
   count = (await exportEntries(page)).length + 1;
@@ -1719,8 +1768,25 @@ async function ends(ctx: Ctx): Promise<void> {
   // A download: its entry and notice say it was handed over.
   await closeLog(page).catch(() => {});
   await download(page, dir, () => command(page, 'export csv'));
-  const sent = await until('the notice', () => noticeNow(page), (n) => EXPORT_NOTICE.test(n?.text ?? '')).catch(() => noticeNow(page));
-  check('a download is said handed over, in the notice', sent?.tone === 'plain' && /^Sent "gcat-all-rows\.csv" to your downloads · [\d.]+ MB$/.test(sent.text), `${sent?.tone}: "${sent?.text}"`);
+  let sent = await until('the notice', () => noticeNow(page), (n) => EXPORT_NOTICE.test(n?.text ?? '')).catch(() => noticeNow(page));
+  check('a download is said handed over, in the notice', sent?.tone === 'plain' && /^Sent "gcat-all-rows-\d{4}-\d\d-\d\d-\d{6}(?:-\d+)?\.csv" to your downloads · [\d.]+ MB$/.test(sent.text), `${sent?.tone}: "${sent?.text}"`);
+
+  // The same view twice more, one press after the other: every download has
+  // a name of its own, dated on this machine's clock.
+  await ensureLog(page);
+  const before = (await exportEntries(page)).length;
+  const got: string[] = [];
+  const hear = (file: { suggestedFilename(): string }) => void got.push(file.suggestedFilename());
+  page.on('download', hear);
+  await command(page, 'export csv');
+  await command(page, 'export csv');
+  await ended(page, before + 2, TIMEOUT);
+  const names = [sent?.text.match(/"([^"]+)"/)?.[1] ?? '', ...(await until('both downloads', async () => got, (all) => all.length === 2, TIMEOUT).catch(() => got))];
+  page.off('download', hear);
+  const [, y, mo, d, h, mi, sec] = (names[1]?.match(/-(\d{4})-(\d\d)-(\d\d)-(\d\d)(\d\d)(\d\d)/) ?? []).map(Number);
+  const age = Math.abs(Date.now() - new Date(y!, mo! - 1, d, h, mi, sec).getTime());
+  check('the same view saved again: three names, dated now', new Set(names).size === 3 && names.every((name) => /^gcat-all-rows-\d{4}-\d\d-\d\d-\d{6}(-\d+)?\.csv$/.test(name)) && age < 120_000, `${names.join(', ')}; ${Math.round(age / 1000)} s ago`);
+  sent = await noticeNow(page);
 
   // A canceled dialog: its command answered, nothing logged, the last
   // export's notice kept.
@@ -1739,13 +1805,13 @@ async function ends(ctx: Ctx): Promise<void> {
   await set(page, { __xBlobThrow: true });
   await page.click(`#log li[data-entry="${keptEntry.id}"] [data-save-again] button`);
   const again = await until('Save again failing said', () => exportEntries(page), (e) => /Couldn't save it again/.test(e.at(-1)?.reply ?? '')).then((e) => e.at(-1)!).catch(async () => (await exportEntries(page)).at(-1)!);
-  check('"Save again" failing is said in its entry, the copy kept', /^Sent "gcat-all-rows\.csv" to your downloads · [\d.]+ MB\. Couldn't save it again: .+\.$/.test(again.reply) && !!again.saveAgain, `"${again.reply}"${again.saveAgain ? '' : ', Save again gone'}`);
+  check('"Save again" failing is said in its entry, the copy kept', /^Sent "gcat-all-rows-\d{4}-\d\d-\d\d-\d{6}(?:-\d+)?\.csv" to your downloads · [\d.]+ MB\. Couldn't save it again: .+\.$/.test(again.reply) && !!again.saveAgain, `"${again.reply}"${again.saveAgain ? '' : ', Save again gone'}`);
   await set(page, { __xBlobThrow: false });
   ctx.allow(/The check refused the download/);
   // Pressed again, it works: the entry's own words back.
   await download(page, dir, () => page.click(`#log li[data-entry="${keptEntry.id}"] [data-save-again] button`));
-  const worked = await until('its words back', () => exportEntries(page), (e) => /^Sent "gcat-all-rows\.csv" to your downloads · [\d.]+ MB$/.test(e.at(-1)?.reply ?? '')).then((e) => e.at(-1)!).catch(async () => (await exportEntries(page)).at(-1)!);
-  check('"Save again" working after a failure takes the failure back', /^Sent "gcat-all-rows\.csv" to your downloads · [\d.]+ MB$/.test(worked.reply) && worked.replyKind !== 'error', `"${worked.reply}" (${worked.replyKind})`);
+  const worked = await until('its words back', () => exportEntries(page), (e) => /^Sent "gcat-all-rows-\d{4}-\d\d-\d\d-\d{6}(?:-\d+)?\.csv" to your downloads · [\d.]+ MB$/.test(e.at(-1)?.reply ?? '')).then((e) => e.at(-1)!).catch(async () => (await exportEntries(page)).at(-1)!);
+  check('"Save again" working after a failure takes the failure back', /^Sent "gcat-all-rows-\d{4}-\d\d-\d\d-\d{6}(?:-\d+)?\.csv" to your downloads · [\d.]+ MB$/.test(worked.reply) && worked.replyKind !== 'error', `"${worked.reply}" (${worked.replyKind})`);
 
   // A picked file's write failing part way: failed, its stored file and
   // lock let go, no prompt on leaving.
@@ -1769,7 +1835,7 @@ async function ends(ctx: Ctx): Promise<void> {
   await download(page, dir, () => command(page, 'export csv'));
   const measured = await ended(page, count, TIMEOUT);
   seen.stop();
-  check("after a failed estimate, the storage route measures at its turn, its line saying why, and saves", seen.lines.includes("Measuring its size first: it's written only if it fits in this browser's storage") && seen.replies.some((r) => /^Measuring "gcat-all-rows\.csv" before it's written$/.test(r)) && /^Sent /.test(measured.reply), `lines ${JSON.stringify(seen.lines)}; replies ${JSON.stringify(seen.replies)}`);
+  check("after a failed estimate, the storage route measures at its turn, its line saying why, and saves", seen.lines.includes("Measuring its size first: it's written only if it fits in this browser's storage") && seen.replies.some((r) => /^Measuring "gcat-all-rows-\d{4}-\d\d-\d\d-\d{6}(?:-\d+)?\.csv" before it's written$/.test(r)) && /^Sent /.test(measured.reply), `lines ${JSON.stringify(seen.lines)}; replies ${JSON.stringify(seen.replies)}`);
   // Its measuring read failing too (Export 12's words).
   await set(page, { __xEstimate: 'fail', __xEstimateFails: 100 });
   await command(page, 'show name');
@@ -1778,7 +1844,7 @@ async function ends(ctx: Ctx): Promise<void> {
   count = (await exportEntries(page)).length + 1;
   await command(page, 'export csv');
   const unmeasured = await ended(page, count, TIMEOUT);
-  check('a measuring read that fails fails the export', /^Couldn't measure the size of "gcat-all-rows\.csv": .+ Nothing was saved\.$/.test(unmeasured.reply), unmeasured.reply);
+  check('a measuring read that fails fails the export', /^Couldn't measure the size of "gcat-all-rows-\d{4}-\d\d-\d\d-\d{6}(?:-\d+)?\.csv": .+ Nothing was saved\.$/.test(unmeasured.reply), unmeasured.reply);
   await set(page, { __xEstimate: null, __xEstimateFails: 0 });
   await nothingHeld(page, check, 'after the measuring step', 1);
 
@@ -1791,7 +1857,7 @@ async function ends(ctx: Ctx): Promise<void> {
   const held = await until('the count', () => exportEntries(page), (e) => /^Counting /.test(e[count - 1]?.reply ?? '')).then((e) => e[count - 1]!.reply).catch(async () => (await exportEntries(page))[count - 1]?.reply ?? '');
   await until("the count's line", async () => counting.lines, (l) => l.some((line) => /^Counting /.test(line))).catch(() => null);
   counting.stop();
-  check('counting is said in the entry and on the task', held === `Counting any NaN and infinity in "gcat-all-rows.jsonl" before it's written` && counting.lines.includes("Counting any NaN and infinity first: they're written as text"), `"${held}"; ${JSON.stringify(counting.lines)}`);
+  check('counting is said in the entry and on the task', /^Counting any NaN and infinity in "gcat-all-rows-\d{4}-\d\d-\d\d-\d{6}(?:-\d+)?\.jsonl" before it's written$/.test(held) && counting.lines.includes("Counting any NaN and infinity first: they're written as text"), `"${held}"; ${JSON.stringify(counting.lines)}`);
   await stopTask(page, (await exportTasks(page))[0]!.id);
   await set(page, { __xCount: null });
   const uncountedStop = await ended(page, count, TIMEOUT);

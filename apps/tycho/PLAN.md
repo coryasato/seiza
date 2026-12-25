@@ -88,7 +88,7 @@ What's next for Tycho: milestone status, the next milestone's "done when" checks
 
 ## Active milestone
 
-None. Next are the two sessions of "Bugs" below, B and A; then the roadmap's head, "Mutation testing, a module a session", which opens once both are on master.
+None. Next is the session of "Bugs" below, A; then the roadmap's head, "Mutation testing, a module a session", which opens once it is on master.
 
 ---
 
@@ -159,6 +159,27 @@ Built locally; production stays as deployed until its last item. The order is de
 26. **A jump to a column,** asked by the owner in the sweep by hand, 2026-12-24: finding a column in a wide file takes most of the time. The column list's search finds its name, and the table must then be scrolled sideways by eye. Proposed: in the column list and in the toolbar's Columns panel, whose search is nearer to hand, a press that brings the column into view in the table (none on a hidden one). Open: a row's own press or a button on it, and whether `jump` takes a column's name. The tall table brings a column into view only as find lands on a match, so a call for it is asked of the table first ("Waiting on").
 27. **Two jobs with a screen reader,** moved here by the owner from the sweep by hand, 2026-12-24: VoiceOver in Safari, a column's profile read, then a value found, its rows kept, and one read whole; what is heard and where it goes silent. It informs the table's own answer, a DOM mirror of the rows in view, which is the tall table's to build (its README, "Canvas tradeoffs"); the first release has the table's name, the active cell, and the row view said (`docs/DECISIONS.md`, "Scope", 2026-12-25).
 28. **"Expand all" on a nested value,** asked by the owner beside "Collapse all", 2026-12-25: every level of a field's tree opened by one press. A level's lines are asked for as its twist opens, one call a level, so a value of thousands of levels would be thousands of calls and lines in the panel. It needs one call that walks a value breadth first up to a bound of lines, says where it stopped, and leaves what is past it closed; the bound is measured on the messy file's and the embeddings' values. Estimated at one session, the walk and its words in `nested/tree.rs`.
+29. **A JSONL file whose keys differ only by case, opened.** Asked by the owner at the export's decision, 2026-12-25 (`docs/DECISIONS.md`, "Scope", 2026-12-25, "A JSONL export keeps names that differ only by case…"). Tycho writes such a file and then refuses it.
+   - **The example.** A file of sales has the city typed two ways:
+
+     | rep | city | amount |
+     |---|---|---|
+     | a | NY | 1 |
+     | a | ny | 2 |
+     | b | NY | 3 |
+
+     `group rep across city sum(amount)` gives a column for each spelling, `NY` and `ny`. "Export as JSONL" writes one line a row, with a key for each column:
+
+     ```
+     {"rep":"a","NY":1,"ny":2}
+     {"rep":"b","NY":3,"ny":null}
+     ```
+
+     Drop that file on Tycho and it is refused: it "has keys that differ only by their case: "NY", "ny". Tycho can't show both." The same view's CSV and Parquet files open, their columns shown as `NY` and `ny_1`. Any JSONL file with such keys is refused, not only Tycho's own.
+   - **Why.** To JSON, `NY` and `ny` are two names; to DuckDB, one. Left to choose the names itself, DuckDB's reader renames the second `ny_1` and reads both right. Tycho doesn't leave it to choose: it reads a file in chunks, and names the columns to each chunk so every chunk has the same ones. DuckDB then looks in the line for a key called `ny_1`, finds none, and the column is empty in every row, with no error (native DuckDB 1.4.5, tried 2026-12-20 and 2026-12-25). Refusing the file was the safe answer (`docs/DECISIONS.md`, "Scope", 2026-12-20, "Three cases the decisions above left open…"), which this item would reverse in part.
+   - **Wanted:** the file opens with the columns `NY` and `ny_1`, each with its own values, as the CSV does, and the file's facts say which key `ny_1` is.
+   - **To settle when it opens:** how a chunk reads the second key's values (one way, set aside in 2026-12-20: from the line's own JSON by the key's exact spelling, a second way to read a column, whose cost on a large file isn't measured); what the second column is called where the file has a key `ny_1` too; a key like this that first appears late in the file, which stops the read there today; and what "Copy as SQL" writes for such a column. An empty key and a key DuckDB can't name stay refused.
+   - **When it's built,** the note goes from Share's JSONL item and the bar's preview (`export::not_reopened`), and the refusal's line from `README.md`.
 
 ---
 
@@ -166,36 +187,26 @@ Built locally; production stays as deployed until its last item. The order is de
 
 Found outside a milestone's diff, or asked and now to be settled, and left for a session of their own: each is confirmed, fixed or decided, and checked there, then leaves this list (its fix in `docs/LESSONS.md` if it surprised, its decision in `docs/DECISIONS.md`). Grouped by session; a new one joins the group it fits, or its own by its importance.
 
-**Both come before the mutation testing** (sorted with "Open questions" 2026-12-25; `docs/DECISIONS.md`, "Scope"). None changes a module it covers: a session that finds it must says so here, and that module's mutation session waits for it.
+**Session A comes before the mutation testing** (sorted with "Open questions" 2026-12-25; `docs/DECISIONS.md`, "Scope"). None changes a module it covers: a session that finds it must says so here, and that module's mutation session waits for it.
 
 **The order,** the owner starting each session by hand:
 
 | Step | Session | Where | Waits for |
 |---|---|---|---|
-| 1 | B. Export | master | Nothing |
-| 1, beside B | A. Opening a CSV: its fix (A1) | a worktree from master | Nothing |
-| 2 | A. Opening a CSV: its timing (A2) | the same worktree | B done, and the machine quiet |
-| 3 | Mutation testing, the ledger first | master | A and B merged |
+| 1 | A. Opening a CSV: its fix (A1) | a worktree from master | Nothing |
+| 2 | A. Opening a CSV: its timing (A2) | the same worktree | The machine quiet |
+| 3 | Mutation testing, the ledger first | master | A merged |
 
 **The machine is shared with another project,** so:
-- Two Tycho sessions at once at most, and one worktree. If the machine is short of memory, A waits for B: only the time is lost.
+- Two Tycho sessions at once at most, and one worktree.
 - One heavy job at a time across both: a release build, a check in three browsers, or a timing. Look before starting one (`ps`), and build with `CARGO_BUILD_JOBS=4 nice -n 10`.
 - The worktree has its own `target/` (`.claude/rules/perf-harness.md`) and its own preview port (4273; master's is 4173). The first build there is a full one.
 - A check that fails while the other session works is run again alone before it's read as a fault.
-- B and A share no code file. Both write in this file, `README.md`, and `docs/`: B commits first, then A's worktree is rebased.
+- Session B (export, done 2026-12-25) was on master and shares no code file with A. Both write in this file, `README.md`, and `docs/`: A's worktree is rebased on B's commit.
 
 ### In no session yet
 
 - **`just tycho jsonl`'s "DuckDB stopped after the load: back by itself" waits out its 5 minutes when the machine is loaded** (found 2026-12-25: once in Chromium at a load average near 40, 0 of 3 alone). Likely, not traced: a file whose first open took over 3 s is a slow one, which waits for the offer's press (`recovery::SLOW_OPEN_MS`), and the step presses nothing (`perf/jsonl.ts`, `views`). Proposed: the step reads which of the two it was given, and presses the offer where it's drawn.
-
-### Session B. Export
-
-Files: `crate/src/export.rs`, `crate/src/workbench/exporting.rs`, `web/src/frame/export.ts`; not `export/machine.rs`, which is to be mutation-tested. Each opens with a decision of the owner's, by form.
-
-- **A pivot whose columns differ by case alone is written as JSONL and refused when it's opened again** (found 2026-12-23 by the sweep by hand): across `city`, `NY` and `ny` are two keys of one line, which `README.md` says a JSON Lines file can't have here. The same pivot's CSV and Parquet file open, DuckDB's reader adding `_1`. To decide: whether the export writes such names apart itself, and how, or says so before it writes.
-  **Proposed:** the names written as they are, and the format's line in Share says that Tycho can't open the file again and that CSV and Parquet can. JSON tells `NY` from `ny`, so another reader has both, and `ny_1` would be a name the data never had.
-- **An export's name when the same view is saved again.** Tycho suggests the same name each time (`export::file_name`: the file's stem and the view's name), and the browser makes it unique in its downloads: Safari saved `asteroids-x3-all-rows-2.parquet` beside the first, then a third and later saves replaced those two files without asking, so a visitor saving a view again in Safari loses the earlier copies (the owner, 2026-12-10, Safari 26.6, a regular window, the download's path). Never decided: leave the numbering to the browser (Chrome numbers " (1)", " (2)", …; Safari stops at "-2"), or have Tycho number its own names within a session so no save lands on another's name. Read first whether Safari's save dialog path (`showSaveFilePicker`, if it has one) or a different name each time avoids the replace.
-  **Proposed:** Tycho numbers a name it has already downloaded in this session, since the loss is silent; a name picked in a save dialog stays as picked.
 
 ### Session A. Opening a CSV
 

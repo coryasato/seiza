@@ -1660,7 +1660,7 @@ async function gzip(page: Page, check: Check): Promise<void> {
   const saved = await download(page, () => share(page, 'csv'));
   await closeShare(page);
   const savedRows = await one(`SELECT count(*) FROM read_csv(${lit(saved)})`);
-  check('an export is named without .jsonl.gz, every row in it', /\/\d+-eval-log-all-rows\.csv$/.test(saved) && savedRows === LOG_ROWS, `${saved.split('/').at(-1)}, ${savedRows} rows`);
+  check('an export is named without .jsonl.gz, every row in it', /\/\d+-eval-log-all-rows-\d{4}-\d\d-\d\d-\d{6}\.csv$/.test(saved) && savedRows === LOG_ROWS, `${saved.split('/').at(-1)}, ${savedRows} rows`);
   const accept = await page.locator('input[type=file]').first().getAttribute('accept');
   check("the dialog's filter takes a .gz", !!accept?.split(',').includes('.gz'), accept ?? 'no input');
 

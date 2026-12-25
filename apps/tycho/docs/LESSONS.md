@@ -2538,3 +2538,13 @@ Results: no results note (Tycho records no measurements).
 - **A switch to a view already drawn moves no focus on the page.** The race was written down as any switch's; the first step written for it saw no focus land in five seconds. It takes a table not yet drawn (a new view) or a popup's close.
 
 Results: no results note (Tycho records no measurements).
+
+## Bugs, session B: an export's names (2026-12-25)
+
+**Surprises:**
+- **The proposed fix would have moved the loss, not ended it.** Numbering a visit's names starts over at a reload, so the next visit's first save would have the name of the last visit's, which is the case Safari replaces. A name has to be new against files Tycho can't see, so it carries the time.
+- **No rule for when Safari replaces a file could be found.** Apple documents none, and what people report disagrees: numbered one day, replaced the next, files with different contents among them.
+- **Tycho refuses a file DuckDB reads.** Left to name the columns itself, DuckDB reads keys that differ only by case as `NY` and `ny_1`, each with its values; the column is empty only when it's told the names, as Tycho tells it so that every chunk has the same ones. The refusal had been written down as DuckDB's limit.
+- **The check's own reading renamed a key.** The export check reads the view through its copied SQL inside a subquery, where DuckDB renames the second of two such columns, so the right file failed against it.
+
+Results: no results note (Tycho records no measurements).

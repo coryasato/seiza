@@ -16,7 +16,8 @@
 //!   JSONL is each row's line built as text ([`jsonl`]).
 //!   Written to a file of the browser's storage registered under its
 //!   name, it needs `USE_TMP_FILE false` (the engine's gotchas).
-//! - **Its name** ([`file_name`]): the file's stem and the view's name.
+//! - **Its name** ([`file_name`]): the file's stem and the view's name, a
+//!   download's with its date and time ([`download_name`]).
 //! - **Its size, estimated** before the write, reading no more than a page
 //!   of rows ([`Estimate`]): a CSV's from the text of the view's first
 //!   [`SAMPLE_ROWS`] rows, read as a page reads them ([`csv_sample_sql`]),
@@ -209,13 +210,59 @@ pub const NAME_MOST: usize = 120;
 /// it finds taken.
 pub const NAME_BYTES: usize = 240;
 
+/// The date and time a download's name ends in, in a file's name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Dated {
+    /// None: the name the save dialog is filled in with.
+    No,
+    /// Not known until the press: said as [`WHEN`], before the export.
+    Later,
+    /// As [`stamp`] writes it.
+    At(String),
+}
+
+/// Where a download's date and time go, said before they're known.
+pub const WHEN: &str = "[date and time]";
+
+/// The characters a name keeps for `-` and [`stamp`]'s, so a name is cut
+/// alike whichever [`Dated`] it's written with.
+const STAMP_ROOM: usize = 18;
+
+/// A time on the visitor's clock as a file's name holds it, no character
+/// a file system refuses: `2026-12-25-143205`.
+pub fn stamp([year, month, day]: [u32; 3], [hour, minute, second]: [u32; 3]) -> String {
+    format!("{year:04}-{month:02}-{day:02}-{hour:02}{minute:02}{second:02}")
+}
+
+/// The name of a download asked at `when` ([`stamp`]) that no other of
+/// this visit's has (`taken`): two asked within a second are told apart by
+/// a number (`…-143205-2.csv`). Dated since Safari may put a download in
+/// the place of an earlier one of its name, unasked (`docs/DECISIONS.md`,
+/// "Scope", 2026-12-25).
+pub fn download_name(
+    file: &str,
+    view: &str,
+    when: &str,
+    format: Format,
+    taken: impl Fn(&str) -> bool,
+) -> String {
+    let mut name = file_name(file, view, &Dated::At(when.to_owned()), format);
+    let mut count = 2;
+    while taken(&name) {
+        name = file_name(file, view, &Dated::At(format!("{when}-{count}")), format);
+        count += 1;
+    }
+    name
+}
+
 /// The file's name: the stem of the file's name and the view's name, in
 /// lower case, what a file name can't hold (a path's separators, a
 /// reserved character, a control, a space) made `-`, runs of `-`
 /// collapsed and none at either end, cut at [`NAME_MOST`] characters and
-/// [`NAME_BYTES`] bytes with the extension. `gcat.parquet`'s "All rows" as CSV is
+/// [`NAME_BYTES`] bytes with the extension; then, for a download, its
+/// date and time (`dated`), never cut. `gcat.parquet`'s "All rows" as CSV is
 /// `gcat-all-rows.csv`, and so is `gcat.csv.gz`'s.
-pub fn file_name(file: &str, view: &str, format: Format) -> String {
+pub fn file_name(file: &str, view: &str, dated: &Dated, format: Format) -> String {
     let file = crate::files::inner_name(file);
     let stem = match file.rsplit_once('.') {
         Some((stem, _)) if !stem.is_empty() => stem,
@@ -244,8 +291,13 @@ pub fn file_name(file: &str, view: &str, format: Format) -> String {
         name = "export".into();
     }
     let extension = format!(".{}", format.as_str());
-    let room = NAME_MOST - extension.len();
-    let bytes = NAME_BYTES - extension.len();
+    let (when, held) = match dated {
+        Dated::No => (String::new(), 0),
+        Dated::Later => (format!("-{WHEN}"), STAMP_ROOM),
+        Dated::At(when) => (format!("-{when}"), STAMP_ROOM.max(when.len() + 1)),
+    };
+    let room = NAME_MOST - extension.len() - held;
+    let bytes = NAME_BYTES - extension.len() - held;
     if name.chars().count() > room || name.len() > bytes {
         let mut cut = String::new();
         for c in name.chars().take(room) {
@@ -256,7 +308,29 @@ pub fn file_name(file: &str, view: &str, format: Format) -> String {
         }
         name = cut.trim_end_matches(['-', '.']).to_owned();
     }
-    name + &extension
+    name + &when + &extension
+}
+
+/// Why Tycho couldn't open the file `format` saves of `view` again, if so:
+/// a JSONL file whose keys differ only by case, which only a pivot's
+/// headers can (DuckDB's column names ignore case, so a file's and a
+/// grouping's never do). The names are written as they are, since JSON
+/// tells them apart (`docs/DECISIONS.md`, "Scope", 2026-12-25); a CSV and a
+/// Parquet file open, DuckDB's readers renaming the second.
+pub fn not_reopened(view: &Controller, format: Format) -> Option<String> {
+    if format != Format::Jsonl || !matches!(view.of(), Some(Of::Grouping(_))) {
+        return None;
+    }
+    let columns = columns(view);
+    let labels = columns.iter().map(|column| column.label.as_str());
+    let Some(crate::jsonl::Unnamable::Case(keys)) = crate::jsonl::unnamable(labels) else {
+        return None;
+    };
+    let keys: Vec<String> = keys.iter().map(|key| crate::command::said(key)).collect();
+    Some(format!(
+        "Tycho can't open it again: {} differ only by case. It opens the CSV and the Parquet file",
+        crate::command::list(keys.iter().map(String::as_str), "and")
+    ))
 }
 
 /// The rows a CSV's or a JSONL file's estimate reads the text of: two
@@ -1347,6 +1421,18 @@ pub struct Item {
     /// The panel's refusal and the menu's line in the item's, where it's
     /// refused for its size.
     pub refusal: Option<Refusal>,
+}
+
+impl Item {
+    /// It with `note` ([`not_reopened`]) said after its line, and with the
+    /// panel's facts.
+    pub fn noted(mut self, note: Option<String>) -> Self {
+        if let Some(note) = note {
+            self.line = format!("{} · {note}", self.line);
+            self.facts.push(note);
+        }
+        self
+    }
 }
 
 /// What a refused item says: in the menu, in place of its line, and in

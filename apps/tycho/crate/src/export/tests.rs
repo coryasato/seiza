@@ -198,45 +198,64 @@ fn the_copy_writes_what_the_view_built_and_never_the_row_number() {
 #[test]
 fn the_name_is_the_files_stem_and_the_views_name() {
     assert_eq!(
-        file_name("gcat.parquet", "All rows", Format::Csv),
+        file_name("gcat.parquet", "All rows", &Dated::No, Format::Csv),
         "gcat-all-rows.csv"
     );
     assert_eq!(
-        file_name("Support Replies.csv", "owner by year", Format::Parquet),
+        file_name(
+            "Support Replies.csv",
+            "owner by year",
+            &Dated::No,
+            Format::Parquet
+        ),
         "support-replies-owner-by-year.parquet"
     );
     // What a file name can't hold is `-`, runs collapsed, none at the ends.
     assert_eq!(
-        file_name("a/b\\c.csv", "x: \"y\" <z>|?*", Format::Csv),
+        file_name("a/b\\c.csv", "x: \"y\" <z>|?*", &Dated::No, Format::Csv),
         "a-b-c-x-y-z.csv"
     );
     // A compressed file's, without either ending.
     assert_eq!(
-        file_name("evals.jsonl.gz", "All rows", Format::Csv),
+        file_name("evals.jsonl.gz", "All rows", &Dated::No, Format::Csv),
         "evals-all-rows.csv"
     );
-    assert_eq!(file_name("Q3.CSV.GZ", "b", Format::Jsonl), "q3-b.jsonl");
-    assert_eq!(file_name("--x--.csv", " -- ", Format::Csv), "x.csv");
+    assert_eq!(
+        file_name("Q3.CSV.GZ", "b", &Dated::No, Format::Jsonl),
+        "q3-b.jsonl"
+    );
+    assert_eq!(
+        file_name("--x--.csv", " -- ", &Dated::No, Format::Csv),
+        "x.csv"
+    );
     // No stem but an extension, and a dot file.
     assert_eq!(
-        file_name(".csv", "All rows", Format::Csv),
+        file_name(".csv", "All rows", &Dated::No, Format::Csv),
         "csv-all-rows.csv"
     );
-    assert_eq!(file_name("...", "..", Format::Csv), "export.csv");
+    assert_eq!(
+        file_name("...", "..", &Dated::No, Format::Csv),
+        "export.csv"
+    );
     // Letters beyond ASCII kept, in lower case.
     assert_eq!(
-        file_name("Éclair.csv", "Ünits", Format::Csv),
+        file_name("Éclair.csv", "Ünits", &Dated::No, Format::Csv),
         "éclair-ünits.csv"
     );
     // Cut at 120 characters, the extension among them, no `-` left at the cut.
-    let long = file_name(&"a".repeat(200), "b", Format::Parquet);
+    let long = file_name(&"a".repeat(200), "b", &Dated::No, Format::Parquet);
     assert_eq!(long.chars().count(), NAME_MOST);
     assert!(long.ends_with("a.parquet"));
-    let cut = file_name(&format!("{}-b", "a".repeat(115)), "c", Format::Csv);
+    let cut = file_name(
+        &format!("{}-b", "a".repeat(115)),
+        "c",
+        &Dated::No,
+        Format::Csv,
+    );
     assert_eq!(cut, format!("{}.csv", "a".repeat(115)));
     // And at a file system's bytes: 120 of a letter of three bytes would
     // be 360, past the 255 most file systems name.
-    let wide = file_name(&"日".repeat(200), "b", Format::Parquet);
+    let wide = file_name(&"日".repeat(200), "b", &Dated::No, Format::Parquet);
     assert!(wide.len() <= NAME_BYTES, "{} bytes", wide.len());
     assert!(wide.ends_with("日.parquet"), "{wide}");
     assert_eq!(
@@ -894,6 +913,95 @@ fn an_exports_entry_says_each_turn() {
         .news(),
         None
     );
+}
+
+#[test]
+fn a_downloads_name_ends_in_its_time_and_is_never_given_twice() {
+    let when = stamp([2026, 1, 5], [9, 3, 7]);
+    assert_eq!(when, "2026-01-05-090307");
+    let name = |taken: &[&str]| {
+        download_name("gcat.parquet", "All rows", &when, Format::Csv, |name| {
+            taken.contains(&name)
+        })
+    };
+    let first = "gcat-all-rows-2026-01-05-090307.csv";
+    let second = "gcat-all-rows-2026-01-05-090307-2.csv";
+    assert_eq!(name(&[]), first);
+    // Asked again within the second, twice.
+    assert_eq!(name(&[first]), second);
+    assert_eq!(
+        name(&[first, second]),
+        "gcat-all-rows-2026-01-05-090307-3.csv"
+    );
+    // Before the press, its time isn't known.
+    assert_eq!(
+        file_name("gcat.parquet", "All rows", &Dated::Later, Format::Csv),
+        "gcat-all-rows-[date and time].csv"
+    );
+    // A long name is cut, its time never, alike before the press and at it.
+    for long in ["a".repeat(200), "日".repeat(200)] {
+        let at = download_name(&long, "b", &when, Format::Parquet, |_| false);
+        assert!(at.chars().count() <= NAME_MOST && at.len() <= NAME_BYTES);
+        let stem = at.strip_suffix(&format!("-{when}.parquet")).unwrap();
+        assert_eq!(
+            file_name(&long, "b", &Dated::Later, Format::Parquet),
+            format!("{stem}-{WHEN}.parquet")
+        );
+        let again = download_name(&long, "b", &when, Format::Parquet, |name| name == at);
+        assert!(again.ends_with(&format!("-{when}-2.parquet")));
+        assert!(again.chars().count() <= NAME_MOST && again.len() <= NAME_BYTES);
+    }
+}
+
+#[test]
+fn a_jsonl_file_whose_keys_differ_only_by_case_is_said_not_to_open_again() {
+    let across = |values: &[&str]| {
+        grouped(Grouping {
+            across: Some(
+                Across::carried(
+                    "orbit",
+                    None,
+                    values
+                        .iter()
+                        .map(|&value| Value::Text(value.into()))
+                        .collect(),
+                )
+                .unwrap(),
+            ),
+            ..Grouping::new(vec![Key::column("name")], Vec::new(), Vec::<Filter>::new())
+        })
+    };
+    let twins = across(&["NY", "LA", "ny"]);
+    let note = "Tycho can't open it again: \"NY\" and \"ny\" differ only by case. It opens the CSV and the Parquet file";
+    assert_eq!(not_reopened(&twins, Format::Jsonl).as_deref(), Some(note));
+    assert_eq!(not_reopened(&twins, Format::Csv), None);
+    assert_eq!(not_reopened(&twins, Format::Parquet), None);
+    // One of the two hidden, and names DuckDB keeps apart: nothing to say.
+    let mut one = twins.clone();
+    let ny = columns(&twins)
+        .iter()
+        .position(|column| column.label == "ny")
+        .unwrap();
+    one.hide(ny).unwrap();
+    assert_eq!(not_reopened(&one, Format::Jsonl), None);
+    assert_eq!(not_reopened(&across(&["É", "é"]), Format::Jsonl), None);
+    assert_eq!(not_reopened(&rows_view(), Format::Jsonl), None);
+    // Its item says it in the menu's line and among the panel's facts.
+    let said = item(
+        "x.jsonl".into(),
+        Format::Jsonl,
+        Some(3),
+        None,
+        None,
+        Shape::default(),
+        None,
+    )
+    .noted(not_reopened(&twins, Format::Jsonl));
+    assert_eq!(
+        said.line,
+        format!("3 rows · One object on each line · {note}")
+    );
+    assert_eq!(said.facts.last().map(String::as_str), Some(note));
 }
 
 #[test]
