@@ -186,6 +186,7 @@ struct Mine {
     seen: Seen,
     /// Changed here since `seen`.
     changed: bool,
+    /// While something is held, `seen` is what is held.
     held: Option<Held>,
     /// This tab's own changes since the view's start here.
     steps: u32,
@@ -581,9 +582,12 @@ impl Tab {
     }
 
     /// Each view `entry` holds as this tab has it is seen, and no longer
-    /// this tab's to write.
+    /// this tab's to write. One with something held has seen what is held,
+    /// which a stale write that put the view back as it is here doesn't
+    /// take from it: until that is stored again, it is this tab's to
+    /// write back.
     fn see(&mut self, entry: &Entry) {
-        for mine in &mut self.views {
+        for mine in self.views.iter_mut().filter(|mine| mine.held.is_none()) {
             let stamp = Stamp::of(&mine.written);
             if entry.view(mine.id()).map(Stamp::of) == Some(stamp.clone()) {
                 mine.seen = Seen::Version(stamp);
@@ -716,9 +720,7 @@ pub fn merge(stored: Option<&Entry>, tab: &Tab, now: u64) -> Merged {
                 match &view.seen {
                     Seen::Version(seen) if stamp < *seen => {
                         views.push(match &view.held {
-                            Some(Held::Changed(held)) if Stamp::of(held) == *seen => {
-                                (**held).clone()
-                            }
+                            Some(Held::Changed(held)) => (**held).clone(),
                             _ => view.written.clone(),
                         });
                         mine = true;
@@ -751,7 +753,7 @@ pub fn merge(stored: Option<&Entry>, tab: &Tab, now: u64) -> Merged {
                 // beat an older copy (a stale write): the view stays.
                 let beaten = match &view.seen {
                     Seen::Version(seen) if seen.at >= at => Some(match &view.held {
-                        Some(Held::Changed(held)) if Stamp::of(held) == *seen => (**held).clone(),
+                        Some(Held::Changed(held)) => (**held).clone(),
                         _ => view.written.clone(),
                     }),
                     _ => None,

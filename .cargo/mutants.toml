@@ -4,12 +4,16 @@
 # it. A pattern with a line and column stops matching once its line moves:
 # the mutant comes back as one that lived, to be read again.
 #
-# One lives in every run, since no pattern can skip it: cargo-mutants 27.1.0
+# Two live in every run, since no pattern can skip them: cargo-mutants 27.1.0
 # never matches a "delete field" mutant against this list.
 #   rows.rs:2099:21: delete field retrying from struct Refusal expression in
 #   Machine::back_refused
 # It changes nothing: `retrying` isn't read again before `Machine::back` sets
 # it or drops the refusal.
+#   written/entry.rs:432:17: delete field v from struct Self expression in
+#   Settings::read
+# It changes nothing while `ENTRY_VERSION` is 1: `versioned` lets no other
+# version through. At a second version it's a gap.
 exclude_re = [
     # Past the `COPY`, the bytes read are said only as a stored file is
     # saved to the one picked (`Machine::save`): a file built in DuckDB's

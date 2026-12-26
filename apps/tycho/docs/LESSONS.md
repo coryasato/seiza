@@ -2650,3 +2650,14 @@ Results: no results note (Tycho records no measurements); the counts are in the 
 - **A row count read right after a switch was the last view's.** The new step passed alone and failed in Chromium beside two other browsers, reading 1,008, the duplicates view's rows: a probe is the last view's until the next one's table is drawn.
 
 Results: no results note (Tycho records no measurements).
+
+## M43 part G, the kept views' two modules: their mutants (2026-12-26)
+
+**Surprises:**
+- **A guard asked a question with only one right answer.** The merge wrote back what a view holds of another tab's change only if that was still the version last seen. Asking when it wouldn't be found the fault: a stale write putting the view back as this tab showed it marked *that* as seen, so if the healing write then failed, the change held was never offered again. With what is seen kept to what is held, the guard has nothing left to ask, and went.
+- **The model couldn't have met it.** It has two tabs, and the stale write here takes a third: the tab whose change is held never writes over it with an older copy. A failed write wasn't among its steps either, though the module promises what comes of one; it is now, and the promise is asserted at each.
+- **The long model run found a fault of another machine's again.** The rows' model failed on a sort's Stop (the plan's "Bugs"), in a run made for the merge. Each block of seeds is new, so the run is worth making for a change to any of the four.
+- **Reading the list first again came before the run,** and this time the run had started: the fix cost its first few minutes.
+- **An older commit's copy needs a `target/` of its own.** Built into the checkout's to save a cold build, its test program was the one `cargo test` ran next in the checkout: the sources there were older than the build, so nothing was rebuilt. It showed only because the copy had a failing test pasted in.
+
+Results: no results note (Tycho records no measurements); the counts are in the plan's Part G.

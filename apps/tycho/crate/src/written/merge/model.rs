@@ -8,7 +8,8 @@
 //! one), takes what is held ("Show that version"), takes a step back
 //! (`undo`), turns the switch off or on, finds a view its file doesn't
 //! fit and forgets one, is closed and opened again, syncs with storage
-//! (a change's write, or another tab's write heard), and writes from a
+//! (a change's write, or another tab's write heard), has a write fail
+//! (its next merge must offer the same again), and writes from a
 //! stale copy: merges with storage as it was before the other tab's last
 //! write, which it hadn't heard yet, and writes over it (`localStorage`
 //! has no lock across tabs). The clock stands still between some steps,
@@ -192,6 +193,7 @@ struct Tally {
     stale: u64,
     healed: u64,
     removed: u64,
+    refused: u64,
 }
 
 /// Storage after a write, held to "never goes back": `latest` is each
@@ -312,7 +314,9 @@ fn run(seed: u64, tally: &mut Tally, trace: &mut Vec<String>) -> Result<(), Stri
         let roll = rng.below(100);
         let writes = storage.writes;
         let previous = storage.entry.clone();
-        let read = matches!(roll, 0..=29 | 95);
+        // All rows is never closed: in place of its close, a write fails.
+        let refused = matches!(roll, 63..=69) && any == ALL_ROWS_ID;
+        let read = refused || matches!(roll, 0..=29 | 95);
         let step = match roll {
             // Syncs: a change's write, or the other tab's write heard.
             0..=29 => {
@@ -461,6 +465,25 @@ fn run(seed: u64, tally: &mut Tally, trace: &mut Vec<String>) -> Result<(), Stri
                 }
                 _ => "nothing".to_owned(),
             },
+            // A write the page couldn't store: the merge is taken, and the
+            // next offers the same again.
+            _ if refused => {
+                let merged = merge(storage.entry.as_ref(), &side.tab, now);
+                side.tab.take(storage.entry.as_ref(), &merged);
+                side.carry(&merged.does, tally);
+                if merged.does.contains(&Does::Remove) {
+                    storage.entry = None;
+                }
+                let again = merge(storage.entry.as_ref(), &side.tab, now);
+                if again.entry != merged.entry {
+                    return Err(format!(
+                        "a write that failed offered {:?}, then {:?}",
+                        merged.entry, again.entry
+                    ));
+                }
+                tally.refused += u64::from(merged.entry.is_some());
+                "a write that failed".to_owned()
+            }
             _ => "nothing".to_owned(),
         };
         if storage.writes > writes {
@@ -602,6 +625,7 @@ fn random_sequences_hold_what_must_always_hold() {
             stale,
             healed,
             removed,
+            refused,
         } = tally;
         for (what, times) in [
             ("a view added", added),
@@ -620,6 +644,7 @@ fn random_sequences_hold_what_must_always_hold() {
             ("a stale write", stale),
             ("a stale write healed", healed),
             ("a stale write over an off removed", removed),
+            ("a write that failed", refused),
         ] {
             assert!(times >= 20, "{what}: {times} times in {count} seeds");
         }

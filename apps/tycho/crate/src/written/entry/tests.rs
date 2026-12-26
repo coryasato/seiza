@@ -212,12 +212,25 @@ fn what_isnt_an_entry_is_unreadable() {
     // 2^53 itself is read.
     let edge = text.replace(r#""at":1,"#, r#""at":9007199254740992,"#);
     assert!(matches!(read(&key, &edge), Found::Read(_)));
+    // So is an opening then, and a tombstone's time.
+    let mut last = kept.clone();
+    last.opened = AT_MOST;
+    last.closed = vec![Tombstone {
+        id: "k".into(),
+        at: AT_MOST,
+    }];
+    assert_eq!(stored(&last), Found::Read(last));
     // No file's name holds `/`, and none is empty.
     for name in ["a/b.parquet", ""] {
         let mut kept = entry(&[]);
         kept.name = name.into();
         kept.views[0].source.name = name.into();
         assert_eq!(stored(&kept), Found::Unreadable, "{name}");
+        // Its own name says so, whatever its views are: one a later
+        // version's doesn't make it an entry to leave as it is.
+        let newer = kept.text().replace(r#"[{"v":1,"#, r#"[{"v":2,"#);
+        assert_ne!(newer, kept.text());
+        assert_eq!(read(&kept.key(), &newer), Found::Unreadable, "{name}");
     }
 }
 

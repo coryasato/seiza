@@ -623,6 +623,238 @@ fn a_stale_write_never_drops_a_view_nor_brings_a_closed_one_back() {
 }
 
 #[test]
+fn what_a_tab_holds_is_written_back_over_a_stale_write_until_it_is_stored() {
+    // b shows x and holds a's change to it; a is closed, and a stale write
+    // puts x back as b shows it. b alone knows a's version.
+    let (mut storage, mut a, mut b) = two();
+    b.arrange(&[ALL_ROWS_ID, "x"], "x");
+    storage.sync(&mut b, 125);
+    let old = storage.entry.clone();
+    a.changed(named("x", "x2"), 130);
+    storage.sync(&mut a, 130);
+    assert_eq!(bare(storage.sync(&mut b, 131)), [held("x2")]);
+    storage.entry.clone_from(&old);
+    // Its write fails, and is offered again.
+    let first = merge(storage.entry.as_ref(), &b, 132);
+    b.take(storage.entry.as_ref(), &first);
+    let again = merge(storage.entry.as_ref(), &b, 133);
+    assert!(first.entry.is_some());
+    assert_eq!(first.entry, again.entry);
+    // Stored, it is said no second time: b holds it still.
+    assert!(storage.sync(&mut b, 134).is_empty());
+    assert_eq!(storage.name("x"), Some("x2"));
+    assert!(storage.sync(&mut b, 135).is_empty());
+    assert!(matches!(b.held("x"), Some(Held::Changed(_))));
+
+    // The same of a close.
+    let (mut storage, mut a, mut b) = two();
+    b.arrange(&[ALL_ROWS_ID, "x"], "x");
+    storage.sync(&mut b, 125);
+    let old = storage.entry.clone();
+    a.closed("x", 130);
+    storage.sync(&mut a, 130);
+    assert_eq!(storage.sync(&mut b, 131).len(), 1);
+    storage.entry.clone_from(&old);
+    let first = merge(storage.entry.as_ref(), &b, 132);
+    b.take(storage.entry.as_ref(), &first);
+    let again = merge(storage.entry.as_ref(), &b, 132);
+    assert!(first.entry.is_some());
+    assert_eq!(first.entry, again.entry);
+    assert!(storage.sync(&mut b, 133).is_empty());
+    assert_eq!(storage.ids(), [ALL_ROWS_ID]);
+    assert!(storage.sync(&mut b, 134).is_empty());
+    assert!(matches!(b.held("x"), Some(Held::Closed { at: 130 })));
+}
+
+fn tombstone(id: &str, at: u64) -> Tombstone {
+    Tombstone { id: id.into(), at }
+}
+
+/// [`two`], and `z` closed in both, its tombstone stored.
+fn two_and_a_close() -> (Storage, Tab, Tab) {
+    let (mut storage, mut a, mut b) = two();
+    a.made(named("z", "z1"), 121);
+    storage.sync(&mut a, 121);
+    storage.sync(&mut b, 122);
+    a.closed("z", 123);
+    storage.sync(&mut a, 123);
+    assert_eq!(storage.sync(&mut b, 124), [Does::Close("z".into())]);
+    assert_eq!(
+        storage.entry.as_ref().unwrap().closed,
+        [tombstone("z", 123)]
+    );
+    (storage, a, b)
+}
+
+#[test]
+fn a_stale_close_never_beats_a_later_version_this_tab_saw_stored() {
+    // b saw x2 stored; a stale write puts back an earlier close over it.
+    let (mut storage, mut a, mut b) = two_and_a_close();
+    a.changed(named("x", "x2"), 140);
+    storage.sync(&mut a, 140);
+    storage.sync(&mut b, 141);
+    let entry = storage.entry.as_mut().unwrap();
+    entry.views.retain(|view| id_of(view) != "x");
+    entry.closed.push(tombstone("x", 130));
+    // Written back, and only its own tombstone goes.
+    assert!(storage.sync(&mut b, 142).is_empty());
+    assert_eq!(storage.name("x"), Some("x2"));
+    let entry = storage.entry.as_ref().unwrap();
+    assert_eq!(entry.closed, [tombstone("z", 123)]);
+
+    // The same with x2 held for the view shown: what is held is what
+    // storage had, never the older text on screen.
+    let (mut storage, mut a, mut b) = two_and_a_close();
+    b.arrange(&[ALL_ROWS_ID, "x"], "x");
+    storage.sync(&mut b, 125);
+    a.changed(named("x", "x2"), 140);
+    storage.sync(&mut a, 140);
+    storage.sync(&mut b, 141);
+    let entry = storage.entry.as_mut().unwrap();
+    entry.views.retain(|view| id_of(view) != "x");
+    entry.closed.push(tombstone("x", 130));
+    assert!(storage.sync(&mut b, 142).is_empty());
+    assert_eq!(storage.name("x"), Some("x2"));
+
+    // A change made here after a close takes that close's tombstone out,
+    // and no other's.
+    let (mut storage, mut a, mut b) = two_and_a_close();
+    a.closed("x", 130);
+    storage.sync(&mut a, 130);
+    b.changed(named("x", "b's"), 131);
+    storage.sync(&mut b, 132);
+    assert_eq!(storage.name("x"), Some("b's"));
+    let entry = storage.entry.as_ref().unwrap();
+    assert_eq!(entry.closed, [tombstone("z", 123)]);
+}
+
+#[test]
+fn every_close_seen_stored_is_remembered_by_its_own_view() {
+    // z was closed before x, and a stale write brings x back: it is closed
+    // again, at its own time, and z's stays as it was.
+    let (mut storage, mut a, _) = two_and_a_close();
+    let old = storage.entry.clone();
+    a.closed("x", 130);
+    storage.sync(&mut a, 130);
+    storage.entry = old;
+    assert!(storage.sync(&mut a, 131).is_empty());
+    assert_eq!(storage.ids(), [ALL_ROWS_ID]);
+    assert_eq!(
+        storage.entry.as_ref().unwrap().closed,
+        [tombstone("z", 123), tombstone("x", 130)]
+    );
+}
+
+#[test]
+fn a_close_of_a_view_storage_lost_is_stored_unless_a_later_one_is() {
+    // a closes x, which a stale write has dropped: its tombstone is
+    // stored in place of an earlier one, beside the others, whatever
+    // their times.
+    let (mut storage, mut a, _) = two_and_a_close();
+    let entry = storage.entry.as_mut().unwrap();
+    entry.views.retain(|view| id_of(view) != "x");
+    entry.closed = vec![tombstone("x", 130), tombstone("w", 150)];
+    a.closed("x", 131);
+    storage.sync(&mut a, 160);
+    assert_eq!(
+        storage.entry.as_ref().unwrap().closed,
+        [tombstone("x", 131), tombstone("w", 150)]
+    );
+    // A later one stays, and there is nothing to write.
+    let (mut storage, mut a, _) = two_and_a_close();
+    let entry = storage.entry.as_mut().unwrap();
+    entry.views.retain(|view| id_of(view) != "x");
+    entry.closed = vec![tombstone("x", 140)];
+    a.closed("x", 131);
+    let writes = storage.writes;
+    storage.sync(&mut a, 160);
+    assert_eq!(storage.writes, writes);
+    assert_eq!(
+        storage.entry.as_ref().unwrap().closed,
+        [tombstone("x", 140)]
+    );
+    // Nor is there where the view was changed after the close.
+    let (mut storage, mut a, mut b) = two();
+    a.closed("x", 130);
+    b.changed(named("x", "b's"), 131);
+    storage.sync(&mut b, 131);
+    let writes = storage.writes;
+    storage.sync(&mut a, 132);
+    assert_eq!(storage.writes, writes);
+}
+
+#[test]
+fn a_change_or_a_close_over_what_is_held_is_later_than_it_whatever_the_clock_says() {
+    let held_far = || {
+        let (mut storage, mut a, mut b) = two();
+        b.arrange(&[ALL_ROWS_ID, "x"], "x");
+        storage.sync(&mut b, 125);
+        a.changed(named("x", "x2"), 5_000);
+        storage.sync(&mut a, 5_000);
+        // b's clock reads earlier than a's.
+        assert_eq!(bare(storage.sync(&mut b, 200)), [held("x2")]);
+        (storage, b)
+    };
+    let (mut storage, mut b) = held_far();
+    assert!(b.changed(named("x", "x3"), 201));
+    assert!(storage.sync(&mut b, 201).is_empty());
+    assert_eq!(storage.name("x"), Some("x3"));
+    let (mut storage, mut b) = held_far();
+    b.closed("x", 201);
+    assert!(storage.sync(&mut b, 201).is_empty());
+    assert_eq!(storage.ids(), [ALL_ROWS_ID]);
+}
+
+#[test]
+fn a_view_held_as_closed_and_changed_at_that_same_time_stays() {
+    let (mut storage, mut a, mut b) = two();
+    b.arrange(&[ALL_ROWS_ID, "x"], "x");
+    storage.sync(&mut b, 125);
+    let mut again = storage.entry.clone().unwrap();
+    a.closed("x", 130);
+    storage.sync(&mut a, 130);
+    assert_eq!(storage.sync(&mut b, 131).len(), 1);
+    // A third tab's change, made as the other closed it, is stored.
+    for view in again.views.iter_mut().filter(|view| id_of(view) == "x") {
+        *view = Written {
+            at: Some(130),
+            by: Some("c".into()),
+            ..named("x", "c's")
+        };
+    }
+    storage.entry = Some(again);
+    assert_eq!(bare(storage.sync(&mut b, 132)), [held("c's")]);
+    assert_eq!(storage.name("x"), Some("c's"));
+}
+
+#[test]
+fn the_switch_heard_on_writes_nothing_where_nothing_is_this_tabs() {
+    let mut storage = Storage::default();
+    let (mut a, mut b) = (tab("a"), tab("b"));
+    a.on(110);
+    storage.sync(&mut a, 110);
+    assert_eq!(storage.sync(&mut b, 111), [Does::SwitchOn]);
+    assert_eq!(storage.writes, 1);
+}
+
+#[test]
+fn a_close_waits_through_a_failed_write_that_brought_another_view() {
+    // a closes x; the same merge offers it b's y, and the write fails.
+    let (mut storage, mut a, mut b) = two();
+    a.closed("x", 130);
+    b.made(named("y", "y1"), 131);
+    storage.sync(&mut b, 131);
+    let first = merge(storage.entry.as_ref(), &a, 132);
+    assert_eq!(
+        bare(first.does.clone()),
+        [Does::Add(Box::new(named("y", "y1")))]
+    );
+    a.take(storage.entry.as_ref(), &first);
+    assert!(storage.sync(&mut a, 133).is_empty());
+    assert_eq!((a.ids(), storage.ids()), (vec![ALL_ROWS_ID, "y"], a.ids()));
+}
+
+#[test]
 fn order_and_the_view_in_front_are_each_tabs_own() {
     let (mut storage, mut a, mut b) = two();
     for (id, at) in [("y", 125), ("z", 126)] {
@@ -912,6 +1144,17 @@ fn a_stale_write_never_turns_the_switch_back_on() {
     storage.sync(&mut b, 140);
     assert_eq!(storage.sync(&mut a, 141)[0], Does::SwitchOn);
     assert!(a.keeping() && b.keeping());
+}
+
+#[test]
+fn a_view_that_isnt_open_leaves_the_front_only_if_it_was_there() {
+    let (_, mut a, _) = two();
+    a.made(named("y", "y1"), 130);
+    a.arrange(&[ALL_ROWS_ID, "x", "y"], "y");
+    a.unopened("x");
+    assert_eq!((a.ids(), a.front()), (vec![ALL_ROWS_ID, "y"], "y"));
+    a.unopened("y");
+    assert_eq!((a.ids(), a.front()), (vec![ALL_ROWS_ID], ALL_ROWS_ID));
 }
 
 #[test]
