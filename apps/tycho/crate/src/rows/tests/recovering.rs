@@ -2014,3 +2014,117 @@ fn a_sort_step_left_by_undo_over_rows_built_again_is_answered_by_their_failure()
         Some(Reply::Added(Added::CouldntGoBack { to, .. })) if *to == sorted
     ));
 }
+
+/// The rows on screen under the sort asked are forgotten, and no step
+/// waiting set it: its Stop is a step that clears it, as over rows to come
+/// at any time.
+#[test]
+fn a_sorts_stop_over_other_rows_than_those_forgotten_clears_the_sort() {
+    let mut bench = Bench::new(vec![filtered_and_sorted()]);
+    bench.restarted();
+    let view = &mut bench.views[0];
+    view.step(rows(&["B"], Some("s")));
+    view.index_in(5);
+    assert!(view.machine.forgot());
+    let clear = view.stop_sort().expect("a step");
+    assert!(view.counted(clear, Some(5)));
+    assert_eq!(view.table, rows(&["B"], None));
+}
+
+/// The count held is the old read's until the rows land: a step that
+/// changes no rows waits for the new one.
+#[test]
+fn a_step_after_a_corrections_read_waits_for_the_new_count() {
+    let mut bench = Bench::new(vec![filtered()]);
+    bench.correct();
+    bench.reread(&[]);
+    let view = &mut bench.views[0];
+    let hide = view.step(rows(&["A"], None));
+    assert!(view.counted(hide, Some(10)));
+    view.index_in(8);
+    assert!(view.counted(hide, Some(8)));
+}
+
+/// A stop that fails none of the view's builds leaves a step for other rows
+/// waiting, though none are asked now: gone back to, it is its own step.
+#[test]
+fn a_stop_blamed_on_nothing_leaves_a_step_for_other_rows_waiting() {
+    let mut bench = rebuilding();
+    let view = &mut bench.views[0];
+    let other = view.step(rows(&["B"], None));
+    view.undo();
+    assert_eq!(view.building(), Some(vec![filter("A")]));
+    view.send(Event::Lost { blamed: None });
+    view.send(Event::Restored);
+    view.back(other);
+    view.send(Event::StopBuild { refused: None });
+    assert!(view.stopped(other));
+    assert_eq!(view.stopped_back(), 0);
+}
+
+/// Made again by a read, its opening waits for its rows as it first did:
+/// they can't be had, or are stopped, so the view closes.
+#[test]
+fn a_view_made_again_by_a_read_closes_if_its_first_rows_dont_come() {
+    let made_again = |conditioned, opening| {
+        let mut failed = World::view(conditioned, true, opening);
+        failed.send(Event::Unmade);
+        let mut bench = Bench::new(vec![failed]);
+        bench.correct();
+        bench.reread(&[]);
+        bench.views.remove(0)
+    };
+    // `duplicates`: its count's filter is built over its task's rows.
+    let mut view = made_again(false, rows(&["count"], None));
+    view.send(Event::Made { count: Some(7) });
+    view.fail("no memory");
+    assert!(view.closed);
+    assert_eq!(
+        *view.reply(0),
+        Reply::Ended(End::Failed("no memory".into()))
+    );
+    // Every group's rows: the index is its task's.
+    let mut view = made_again(true, Rows::default());
+    view.send(Event::StopBuild { refused: None });
+    assert!(view.closed);
+}
+
+/// The build blamed was a step's, not that of the rows on screen: the step
+/// fails, and they are built again.
+#[test]
+fn a_steps_build_blamed_while_rows_are_built_again_never_rests_them() {
+    let mut bench = rebuilding();
+    let view = &mut bench.views[0];
+    let other = view.step(rows(&["B"], None));
+    view.send(Event::Lost {
+        blamed: Some(STOPPED.into()),
+    });
+    assert_eq!(
+        *view.reply(other),
+        Reply::Ended(End::Failed(STOPPED.into()))
+    );
+    view.send(Event::Restored);
+    assert_eq!(view.machine.rest(), None);
+    assert_eq!(view.building(), Some(vec![filter("A")]));
+}
+
+/// The copy blamed is of the rows on screen, and a step that went away and
+/// came back to them asked it too: the step fails with it.
+#[test]
+fn a_blamed_copy_of_rows_built_again_fails_the_step_that_came_back_to_them() {
+    let mut bench = Bench::new(vec![filtered_and_sorted()]);
+    bench.restarted();
+    let view = &mut bench.views[0];
+    let other = view.step(rows(&["B"], Some("s")));
+    let again = view.step(rows(&["A"], Some("s")));
+    view.index_in(10);
+    assert_eq!(view.machine.stage(), Stage::RowsCopy);
+    view.send(Event::Lost {
+        blamed: Some(STOPPED.into()),
+    });
+    assert_eq!(
+        *view.reply(again),
+        Reply::Ended(End::Failed(STOPPED.into()))
+    );
+    assert_eq!(view.current, Some(other));
+}

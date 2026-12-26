@@ -2576,3 +2576,14 @@ Results: no results note (Tycho records no measurements).
 - **A run stopped by a plain `kill` puts the source back itself.** Only one killed outright left its mutant in the module, as the run over `rows.rs` did on 2026-12-14.
 
 Results: no results note (Tycho records no measurements); the counts are in the plan's A1 to A4.
+
+## M43 part B: the rows' mutants (2026-12-25)
+
+**Surprises:**
+- **The model test holds the rules, not the words around them.** It runs 3,000 sequences each time, and 50 changes still lived: it checks that the rows, the log, and the controller agree, so a change that ends one step where the rule ends three, or says "couldn't keep the sort" where a going back was refused, agrees with itself and passes. Those need a case each, with the answer written in it.
+- **What a getter says was held by nothing.** `making`, `sort_waits`, and `counted` are read only by the workbench, which `cargo test` doesn't run, so each could have been replaced whole.
+- **Equivalent mutants point at what the machine doesn't need.** Four of the seven are in guards that can't fire: the search for a waiting entry a read again makes, the sort written back after a refusal, and `retrying`, which is always true where it's read. Kept: each says what must hold, and none costs anything.
+- **The tool can't be told to skip every mutant.** `exclude_re` never matches one that deletes a struct's field (cargo-mutants 27.1.0), found only because the list was one longer than reckoned.
+- **A list read during a run in place is of the mutated file.** One pattern seemed to work, and didn't: the count was one fewer because of the mutant in the module then.
+
+Results: no results note (Tycho records no measurements); the counts are in the plan's B1 to B4.

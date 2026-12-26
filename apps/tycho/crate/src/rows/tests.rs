@@ -7,8 +7,9 @@
 //! decided (`docs/DECISIONS.md`, "Scope", 2026-12-03), one each; then what
 //! the model test found, each shortened to its fewest events; what the
 //! browser runs found of a refusal's line and its fallback; the older
-//! cells the model test found once its engine could stop; last, filters
-//! as a set (`docs/DECISIONS.md`, "Scope", 2026-12-06).
+//! cells the model test found once its engine could stop; filters as a set
+//! (`docs/DECISIONS.md`, "Scope", 2026-12-06); last, what a mutation run
+//! found no case for (`perf/CLAUDE.md`, "Mutation testing, by hand").
 //!
 //! The engine stopped and started again, with the file's recovery above
 //! the views: `tests/recovering.rs`.
@@ -2483,4 +2484,332 @@ fn every_row_lands_on_a_view_that_has_drawn_none() {
     view.fail("Out of memory.");
     assert!(!view.machine.rows_to_come());
     assert!(view.machine.job().is_none());
+}
+
+// What a mutation run found no case for: each fails on a change to the
+// machine that no test noticed before.
+
+#[test]
+fn a_view_just_made_builds_nothing_until_it_is_shown() {
+    let mut ids = Ids::default();
+    let mut machine = Machine::view(false, false);
+    let opened = Event::Opened {
+        entry: 0,
+        rows: rows(&["A"], None),
+    };
+    let starts = |effect: &Effect| matches!(effect, Effect::StartIndex { .. });
+    assert!(!machine.handle(opened, &mut ids).iter().any(starts));
+    assert_eq!(machine.job(), None);
+    assert!(machine.handle(Event::Shown, &mut ids).iter().any(starts));
+}
+
+#[test]
+fn a_view_is_being_made_until_its_task_answers() {
+    assert!(!World::file().machine.making());
+    for (answer, unmade) in [
+        (Event::Made { count: Some(7) }, false),
+        (Event::Unmade, true),
+    ] {
+        let mut view = World::view(false, true, Rows::default());
+        assert!(view.machine.making());
+        view.send(answer);
+        assert!(!view.machine.making());
+        assert_eq!(view.machine.is_unmade(), unmade);
+    }
+}
+
+/// The sort's chip waits for its own copy, never for its filter's index,
+/// nor for a copy of rows under the sort already on screen.
+#[test]
+fn a_sort_waits_only_while_its_own_copy_builds() {
+    let mut world = World::file();
+    world.step(rows(&[], Some("s")));
+    assert!(world.machine.sort_waits());
+    world.copy_in();
+    assert!(!world.machine.sort_waits());
+
+    world.step(rows(&["A"], Some("s")));
+    assert!(!world.machine.sort_waits());
+    world.index_in(10);
+    assert_eq!(world.machine.stage(), Stage::RowsCopy);
+    assert!(!world.machine.sort_waits());
+    world.copy_in();
+
+    world.step(rows(&["B"], Some("t")));
+    assert_eq!(world.machine.stage(), Stage::Index);
+    assert!(!world.machine.sort_waits());
+    world.index_in(5);
+    assert!(world.machine.sort_waits());
+    world.copy_in();
+    assert!(!world.machine.sort_waits());
+}
+
+#[test]
+fn rows_to_come_are_counted_once_their_index_is_in() {
+    let mut world = World::file();
+    assert_eq!(world.machine.counted(), None);
+    world.step(rows(&["A"], Some("s")));
+    assert_eq!(world.machine.counted(), None);
+    world.index_in(10);
+    assert_eq!(world.machine.counted(), Some(Some(10)));
+    world.copy_in();
+    assert_eq!(world.machine.counted(), None);
+    // Every row needs no index: its count is the source's.
+    world.step(rows(&[], Some("s")));
+    assert_eq!(world.machine.counted(), Some(None));
+}
+
+/// Its step did more than add it, so the action goes back whole, with the
+/// step after it.
+#[test]
+fn a_filters_stop_whose_step_set_a_sort_too_stops_the_whole_build() {
+    let mut world = World::file();
+    let both = world.step(rows(&["A"], Some("s")));
+    let after = world.step(rows(&["A", "B"], Some("s")));
+    world.stop_filter("A");
+    assert!(world.stopped(both) && world.stopped(after));
+    assert_eq!(world.controller, Rows::default());
+    assert!(world.running.is_empty());
+}
+
+/// The filters left are those on screen, so nothing is left to build for
+/// the filter's step alone: the whole build stops, the sort asked with it.
+#[test]
+fn a_filters_stop_that_leaves_the_filters_on_screen_stops_the_whole_build() {
+    let mut world = World::file();
+    let filtered = world.step(rows(&["A"], None));
+    let sorted = world.step(rows(&["A"], Some("s")));
+    world.stop_filter("A");
+    assert!(world.stopped(filtered) && world.stopped(sorted));
+    assert_eq!(world.controller, Rows::default());
+    assert!(world.running.is_empty());
+}
+
+#[test]
+fn a_filters_stop_with_nothing_waiting_for_it_does_nothing() {
+    let mut world = World::file();
+    world.step(rows(&["A"], None));
+    let before = world.machine.clone();
+    let effects = world.send(Event::StopFilter {
+        filter: filter("B"),
+        refused: Some(REFUSED.into()),
+    });
+    assert!(effects.is_empty());
+    assert_eq!(world.machine, before);
+}
+
+/// Its filters' index builds first: the sort has no build to stop.
+#[test]
+fn a_sort_has_no_stop_while_its_filters_index_builds() {
+    let mut world = World::sorted();
+    world.step(rows(&["A"], Some("s")));
+    assert_eq!(world.machine.stage(), Stage::Index);
+    assert_eq!(world.machine.sort_step(), None);
+    world.index_in(10);
+    assert_eq!(world.machine.sort_step(), Some(None));
+}
+
+#[test]
+fn a_stop_that_meets_a_build_clears_a_refusals_line() {
+    let line = Some(Notice::CouldntFilter("no memory".into()));
+    // `C` refused, the filters before it build: a Stop of all of them, or
+    // of one.
+    for stop in [
+        Event::StopBuild { refused: None },
+        Event::StopFilter {
+            filter: filter("B"),
+            refused: None,
+        },
+    ] {
+        let mut world = World::file();
+        world.step(rows(&["A"], None));
+        world.step(rows(&["A", "B"], None));
+        world.step(rows(&["A", "B", "C"], None));
+        world.fail("no memory");
+        assert!(world.machine.job().is_some());
+        assert_eq!(world.line, line);
+        world.send(stop);
+        assert_eq!(world.line, None);
+    }
+    // A refused sort, the one before it building.
+    let mut world = World::file();
+    world.step(rows(&[], Some("s")));
+    world.step(rows(&[], Some("t")));
+    world.fail("no memory");
+    assert!(world.machine.job().is_some());
+    assert_eq!(world.line, Some(Notice::CouldntSort("no memory".into())));
+    world.send(Event::StopSort { refused: None });
+    assert_eq!(world.line, None);
+}
+
+/// Its source's rows are drawn in the file's order until its copy is in.
+#[test]
+fn a_view_opened_with_a_sort_alone_draws_its_sources_rows_meanwhile() {
+    let mut view = World::view(false, false, rows(&[], Some("s")));
+    assert!(!view.machine.rows_to_come());
+    assert_eq!(view.machine.stage(), Stage::SortCopy);
+    view.copy_in();
+    assert_eq!(view.table, rows(&[], Some("s")));
+}
+
+/// Gone back elsewhere since, it is a new going back: refused, a step of
+/// its own.
+#[test]
+fn a_going_back_refused_again_from_another_entry_adds_a_step() {
+    let mut world = World::two_filters_landed();
+    let first = world.undo().expect("an entry to go back to");
+    world.fail("no memory");
+    let refusal = world.current.expect("the refusal's step");
+    world.back(2);
+    world.back(first);
+    world.fail("no memory");
+    assert_ne!(world.current, Some(refusal));
+    assert_eq!(world.log[refusal as usize].rewritten, 0);
+}
+
+/// A going back's sort, over the filters on screen since a step after it:
+/// it can't be had, so that step keeps the sort the rows have.
+#[test]
+fn a_going_backs_sort_refused_over_the_rows_on_screen_leaves_them_theirs() {
+    let mut world = World::file();
+    world.step(rows(&["B"], Some("t")));
+    world.index_in(5);
+    world.copy_in();
+    world.step(rows(&["A"], Some("s")));
+    world.index_in(10);
+    world.copy_in();
+    world.undo();
+    let after = world.step(rows(&["A"], Some("t")));
+    assert_eq!(world.machine.stage(), Stage::SortCopy);
+    let entries = world.log.len();
+    world.fail("no memory");
+    assert_eq!(world.table, rows(&["A"], Some("s")));
+    assert_eq!(world.controller, rows(&["A"], Some("s")));
+    assert!(world.counted(after, Some(10)));
+    assert_eq!(world.log.len(), entries);
+    assert!(world.running.is_empty());
+}
+
+/// Kept over the rows on screen: the way back to it asks nothing refused.
+#[test]
+fn a_later_step_over_a_going_back_refused_keeps_the_rows_on_screen() {
+    let mut world = World::two_filters_landed();
+    world.undo();
+    let later = world.step(rows(&["A"], None));
+    world.fail("no memory");
+    let kept = Some(rows(&["A", "B"], None));
+    assert_eq!(world.log[later as usize].state, kept);
+}
+
+/// A step that changed no rows doesn't make the going back's sort its own.
+#[test]
+fn a_sorts_stop_over_a_going_back_and_a_step_that_changed_no_rows_stops_it_whole() {
+    let mut world = World::file();
+    world.step(rows(&["A"], Some("s")));
+    world.index_in(10);
+    world.copy_in();
+    world.step(Rows::default());
+    world.undo();
+    let later = world.step(rows(&["A"], Some("s")));
+    world.index_in(10);
+    assert_eq!(world.machine.stage(), Stage::RowsCopy);
+    assert_eq!(world.stop_sort(), None);
+    assert_eq!(world.stopped_back(), 1);
+    assert_eq!(world.log[later as usize].state, Some(Rows::default()));
+    assert!(world.running.is_empty());
+}
+
+/// The filter's step set no sort, so the Stop leaves it and the step after
+/// it: their rows come unsorted.
+#[test]
+fn a_sorts_stop_keeps_a_filter_typed_after_it_with_a_step_over_that() {
+    let mut world = World::file();
+    let sorted = world.step(rows(&[], Some("s")));
+    let filtered = world.step(rows(&["A"], Some("s")));
+    let later = world.step(rows(&["A"], Some("s")));
+    world.index_in(10);
+    assert_eq!(world.stop_sort(), None);
+    assert!(world.stopped(sorted));
+    assert!(world.counted(filtered, Some(10)) && world.counted(later, Some(10)));
+    assert_eq!(world.table, rows(&["A"], None));
+}
+
+/// The entry gone back to is left as it was, its sort asked again by the
+/// next way back to it.
+#[test]
+fn a_sorts_stop_over_a_going_back_leaves_its_entry_as_it_was() {
+    let mut world = World::file();
+    let sorted = world.step(rows(&["A"], Some("s")));
+    world.index_in(10);
+    world.copy_in();
+    world.step(Rows::default());
+    world.undo();
+    world.step(rows(&["A", "B"], Some("s")));
+    world.index_in(5);
+    world.send(Event::StopSort { refused: None });
+    assert_eq!(world.table, rows(&["A", "B"], None));
+    let left = Some(rows(&["A"], Some("s")));
+    assert_eq!(world.log[sorted as usize].state, left);
+}
+
+#[test]
+fn a_sort_cleared_stays_cleared_when_the_one_after_it_is_stopped() {
+    let mut world = World::sorted();
+    let cleared = world.step(rows(&["A"], None));
+    let again = world.step(rows(&["A"], Some("t")));
+    world.index_in(10);
+    assert_eq!(world.stop_sort(), None);
+    assert!(world.stopped(again));
+    assert!(world.counted(cleared, Some(10)));
+    assert_eq!(world.table, rows(&["A"], None));
+}
+
+/// The same with a sort over the rows on screen: the later step gone back
+/// to is a going back refused, never a sort that couldn't be kept.
+#[test]
+fn a_refused_sort_only_a_later_step_gone_back_to_waits_for_is_a_going_back_refused() {
+    let mut world = World::file();
+    let sorted = world.step(rows(&[], Some("s")));
+    let after = world.step(rows(&[], Some("s")));
+    world.back(0);
+    world.back(after);
+    let hide = world.step(rows(&[], Some("s")));
+    world.back(sorted);
+    world.back(hide);
+    world.fail("no memory");
+    assert_eq!(
+        world.log.last().map(|entry| &entry.reply),
+        Some(&Reply::Added(Added::CouldntGoBack {
+            to: hide,
+            why: "no memory".into()
+        }))
+    );
+    assert_eq!(world.table, Rows::default());
+}
+
+/// The rows on screen are its own: nothing is asked by it, so its reply
+/// stays what it said.
+#[test]
+fn a_step_stopped_over_a_refusals_step_leaves_what_that_said() {
+    let mut world = World::two_filters_landed();
+    world.undo();
+    world.fail("no memory");
+    let refusal = world.current.expect("the refusal's step");
+    let said = world.reply(refusal).clone();
+    assert!(matches!(said, Reply::Added(Added::CouldntGoBack { .. })));
+    let filtered = world.step(rows(&["C"], None));
+    world.send(Event::StopBuild { refused: None });
+    assert!(world.stopped(filtered));
+    assert_eq!(world.current, Some(refusal));
+    assert_eq!(*world.reply(refusal), said);
+}
+
+/// The holder's next entry is the one after it.
+#[test]
+fn a_step_the_machine_adds_counts_off_its_entry() {
+    let mut world = World::two_filters_landed();
+    world.undo();
+    world.send(Event::StopBuild { refused: None });
+    assert_eq!(world.stopped_back(), 1);
+    assert_eq!(world.ids.entry as usize, world.log.len());
 }

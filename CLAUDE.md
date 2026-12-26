@@ -80,6 +80,7 @@ seiza/
   rust-toolchain.toml   # dated nightly + wasm32 target
   package.json          # npm workspaces: shared-web, site/*, engines/*/web, apps/*/web, the contenders' hosts, workers
   tsconfig.base.json    # strict TS settings every host extends
+  .cargo/mutants.toml   # what `cargo mutants` skips, each with its reason (apps/tycho/perf/CLAUDE.md)
   .claude/rules/        # the rules that span folders ("Where the detail is")
   .claude/skills/       # milestone (open, plan in parts, close), split-claude-md
   .github/workflows/    # tycho-models.yml: Tycho's model tests, nightly (apps/tycho/perf/CLAUDE.md)

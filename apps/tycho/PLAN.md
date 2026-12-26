@@ -70,7 +70,7 @@ What's next for Tycho: milestone status, the next milestone's "done when" checks
 | M40 | Export as JSONL: a view written as JSONL, beside CSV and Parquet, every value in its own digits | Done 2026-12-22 |
 | M41 | Compressed JSONL and CSV files: a `.jsonl.gz` or a `.csv.gz` opened as the file inside it is, a chunk at a time | Done 2026-12-23 |
 | M42 | The sweep by hand, and a messy file: the whole app used as its people would, over odd values among others, by Claude and then by the owner, and what it found fixed | Done 2026-12-25 |
-| M43 | Mutation testing, a module a session: small changes made to the modules a fault would cost most in, each noticed by a test or named as changing nothing | Open, 2026-12-25: Part A done, Part B next |
+| M43 | Mutation testing, a module a session: small changes made to the modules a fault would cost most in, each noticed by a test or named as changing nothing | Open, 2026-12-25: Parts A and B done, Part C next |
 | Later | The roadmap below, in order | Each item becomes a milestone when it's opened |
 
 **Closing a milestone:** every "done when" check passes; new decisions are in `docs/DECISIONS.md`; a `docs/LESSONS.md` entry is written; and the milestone's spec and evidence move from here to the end of `docs/milestones.md`, leaving one row above. Tycho records no measurements (root `docs/DECISIONS.md`, "Measurement protocol", 2026-11-17); what it still checks is in M11.
@@ -116,7 +116,7 @@ Opened 2026-12-25 from the roadmap's head. Planned in seven parts, ten sessions 
 - **It starts from a clean tree,** and ends with a search of the module for `changed by cargo-mutants`.
 - **A mutant's name holds its line and column,** so a fault's fix makes every mutant below it a new one. After such a fix the first pass is run again from the start, into an empty folder, and asks about a code review first if it will pass 20 minutes; on code already reviewed it starts without asking (root `CLAUDE.md`, "Working agreements").
 
-**What the passes should take,** from Part A's run: the first, about half of what was reckoned one mutant at a time, and 3 minutes of copies a run: about 45 minutes for B, 15 for C, 10 for D, 25 for E, 35 for F, and 60 for G's four. The second, about 19 s a survivor, twice: near 16 minutes each time for B, if as many live as on 2026-12-14.
+**What the passes should take,** from Parts A and B: the first, copies included, took 36 minutes for B's 477 (4.5 s a mutant, three at a time): about 15 for C, 10 for D, 30 for E, 45 for F, and 40 for G's four, more where a module's own tests are slow. The tests are written while it runs. The module's own tests over what lived, about 10 s each (8 minutes for B's 50); then the whole suite, about 19 s each over the few left.
 
 **Every part is done when,** for its module:
 
@@ -138,7 +138,11 @@ Opened 2026-12-25 from the roadmap's head. Planned in seven parts, ten sessions 
 
 ### Part B: a view's rows (one session: B1 to B4)
 
-- [ ] **B1 to B4,** over `rows.rs`, its own tests `rows::`. Of the 119 run on 2026-12-14, 13 lived: `view` building a machine without its `parked`, `making` as always true or false, `counting`'s `||`, and `sort_waits` and `counted` replaced whole or their comparisons turned. The module has changed since, so all 477 run, and what became of each of these is written here.
+- [x] **B1 to B4,** over `rows.rs`, its own tests `rows::`. **Passed 2026-12-25,** but for one mutant the tool can't be told to skip (below). *Run:* 477 mutants, 445 caught, 25 that don't compile, none timed out, 7 left alive, all equivalent. Pass 1 caught 402 and 50 lived. The new tests were written while it ran, so the second pass ran with them in: 42 of the 50 caught by them, `Rows::of` by the log's tests in the whole suite, and 7 lived there too.
+  - *Killed,* by 26 new cases (`rows/tests.rs`, `rows/tests/recovering.rs`), 42 mutants: what a reader of the machine is told (`making`, `sort_waits`, `counted`); a view just made building before it's shown; a refusal's line cleared by a Stop; a Stop of one filter whose step did more, or whose going leaves the filters on screen; a sort's Stop over a going back, a filter typed after it, or a sort cleared; a sort refused over a going back; a going back refused again from another entry; a stop of DuckDB with a step's build, or none, blamed while rows are built again; and a read again's count, and the opening it makes wait.
+  - *Equivalent,* 7: at `reread` 1514, `sort_gone` 1901, `back_refused` 1985 and 1998, and `stop_sort` 2141, 2155, and 2156, each with its reason in `.cargo/mutants.toml`. Two follow from the code beside them; what the other five rest on was asserted in the module for a run of the model (48,000 seeds, and 24,000 more that counted each place reached), and taken out again. Six are skipped by a pattern, each seen to drop one mutant. **`back_refused`'s 1998 lives in every run:** cargo-mutants 27.1.0 matches no "delete field" mutant against `exclude_re`, so the file names it in a comment.
+  - *The 13 that lived on 2026-12-14:* `counting`'s `||` is caught by a test written since; `view`'s `parked`, both of `making`'s, and those of `sort_waits` and `counted` lived again in pass 1, and are killed by the new cases.
+  - *Caught only outside `cargo test`:* none. *Faults:* none; `rows.rs` is unchanged.
 
 ### Part C: the export's machine (one session: C1 to C4)
 
