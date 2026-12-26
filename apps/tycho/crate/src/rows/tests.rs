@@ -1630,6 +1630,27 @@ fn a_sorts_stop_says_its_step_stopped_and_keeps_the_steps_after() {
 }
 
 #[test]
+fn a_sort_cleared_before_the_one_stopped_stays_cleared() {
+    let mut world = World::sorted();
+    world.step(rows(&["B"], Some("s")));
+    let clear = world.step(rows(&["B"], None));
+    let sort = world.step(rows(&["B"], Some("t")));
+    let every = world.step(rows(&[], Some("t")));
+    assert_eq!(world.machine.stage(), Stage::SortCopy);
+
+    world.stop_sort();
+    assert!(world.stopped(sort));
+    // The clear and the step after it stand: every row, in the file's
+    // order, at once.
+    assert!(!world.stopped(clear));
+    assert_eq!(world.current, Some(every));
+    assert_eq!(world.controller, Rows::default());
+    assert_eq!(world.table, Rows::default());
+    assert!(world.counted(every, None));
+    assert!(world.running.is_empty());
+}
+
+#[test]
 fn a_sorts_stop_inside_an_action_goes_back_whole() {
     let mut world = World::file();
     // `filter A; sort x`, one action.
@@ -2956,4 +2977,103 @@ fn a_step_the_machine_adds_counts_off_its_entry() {
     world.send(Event::StopBuild { refused: None });
     assert_eq!(world.stopped_back(), 1);
     assert_eq!(world.ids.entry as usize, world.log.len());
+}
+
+#[test]
+fn a_line_that_refuses_is_a_filters_a_sorts_or_a_way_backs() {
+    let why = || "it needs more memory than is free".to_owned();
+    for refused in [
+        Notice::CouldntFilter(why()),
+        Notice::CouldntSort(why()),
+        Notice::Back(why()),
+    ] {
+        assert!(refused.refuses(), "{refused:?}");
+    }
+    // A Stop on the view shown always clears a line: no refusal.
+    for other in [Notice::Cleared, Notice::Landed, Notice::NoRows] {
+        assert!(!other.refuses(), "{other:?}");
+    }
+}
+
+#[test]
+fn a_view_stopped_as_it_opens_closes_with_no_refusal() {
+    let mut world = World::view(false, false, rows(&["A"], None));
+    let effects = world.send(Event::StopBuild { refused: None });
+    assert!(effects.contains(&Effect::ViewClosed));
+    assert!(effects.contains(&Effect::Notice(Notice::Cleared)));
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Notice(notice) if notice.refuses()))
+    );
+}
+
+#[test]
+fn an_openings_sort_refused_is_lost() {
+    let mut world = World::view(false, false, rows(&["A"], Some("s")));
+    world.index_in(5);
+    let job = world.job();
+    let effects = world.send(Event::Failed {
+        job,
+        why: "too big".into(),
+    });
+    assert_eq!(lost(&effects), Some(Lost::Sort(by("s"))));
+}
+
+#[test]
+fn a_sort_its_own_step_set_is_not_lost() {
+    let mut world = World::file();
+    world.step(rows(&[], Some("s")));
+    let job = world.job();
+    let effects = world.send(Event::Failed {
+        job,
+        why: "too big".into(),
+    });
+    assert_eq!(lost(&effects), None);
+}
+
+#[test]
+fn the_rows_of_an_entry_gone_back_to_are_lost_refused_or_stopped() {
+    // As a kept version is given to a view open already: an entry of its
+    // own, gone back to.
+    let kept = || {
+        let mut world = World::file();
+        let entry = world.log.len() as EntryId;
+        world.log.push(Logged {
+            reply: Reply::Said(Said::NotCounted),
+            state: Some(rows(&["A"], Some("s"))),
+            from: None,
+            rewritten: 0,
+        });
+        world.back(entry);
+        (world, entry)
+    };
+    let (mut world, entry) = kept();
+    let job = world.job();
+    let effects = world.send(Event::Failed {
+        job,
+        why: "too big".into(),
+    });
+    assert_eq!(lost(&effects), Some(Lost::Back(Some(entry))));
+
+    let (mut world, _) = kept();
+    let effects = world.send(Event::StopBuild { refused: None });
+    assert_eq!(lost(&effects), Some(Lost::Back(None)));
+}
+
+#[test]
+fn rows_wait_on_the_entry_asked_and_those_it_was_taken_from() {
+    let mut world = World::two_filters_landed();
+    let back = world.undo().expect("an entry to go back to");
+    let hide = world.step(rows(&["A"], None));
+    let waits = |world: &World, entry| world.machine.waits_on(entry);
+    assert!(waits(&world, back) && waits(&world, hide));
+    // Back to the first, then the way back to the step taken from it.
+    world.back(back);
+    assert!(waits(&world, back));
+    world.back(hide);
+    assert!(waits(&world, back) && waits(&world, hide));
+    // Elsewhere, it is left; landed, nothing waits.
+    world.back(0);
+    assert!(!waits(&world, back));
 }

@@ -1681,6 +1681,7 @@ impl Model {
     /// A Stop of the visitor's, with what's held of every one.
     fn stop(&mut self, view: usize, event: Event, stopped: Stopped) -> Vec<Effect> {
         let before = self.before_stop(view);
+        let cleared = Self::clears_sort(&self.views[view].machine);
         // Rows with no table since the engine stopped, and nothing asked
         // beyond them: the log holds nothing a Stop could answer in.
         let bare = Self::bare(&self.views[view].machine);
@@ -1690,8 +1691,17 @@ impl Model {
             return effects;
         }
         self.answered(view, &before, &stopped, &effects);
-        self.after_stop(view, before, stopped);
+        self.after_stop(view, before, cleared, stopped);
         effects
+    }
+
+    /// A step waiting cleared the sort.
+    fn clears_sort(machine: &Machine) -> bool {
+        machine
+            .waiting()
+            .into_iter()
+            .map(|index| &machine.pending[index])
+            .any(|entry| entry.came == Came::Own && entry.sorts && entry.rows.sort.is_none())
     }
 
     /// The rows that were on screen have no table, and nothing is asked
@@ -1785,9 +1795,16 @@ impl Model {
     ///
     /// The rows: what they were, but where the machine's rules land
     /// them at once, a sort's Stop over rows to come that then need no
-    /// copy, and one filter's Stop that leaves every row asked with no
-    /// sort.
-    fn after_stop(&self, view: usize, before: (Rows, Rows, Stage), stopped: Stopped) {
+    /// copy, or over those on screen where a step waiting had cleared
+    /// their sort (`cleared`), and one filter's Stop that leaves every
+    /// row asked with no sort.
+    fn after_stop(
+        &self,
+        view: usize,
+        before: (Rows, Rows, Stage),
+        cleared: bool,
+        stopped: Stopped,
+    ) {
         let machine = &self.views[view].machine;
         if machine.is_closed() {
             return;
@@ -1826,10 +1843,12 @@ impl Model {
         }
         let landed = match &stopped {
             Stopped::Build | Stopped::Whole => false,
-            // Over the rows on screen they stay; rows to come come,
-            // unsorted.
+            // Rows to come come, unsorted. Those on screen stay, but
+            // where the visitor had cleared their sort: it stays cleared.
             Stopped::Sort => {
-                stage == Stage::RowsCopy && now.filters == asked.filters && now.sort.is_none()
+                (stage == Stage::RowsCopy || (stage == Stage::SortCopy && cleared))
+                    && now.filters == asked.filters
+                    && now.sort.is_none()
             }
             // Every row, where no sort is asked.
             Stopped::Filter(filter, _) => {
@@ -3198,6 +3217,41 @@ fn found_open_unmade_correct() {
     Model::always(&[
         Do::Open(true, true, None, Some("s")),
         Do::Unmade(1),
+        Do::Correct,
+    ]);
+}
+
+/// A sort cleared while a filter's rows were built stays cleared when the
+/// sort asked after it is stopped: every row asked again, they land
+/// unsorted, though the rows on screen had a sort
+/// (`docs/DECISIONS.md`, "Scope", 2026-12-26).
+#[test]
+fn found_sort_cleared_stop_sort() {
+    Model::always(&[
+        Do::Sort(0, Some("s")),
+        Do::Land(0),
+        Do::Filter(0, "B"),
+        Do::Unsorted(0),
+        Do::Sort(0, Some("t")),
+        Do::FilterSort(0, "A", "t"),
+        Do::Fail(0),
+        Do::ClearSort(0, "B", "t"),
+        Do::StopSort(0, true),
+    ]);
+}
+
+/// A correction is the visitor asking again: the copy DuckDB stopped on
+/// is built again after it (`docs/DECISIONS.md`, "Scope", 2026-12-26).
+#[test]
+fn found_correct_stop_correct() {
+    Model::always(&[
+        Do::Sort(0, Some("t")),
+        Do::Land(0),
+        Do::Correct,
+        Do::Reread,
+        Do::Stop(Some(0)),
+        Do::Ready,
+        Do::Reopened,
         Do::Correct,
     ]);
 }

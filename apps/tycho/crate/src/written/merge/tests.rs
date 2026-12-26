@@ -1193,3 +1193,21 @@ fn a_view_offered_to_a_tab_goes_at_its_end_in_storage_as_in_the_tab() {
     storage.sync(&mut b, 137);
     assert_eq!(storage.ids(), order);
 }
+
+#[test]
+fn a_view_closed_in_another_tab_is_not_the_tabs_to_leave() {
+    let mut tab = Tab::back(
+        "a",
+        &{
+            let mut entry = Entry::new(SourceKind::Parquet, NAME, 1);
+            entry.views.push(view(ALL_ROWS_ID, 0));
+            entry.views.push(view("x", 5));
+            entry
+        },
+        10,
+    );
+    // All rows is always open; a view the tab has stays kept, once.
+    assert!(!tab.unopened(ALL_ROWS_ID));
+    assert!(tab.unopened("x"));
+    assert!(!tab.unopened("x"));
+}

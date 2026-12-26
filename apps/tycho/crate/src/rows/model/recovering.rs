@@ -60,7 +60,7 @@
 //!    the engine runs, and none runs on after the drain.
 //! 5. **The log marks a stop once,** and no other event marks it. The
 //!    stop's words end only the blamed view's steps, and its build is not
-//!    run again unasked.
+//!    run again unasked (a correction asks, as a step does).
 //! 6. **The page says what is so:** every view is down while the recovery
 //!    is, and none after; a view with no table draws no rows and one with
 //!    a table does; an unblamed view's replies don't change at the stop;
@@ -155,7 +155,8 @@ impl Engine {
 pub(super) struct Blamed {
     pub(super) view: usize,
     makes: Makes,
-    /// The visitor asked the view for rows since.
+    /// The visitor asked the view for rows since, or corrected how the
+    /// file is read.
     asked_again: bool,
 }
 
@@ -671,6 +672,11 @@ impl Model {
             && !self.engine.wedged;
         if !takes {
             return;
+        }
+        // A press that reads the whole file again: every view's rows are
+        // asked again with it, the build DuckDB stopped on among them.
+        if let Some(blamed) = &mut self.blamed {
+            blamed.asked_again = true;
         }
         let file = self.file_now();
         self.recover(recovery::Event::Correct { file }, false);

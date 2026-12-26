@@ -42,6 +42,17 @@
 //   index failed by the script, then held and stopped: it closes, said still
 //   kept, stays stored, and is back at the next open; closed by the visitor,
 //   it's gone.
+// - `lost`: rows lost to a failure stay kept: All rows and a filtered view,
+//   both sorted, whose sorts' copies the script fails as they come back:
+//   drawn unsorted, each sort still stored after another write, until the
+//   view is changed, and back at the next open; All rows stopped as it
+//   comes back, its filter still stored; and a view stopped as it
+//   comes back with "Forget it" up about another, its line beside that one
+//   and there after its press.
+// - `retried`: a sort lost as All rows came back, asked again and refused
+//   again after a write while its copy built: still stored; a sort lost
+//   with the switch off, then on: kept as it's drawn; and a view stopped
+//   after another tab closed it: gone, never said still kept.
 // - `caps`: eleven files kept, the one opened longest ago forgotten and
 //   said in the live region and the keep row's note; the switch off, then
 //   on with the write refused, saying nothing forgotten; a write refused
@@ -110,7 +121,7 @@
 // Against the dev server by default (`just tycho dev`); pass the preview's
 // URL for the release build, where Chromium also holds every request to
 // after the first frame.
-// Usage: node apps/tycho/perf/kept.ts [url] [--only kept,unbuilt,caps,tabs,other,link,outside,cases,remote,rest,phone]
+// Usage: node apps/tycho/perf/kept.ts [url] [--only kept,unbuilt,lost,retried,caps,tabs,other,link,outside,cases,remote,rest,phone]
 //        [--browsers chromium,firefox,webkit]
 
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from 'node:fs';
@@ -131,7 +142,7 @@ const FIXTURE = join(HERE, '../data/fixtures/asteroids.csv');
 
 // ------------------------------------------------------------- arguments
 
-const SCENARIOS = ['kept', 'unbuilt', 'caps', 'tabs', 'other', 'link', 'outside', 'cases', 'remote', 'rest', 'phone'] as const;
+const SCENARIOS = ['kept', 'unbuilt', 'lost', 'retried', 'caps', 'tabs', 'other', 'link', 'outside', 'cases', 'remote', 'rest', 'phone'] as const;
 type Scenario = (typeof SCENARIOS)[number];
 const flag = (name: string): string | undefined => {
   const at = process.argv.findIndex((arg) => arg === `--${name}` || arg.startsWith(`--${name}=`));
@@ -205,7 +216,8 @@ type StoreRig = 'ok' | 'null' | 'private';
 function instrument(storage: StoreRig): void {
   const g = globalThis as unknown as Rigged;
   // `?bench`'s bridge, wrapped as it's set: `__xIndex` fails a filter's
-  // index, or holds it until it's canceled.
+  // index, or holds it until it's canceled; `__xCopy` fails a sort's copy,
+  // at once or after longer than a change waits to be written.
   let bridge: Rigged['__tychoBridge'];
   Object.defineProperty(globalThis, '__tychoBridge', {
     configurable: true,
@@ -217,6 +229,12 @@ function instrument(storage: StoreRig): void {
         if (g.__xIndex && /^CREATE TABLE \S+ AS SELECT __seiza_row FROM /.test(sql)) {
           if (g.__xIndex === 'fail') return Promise.reject(new Error('Out of Memory Error: failed by the check'));
           return new Promise((_, reject) => held.set(id, reject));
+        }
+        if (g.__xCopy && /^CREATE TABLE \S+ AS SELECT \* FROM [\s\S]* ORDER BY /.test(sql)) {
+          const why = new Error('Out of Memory Error: failed by the check');
+          if (g.__xCopy === 'fail') return Promise.reject(why);
+          // wait: fixed, a copy that builds past the write's 400 ms, then fails
+          return new Promise((_, reject) => setTimeout(() => reject(why), 1500));
         }
         return query.call(given, sql, id, ...rest);
       };
@@ -288,6 +306,7 @@ type Rigged = {
   __tychoStopEngine?: () => void;
   __tychoBridge?: { query: (sql: string, id: number, ...rest: unknown[]) => Promise<unknown>; cancel: (id: number) => unknown };
   __xIndex?: 'fail' | 'hold' | null;
+  __xCopy?: 'fail' | 'late' | null;
 };
 
 // ------------------------------------------------------------- outcomes
@@ -933,6 +952,184 @@ async function unbuilt(run: Run): Promise<void> {
   await rowMenu(page, 'Payloads', 'Close');
   const closed = await until('the close stored', stored, (there) => !there).catch(stored);
   check('closed by the visitor: gone from what is kept', !closed, await names(page));
+}
+
+// ------------------------------------------------------------- lost
+
+async function lost(run: Run): Promise<void> {
+  const { check } = run;
+  const page = await run.page(await run.context());
+  await openSample(page);
+  await keep(page, true);
+  await command(page, 'sort name');
+  await newView(page, 3);
+  await rename(page, (await front(page))!, 'Payloads');
+  await command(page, 'filter object_type = Payload');
+  await command(page, 'sort name desc');
+  await show(page, 'All rows');
+  const sortOf = (e: Entry | null, name = 'All rows') => JSON.stringify(e?.views.find((v) => (v.name ?? 'All rows') === name)?.sort ?? null);
+  await until('both sorts stored', () => entry(page), (e) => /name/.test(sortOf(e)) && /name/.test(sortOf(e, 'Payloads')) && e?.front !== e?.views.find((v) => v.name === 'Payloads')?.id);
+  const was = await entry(page);
+
+  await page.reload();
+  await ready(page);
+  await page.evaluate(() => ((globalThis as Rigged).__xCopy = 'fail'));
+  await page.click(`[data-kept-file="${SAMPLE_KEY}"] [data-kept-open]`);
+  // Another view renamed is a write that changes neither.
+  const written = async (name: string) => {
+    await newView(page, 3);
+    await rename(page, (await front(page))!, name);
+    return until(`"${name}" stored`, () => entry(page), (e) => !!e?.views.some((v) => v.name === name));
+  };
+  const every = await until('the sort refused', () => notice(page), (t) => /^Couldn't sort: /.test(t), TIMEOUT).catch(() => notice(page));
+  await idle(page);
+  const unsorted = await view(page);
+  let now = await written('One');
+  check('All rows whose sort fails as it comes back: drawn unsorted, said, its sort still stored', /^Couldn't sort: /.test(every) && !unsorted?.sort && sortOf(now) === sortOf(was), { every, sort: unsorted?.sort, stored: sortOf(now), was: sortOf(was) });
+
+  await show(page, 'Payloads');
+  const payloads = await until('its sort refused', () => notice(page), (t) => /^Couldn't sort: /.test(t), TIMEOUT).catch(() => notice(page));
+  await idle(page);
+  const filtered = await view(page);
+  now = await written('Two');
+  const kept = now?.views.find((v) => v.name === 'Payloads');
+  check('a filtered view whose sort fails: its rows unsorted, its filter and its sort still stored', /^Couldn't sort: /.test(payloads) && !filtered?.sort && filtered?.filters?.length === 1 && kept?.filters?.length === 1 && sortOf(now, 'Payloads') === sortOf(was, 'Payloads'), { payloads, sort: filtered?.sort, stored: kept });
+
+  await show(page, 'Payloads');
+  await command(page, 'hide object_type');
+  now = await until('the change stored', () => entry(page), (e) => sortOf(e, 'Payloads') === 'null').catch(() => entry(page));
+  check('changed by the visitor, it is kept as it is now, without the sort; All rows keeps its own', sortOf(now, 'Payloads') === 'null' && sortOf(now) === sortOf(was), { stored: now?.views.map((v) => [v.name ?? 'All rows', v.sort]) });
+
+  await page.reload();
+  await ready(page);
+  await page.click(`[data-kept-file="${SAMPLE_KEY}"] [data-kept-open]`);
+  await until('the views back', () => names(page), (n) => n.includes('Payloads'), TIMEOUT);
+  await show(page, 'All rows');
+  const sorted = await until('All rows sorted', () => view(page), (v) => !!v?.sort, TIMEOUT).catch(() => view(page));
+  check('…back sorted at the next open, its copy built', !!sorted?.sort, sorted?.sort);
+
+  // A Stop's line beside one about another view.
+  const other = await run.page(await run.context());
+  const rows = orderRows(40);
+  const key = 'tycho:views:device:orders.csv';
+  await drop(other, csv('orders.csv', ORDER_COLUMNS, rows));
+  await keep(other, true);
+  await newView(other, 3);
+  await rename(other, (await front(other))!, 'Codes');
+  await command(other, 'sort code');
+  await newView(other, 3);
+  await rename(other, (await front(other))!, 'Big');
+  await command(other, 'filter amount > 150');
+  await show(other, 'All rows');
+  await command(other, 'filter amount > 10');
+  await until('every view stored', () => entry(other, key), (e) => e?.views.length === 3 && e.views[0]?.filters?.length === 1 && e.views.some((v) => v.name === 'Big' && v.filters?.length === 1));
+  await other.reload();
+  await ready(other);
+  await other.evaluate(() => ((globalThis as Rigged).__xIndex = 'hold'));
+  await drop(other, csv('orders.csv', ORDER_COLUMNS.slice(0, 5), rows.map((row) => row.slice(0, 5))), false);
+  await until('the notice', () => notice(other), (t) => /"Codes" isn't open/.test(t), TIMEOUT);
+  // All rows is in front, its filter's index held: its Stop is the task
+  // list's, the rows it has drawn as they are.
+  await other.click('header [data-tasks]', { timeout: STEP });
+  await other.click('#tasks [data-task-stop]', { timeout: STEP });
+  const stopped = await until('All rows stopped', () => view(other), (v) => !!v && !v.filters?.length, STEP).catch(() => view(other));
+  await other.keyboard.press('Escape');
+  const big = await until('"Big" back', () => views(other).then((all) => all.find((v) => v.name === 'Big')), (v) => !!v, TIMEOUT);
+  await other.click(`${LIST} li[data-view="${big!.id}"] [data-view-name]`);
+  await other.locator('[data-task-stop]').first().click({ timeout: TIMEOUT });
+  const both = await until('it said still kept', () => notice(other), (t) => /still kept/.test(t)).catch(() => notice(other));
+  await other.locator('[data-notice] [data-notice-button]', { hasText: /^Forget it$/ }).click();
+  const after = await until('"Codes" forgotten', () => notice(other), (t) => !/Codes/.test(t)).catch(() => notice(other));
+  check(
+    'a view stopped as it comes back is said still kept beside the line about another, and there after "Forget it"',
+    /"Codes" isn't open/.test(both) && /The view "Big" is still kept/.test(both) && /^The view "Big" is still kept/.test(after),
+    { both, after },
+  );
+  const left = await until('"Codes" gone from what is kept', () => entry(other, key), (e) => !e?.views.some((v) => v.name === 'Codes')).catch(() => entry(other, key));
+  check('…"Big" still stored, "Codes" forgotten', !!left?.views.some((v) => v.name === 'Big' && v.filters?.length === 1) && !left.views.some((v) => v.name === 'Codes'), left?.views.map((v) => v.name ?? 'All rows'));
+  check('All rows stopped as it comes back: every row drawn, its filter still stored', !!stopped && !stopped.filters?.length && left?.views[0]?.filters?.length === 1, { drawn: stopped?.filters ?? [], stored: left?.views[0]?.filters });
+}
+
+// ------------------------------------------------------------- retried
+
+async function retried(run: Run): Promise<void> {
+  const { check } = run;
+  const rig = (page: Page, set: Pick<Rigged, '__xCopy' | '__xIndex'>) => page.evaluate((set) => void Object.assign(globalThis, set), set);
+  const send = (page: Page, line: string) => page.evaluate((line) => (globalThis as Rigged).__tychoCommand!(line), line);
+  const refused = (page: Page) => until('the sort refused', () => notice(page), (t) => /^Couldn't sort: /.test(t), TIMEOUT);
+  const allSort = (e: Entry | null) => JSON.stringify(e?.views[0]?.sort ?? null);
+
+  const page = await run.page(await run.context());
+  await openSample(page);
+  await keep(page, true);
+  await command(page, 'sort name');
+  await until('the sort stored', () => entry(page), (e) => /name/.test(allSort(e)));
+  await page.reload();
+  await ready(page);
+  await rig(page, { __xCopy: 'fail' });
+  await page.click(`[data-kept-file="${SAMPLE_KEY}"] [data-kept-open]`);
+  await refused(page);
+  await idle(page);
+  const drawn = (await view(page))?.sort;
+  await rig(page, { __xCopy: 'late' });
+  // Asked again: its line goes, and comes back with the second refusal.
+  await send(page, 'sort name');
+  await until('the first line gone', () => notice(page), (t) => !/Couldn't sort/.test(t));
+  await refused(page);
+  await idle(page);
+  await newView(page, 3);
+  await rename(page, (await front(page))!, 'One');
+  const again = await until('"One" stored', () => entry(page), (e) => !!e?.views.some((v) => v.name === 'One'));
+  check('a sort lost, asked again and refused again: still stored', !drawn && /name/.test(allSort(again)), { drawn, stored: allSort(again) });
+  // Cleared by the visitor's own hand: sorted by another, then not.
+  await show(page, 'All rows');
+  await rig(page, { __xCopy: null });
+  await command(page, 'sort launch_date');
+  await until('the other sort stored', () => entry(page), (e) => /launch_date/.test(allSort(e)));
+  await command(page, 'clear sort');
+  const cleared = await until('no sort stored', () => entry(page), (e) => allSort(e) === 'null').catch(() => entry(page));
+  check('…and gone once the visitor sorts by another and clears it', allSort(cleared) === 'null', allSort(cleared));
+
+  // The switch off as the sort is lost: turned on, what is drawn is kept.
+  const off = await run.page(await run.context());
+  await openSample(off);
+  await command(off, 'sort name');
+  await rig(off, { __xCopy: 'fail' });
+  await send(off, 'filter object_type = Payload');
+  await refused(off);
+  await idle(off);
+  await keep(off, true);
+  const on = await until('the view stored', () => entry(off), (e) => e?.views[0]?.filters?.length === 1).catch(() => entry(off));
+  check('a sort lost with the switch off, then on: kept as it is drawn, with no sort', on?.views[0]?.filters?.length === 1 && allSort(on) === 'null', on?.views[0]);
+
+  // Closed in another tab while its first rows build, then stopped here.
+  const context = await run.context();
+  const [a, b] = [await run.page(context), await run.page(context)];
+  const key = 'tycho:views:device:orders.csv';
+  const file = csv('orders.csv', ORDER_COLUMNS, orderRows(40));
+  await drop(a, file);
+  await keep(a, true);
+  await newView(a, 3);
+  await rename(a, (await front(a))!, 'Big');
+  await command(a, 'filter amount > 150');
+  await show(a, 'All rows');
+  await until('"Big" stored', () => entry(a, key), (e) => !!e?.views.some((v) => v.name === 'Big' && v.filters?.length === 1));
+  await a.reload();
+  await ready(a);
+  await rig(a, { __xIndex: 'hold' });
+  await drop(a, file);
+  const big = await until('"Big" back', () => views(a).then((all) => all.find((v) => v.name === 'Big')), (v) => !!v, TIMEOUT);
+  await a.click(`${LIST} li[data-view="${big!.id}"] [data-view-name]`);
+  await a.waitForSelector('[data-task-stop]', { timeout: TIMEOUT });
+  await drop(b, file);
+  await until('"Big" in the other tab', () => names(b), (n) => n.includes('Big'), TIMEOUT);
+  await rowMenu(b, 'Big', 'Close');
+  const held = await until('the close held', () => notice(a), (t) => /closed in another tab/i.test(t)).catch(() => notice(a));
+  await a.locator('[data-task-stop]').first().click({ timeout: STEP });
+  const left = await until('"Big" closed', () => names(a), (n) => !n.includes('Big')).catch(() => names(a));
+  await idle(a);
+  const [line, said] = [await notice(a), await news(a)];
+  check("a view another tab closed, stopped here: gone, and never said still kept", /another tab/.test(held) && !left.includes('Big') && !/still kept/.test(line + said) && !(await entry(a, key))?.views.some((v) => v.name === 'Big'), { held, line, said, left });
 }
 
 // ------------------------------------------------------------- caps
@@ -1819,6 +2016,8 @@ const RUNS: Record<Scenario, ((run: Run) => Promise<void>) | null> = {
   link,
   outside,
   unbuilt,
+  lost,
+  retried,
   cases,
   remote,
   rest,

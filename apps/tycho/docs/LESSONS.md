@@ -2661,3 +2661,16 @@ Results: no results note (Tycho records no measurements).
 - **An older commit's copy needs a `target/` of its own.** Built into the checkout's to save a cold build, its test program was the one `cargo test` ran next in the checkout: the sources there were older than the build, so nothing was rebuilt. It showed only because the copy had a failing test pasted in.
 
 Results: no results note (Tycho records no measurements); the counts are in the plan's Part G.
+
+## A kept view's lost sort, and the rows' model's two rules (2026-12-26)
+
+**Surprises:**
+- **The commonest case wasn't in the bug.** It was written of a view that opens with its sort, whose refusal adds "Couldn't keep the sort". All rows is open already, so what's kept of it comes back as a going back, refused in other words by another path, and lost its sort just the same. Following each way a kept state reaches a view found it.
+- **Both of the model's faults were the model's.** Each rule was written from the cases thought of then: a sort's Stop with no clear waiting under it, a press being a step or "Try again". The machine's own rules had the answer both times.
+- **The shortest failing sequence wasn't the plainest.** The Stop's nine printed steps had a refusal and a failed build in them; seven steps with neither show the same thing, and those were what could be put to the owner.
+- **Two wrong notices read the same.** The line added to another view's notice and the line set beside it make one text on screen. What told them apart was the button's press: "Forget it" took both, where it should take its own.
+- **The old build was worth a run.** The new steps ran first on the release build from before the fix: five failed, which is what says they hold it.
+- **"Until the visitor changes the view" is a state, and the first build treated it as a moment.** The loss was recorded once, in what the view was last given as, so the visitor's next try at the same sort, failing too, took it out of storage: the likeliest press after a refusal. The code review found it, with four more on the same paths (a way back that dropped the mark, a filter a correction had dropped, the switch off, a view closed in another tab). It's a small record of its own now (`written/lost.rs`), pure, so its cases are native; the first build's lived in the workbench, which `cargo test` doesn't run.
+- **A rule settled lets the next one be met.** The long run stops at its first failure, so with those two gone it went on to two more, both older (the plan's "Bugs").
+
+Results: no results note (Tycho records no measurements).

@@ -74,7 +74,10 @@
 //!   keep theirs over the sort on screen. Where that step changed the
 //!   filters too and a step after it waits that sets no sort, the whole
 //!   build stops instead: the action goes back whole, and the steps after
-//!   it never keep a filter it brought, nor lose one it cleared. Where no waiting step set it, the
+//!   it never keep a filter it brought, nor lose one it cleared. A sort a
+//!   waiting step cleared stays cleared: with every row asked and nothing
+//!   to build, the rows land unsorted at once, over rows on screen that
+//!   had a sort (`docs/DECISIONS.md`, "Scope", 2026-12-26). Where no waiting step set it, the
 //!   workbench sends "Clear the sort" (or the sort on screen) as a step in
 //!   its place ([`Machine::sort_step`]): every Stop that meets something
 //!   leaves an answer in the log.
@@ -186,7 +189,8 @@
 //!   whatever waited is answered as that failure or Stop answers it, and
 //!   the view rests (`Machine::rest`): its filters and sort kept, no rows,
 //!   saying why, nothing asked again until the visitor does: "Try again"
-//!   (`TryAgain`) or a step. A sort's Stop over them is the build's. Their
+//!   (`TryAgain`), a step, or a correction of how the file is read, which
+//!   comes as a `Lost` (`docs/DECISIONS.md`, "Scope", 2026-12-26). A sort's Stop over them is the build's. Their
 //!   sort's copy refused is the cell it always was: they land unsorted,
 //!   and a step says so. While they're built again a step that changes no
 //!   rows is answered at once with the count kept (where a task makes them
@@ -443,6 +447,42 @@ pub enum Notice {
     /// refusal it says; never sent for a parked view, whose held lines
     /// wait to be seen.
     Cleared,
+}
+
+impl Notice {
+    /// Whether it says something couldn't be had: a filter, a sort, a way
+    /// back. The rest clear a line, or say what's on screen.
+    pub fn refuses(&self) -> bool {
+        match self {
+            Self::CouldntFilter(_) | Self::CouldntSort(_) | Self::Back(_) => true,
+            Self::NoRows | Self::Landed | Self::Cleared => false,
+        }
+    }
+}
+
+/// Rows a view asked and lost with no step of the visitor's saying so
+/// ([`lost`]): what is kept of the view on the device keeps them
+/// (`docs/DECISIONS.md`, "Scope", 2026-12-26).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Lost {
+    /// The sort an earlier step or the view's opening set.
+    Sort(SortView),
+    /// The rows of the entry gone back to, by its id where a refusal names
+    /// it (a Stop names none): one gone back to by itself (a kept version
+    /// taken) lost them; one the visitor went back to is left as it was.
+    Back(Option<EntryId>),
+}
+
+/// What `effects`, one event's, say the view's rows lost.
+pub fn lost(effects: &[Effect]) -> Option<Lost> {
+    effects.iter().find_map(|effect| match effect {
+        Effect::StepAdded { step, .. } => Some(match step {
+            Added::CouldntKeepSort { sort, .. } => Lost::Sort(sort.clone()),
+            Added::CouldntGoBack { to, .. } => Lost::Back(Some(*to)),
+            Added::StoppedBack => Lost::Back(None),
+        }),
+        _ => None,
+    })
 }
 
 /// What happened to a view's rows.
@@ -919,6 +959,14 @@ impl Machine {
             came: entry.came,
             rows: &entry.rows,
         })
+    }
+
+    /// Whether the rows asked wait on `entry`: it's the current one, or
+    /// one it was taken from, not answered yet.
+    pub fn waits_on(&self, entry: EntryId) -> bool {
+        self.waiting()
+            .into_iter()
+            .any(|index| self.pending[index].id == entry)
     }
 
     /// The notice's lines waiting for the view to be shown.

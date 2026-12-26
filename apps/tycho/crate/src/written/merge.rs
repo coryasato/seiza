@@ -94,7 +94,7 @@ fn id_of(view: &Written) -> &str {
 }
 
 /// Whether two written views say the same, whenever and by whichever tab.
-fn same(a: &Written, b: &Written) -> bool {
+pub fn same(a: &Written, b: &Written) -> bool {
     let bare = |view: &Written| Written {
         at: None,
         by: None,
@@ -479,14 +479,15 @@ impl Tab {
 
     /// The view under `id`, which [`Does::Add`] or [`Tab::back`] gave,
     /// isn't open here: this tab's file doesn't fit it, its list is full,
-    /// or its first rows couldn't be had. It stays kept as it is, and isn't offered again until it
-    /// changes.
-    pub fn unopened(&mut self, id: &str) {
+    /// or its first rows couldn't be had. It stays kept as it is, and isn't
+    /// offered again until it changes. Whether it was the tab's to leave:
+    /// one another tab closed isn't kept, nor said to be.
+    pub fn unopened(&mut self, id: &str) -> bool {
         let Some(at) = self.views.iter().position(|mine| mine.id() == id) else {
-            return;
+            return false;
         };
         if id == ALL_ROWS_ID {
-            return;
+            return false;
         }
         let mine = self.views.remove(at);
         self.unopened
@@ -494,6 +495,7 @@ impl Tab {
         if self.front == id {
             self.front = ALL_ROWS_ID.to_owned();
         }
+        true
     }
 
     /// A view that isn't open here forgotten ("Forget it"): a close.

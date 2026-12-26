@@ -56,6 +56,7 @@ pub mod address;
 pub mod entry;
 pub mod keep;
 pub mod link;
+pub mod lost;
 pub mod merge;
 
 #[cfg(test)]

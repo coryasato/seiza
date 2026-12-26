@@ -21,7 +21,10 @@
 //!   (`Written::over`), made parked with a start of its own in the log
 //!   (`Log::start`), its rows built as it's shown, a grouping's by its
 //!   task (`Remake::kept`), the one in front in front, and one the file
-//!   doesn't fit kept unopened and said with "Forget it".
+//!   doesn't fit kept unopened and said with "Forget it". Rows it asks
+//!   and can't have (a build failed, or stopped) are kept all the same,
+//!   until the visitor changes the view ([`Workbench::close_unopened`],
+//!   `crate::written::lost`).
 //! - **A file opened again under its views** (the recovery's, a
 //!   correction's read) keeps its kept state; views that didn't survive it
 //!   are closes ([`Workbench::kept_opened`]).
@@ -44,12 +47,14 @@ use super::viewing::Making;
 use super::{About, Load, Notice, Workbench};
 use crate::frame::with_sink;
 use crate::log::Origin;
+use crate::rows::{Event, Lost, Rows};
 use crate::task::Kind as TaskKind;
 use crate::view::{Controller, Of, SourceKind};
 use crate::views::{ALL_ROWS, ViewId};
 use crate::written::entry::{self, ALL_ROWS_ID, Entry, Found, Keeps, List, Settings};
 use crate::written::keep::{self, Failed, KeepView, ListView, There};
-use crate::written::merge::{self, Does, Held, Tab};
+use crate::written::lost::LostRows;
+use crate::written::merge::{self, Does, Held, Tab, same};
 use crate::written::{From, Misfit, Opening, Written};
 
 /// How long after a change the views are written: changes within it are
@@ -206,6 +211,8 @@ pub(super) struct Kept {
     failed: Option<Failed>,
     /// The entry's bytes as stored, while the file is kept.
     stored: Option<usize>,
+    /// What each open view lost to a failure, which stays kept.
+    lost: LostRows,
     /// Another tab's versions a view here couldn't take yet (a pivot
     /// waiting for its values, or one refused while parked): tried again
     /// once its values are read and as it's shown. Such a view isn't fed,
@@ -227,6 +234,16 @@ impl Kept {
             .iter()
             .find(|(id, _)| *id == view)
             .map(|(_, kept)| kept.as_str())
+    }
+
+    /// Whether view `view`'s own state is never given to the tab: a pivot
+    /// waiting for its values is as it was brought back, one its file
+    /// refused then stays as it was kept, and one waits to take another
+    /// tab's version.
+    fn unfed(&self, view: ViewId) -> bool {
+        self.spread.iter().any(|(id, _)| *id == view)
+            || self.frozen.contains(&view)
+            || self.pending.iter().any(|(id, _)| *id == view)
     }
 
     fn view_of(&self, kept: &str) -> Option<ViewId> {
@@ -261,16 +278,6 @@ impl Kept {
             .collect();
         entry
     }
-}
-
-/// Whether two written views say the same, whenever and by whichever tab.
-fn same(a: &Written, b: &Written) -> bool {
-    let bare = |view: &Written| Written {
-        at: None,
-        by: None,
-        ..view.clone()
-    };
-    bare(a) == bare(b)
 }
 
 impl Workbench {
@@ -449,6 +456,7 @@ impl Workbench {
             spread: Vec::new(),
             frozen: Vec::new(),
             brought: Vec::new(),
+            lost: LostRows::default(),
             pending: Vec::new(),
             failed: None,
             stored: None,
@@ -624,7 +632,8 @@ impl Workbench {
         }
         self.restore(&state, window, cx)?;
         let entry = self.log.start(ALL_ROWS, state.clone(), Origin::Device);
-        let rows = crate::rows::Rows::of(&state);
+        let rows = Rows::of(&state);
+        self.kept_coming(ALL_ROWS, entry, &rows);
         self.rows_event(ALL_ROWS, crate::rows::Event::Back { entry, rows }, cx);
         Ok(true)
     }
@@ -698,7 +707,7 @@ impl Workbench {
             }
         }
         let entry = self.log.start(id, state.clone(), origin);
-        let rows = crate::rows::Rows::of(&state);
+        let rows = Rows::of(&state);
         self.rows_event(id, crate::rows::Event::Opened { entry, rows }, cx);
         if let Some(kept) = &mut self.keeping.file {
             if let Some(kept_id) = kept_id {
@@ -783,21 +792,116 @@ impl Workbench {
         let Some(id) = kept.id_of(view).map(str::to_owned) else {
             return;
         };
-        kept.tab.unopened(&id);
+        // One closed in another tab, held while this one showed it, went
+        // from the tab as it closed here: it isn't kept.
+        let stays = kept.tab.unopened(&id);
         kept.ids.retain(|(open, _)| *open != view);
         kept.fed.retain(|(fed, _)| *fed != id);
         kept.spread.retain(|(open, _)| *open != view);
         kept.pending.retain(|(open, _)| *open != view);
         // With the switch off, nothing is kept to say so of.
-        if !kept.tab.keeping() {
+        if !stays || !kept.tab.keeping() {
             return;
         }
         let line = keep::still_kept(&name);
         match &mut self.notice {
             Some(notice) if refused => notice.text = format!("{} {line}", notice.text).into(),
-            _ => self.notice = Some(Notice::new(line.into(), false, About::Click)),
+            // Stopped, or failed with its line gone since: beside what is
+            // up, which may be about another view.
+            _ => self.opening_notice(Notice::new(line.into(), false, About::Click)),
         }
         cx.notify();
+    }
+
+    // ---------- Rows lost to a failure ----------
+
+    /// Open view `view` was given a kept version, `entry` its start in the
+    /// log, whose `rows` are asked now.
+    fn kept_coming(&mut self, view: ViewId, entry: u32, rows: &Rows) {
+        if let Some(kept) = &mut self.keeping.file {
+            kept.lost.comes(view, entry, rows);
+        }
+    }
+
+    /// `event` is about to reach view `view`'s rows.
+    pub(super) fn kept_rows_event(&mut self, view: ViewId, event: &Event) {
+        let asked = match event {
+            Event::Step { .. } => self.machine(view).map(|machine| machine.asked().clone()),
+            _ => None,
+        };
+        let Some(kept) = &mut self.keeping.file else {
+            return;
+        };
+        match (event, asked) {
+            (Event::Step { rows, .. }, Some(asked)) => kept.lost.stepped(view, &asked, rows),
+            (Event::Reread { dropped }, _) => kept.lost.reread(view, dropped),
+            _ => {}
+        }
+    }
+
+    /// View `view`'s rows heard an event, its effects carried out: the
+    /// rows that `landed`, and what it `lost` to a failure, no step of the
+    /// visitor's changing them. What is kept of it keeps those until the
+    /// visitor changes the view, as one that closes stays kept whole
+    /// (`crate::written::lost`).
+    pub(super) fn kept_rows_heard(
+        &mut self,
+        view: ViewId,
+        landed: Option<&Rows>,
+        lost: Option<Lost>,
+    ) {
+        if let Some(rows) = landed
+            && let Some(kept) = &mut self.keeping.file
+        {
+            kept.lost.landed(view, rows);
+        }
+        if let Some(lost) = lost {
+            self.kept_lost(view, lost);
+        }
+        let Load::Open { views, .. } = &self.load else {
+            return;
+        };
+        let machine = views.get(view).map(|slot| &slot.payload.machine);
+        if let Some(kept) = &mut self.keeping.file {
+            kept.lost.heard(view, |entry| {
+                machine.is_some_and(|machine| machine.waits_on(entry))
+            });
+        }
+    }
+
+    fn kept_lost(&mut self, view: ViewId, lost: Lost) {
+        // With the switch off nothing is kept to lose: turned on, it keeps
+        // what's on screen.
+        let Some(kept) = (self.keeping.file.as_ref()).filter(|kept| kept.tab.keeping()) else {
+            return;
+        };
+        let Some((_, controller)) = self.view_parts(view) else {
+            return;
+        };
+        let now = Rows::of(&controller.view());
+        let Some(rows) = kept.lost.kept_rows(view, lost, &now) else {
+            return;
+        };
+        let Some(name) = self
+            .views()
+            .and_then(|views| views.get(view))
+            .map(|slot| &slot.name)
+        else {
+            return;
+        };
+        let drawn = Written::kept(controller, name, "", 0);
+        let mut had = controller.clone();
+        had.set_filters(rows.filters);
+        had.set_sort(super::rowing::sort_index(&had, rows.sort.as_ref()));
+        let whole = Written::kept(&had, name, "", 0);
+        if let Some(kept) = &mut self.keeping.file {
+            kept.lost.lose(view, now, drawn, whole);
+        }
+    }
+
+    /// Whether no rows of view `view` are waited for.
+    fn rows_rest(&self, view: ViewId) -> bool {
+        self.machine(view).is_none_or(|machine| !machine.waits())
     }
 
     /// A pivot brought back that its file refused once its values were
@@ -876,37 +980,40 @@ impl Workbench {
             return;
         };
         for (view, name) in &now_open {
-            // A pivot waiting for its values is as it was brought back,
-            // and one its file refused then stays as it was kept.
-            // And one waiting to take another tab's version.
-            if kept.spread.iter().any(|(id, _)| id == view)
-                || kept.frozen.contains(view)
-                || kept.pending.iter().any(|(id, _)| id == view)
-            {
+            if kept.unfed(*view) {
                 continue;
             }
             let Some((_, controller)) = self.view_parts(*view) else {
                 continue;
             };
             match kept.id_of(*view) {
-                Some(id) => written.push((id.to_owned(), Written::kept(controller, name, id, 0))),
+                Some(id) => {
+                    let now = Written::kept(controller, name, id, 0);
+                    written.push((*view, id.to_owned(), now, self.rows_rest(*view)));
+                }
                 None => {
                     let id = random_id(16);
-                    fresh.push((*view, Written::kept(controller, name, &id, 0), id));
+                    let now = Written::kept(controller, name, &id, 0);
+                    fresh.push((*view, now, id, self.rows_rest(*view)));
                 }
             }
         }
         let Some(kept) = self.keeping.file.as_mut() else {
             return;
         };
-        for (id, view) in written {
+        if !kept.tab.keeping() {
+            kept.lost.clear();
+        }
+        for (view, id, now, rests) in written {
+            let view = kept.lost.given(view, now, rests);
             if kept.fed(&id).is_some_and(|fed| same(fed, &view)) {
                 continue;
             }
             kept.tab.changed(view.clone(), at);
             kept.feed(&id, view);
         }
-        for (view, written, id) in fresh {
+        for (view, now, id, rests) in fresh {
+            let written = kept.lost.given(view, now, rests);
             kept.tab.made(written.clone(), at);
             kept.ids.push((view, id.clone()));
             kept.feed(&id, written);
@@ -1293,7 +1400,9 @@ impl Workbench {
         else {
             return;
         };
+        let rests = self.rows_rest(view);
         if let Some(kept) = &mut self.keeping.file {
+            let written = kept.lost.given(view, written, rests);
             kept.feed(id, written);
         }
     }
@@ -1362,7 +1471,8 @@ impl Workbench {
             views.set_name(view, name);
         }
         let entry = self.log.start(view, state.clone(), Origin::Tab);
-        let rows = crate::rows::Rows::of(&state);
+        let rows = Rows::of(&state);
+        self.kept_coming(view, entry, &rows);
         self.rows_event(view, crate::rows::Event::Back { entry, rows }, cx);
         self.kept_fed(view, id);
         if shown {

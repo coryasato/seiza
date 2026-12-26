@@ -91,7 +91,7 @@ pub(super) fn parts(load: &Load, id: ViewId) -> Option<(&Entity<RowTable>, &Cont
 }
 
 /// A sort by name as the controller holds it, by its column's index.
-fn sort_index(
+pub(super) fn sort_index(
     controller: &Controller,
     sort: Option<&SortView>,
 ) -> Option<(usize, crate::filter::Direction)> {
@@ -188,6 +188,7 @@ impl Workbench {
             _ => None,
         };
         let failed = answered.map_or(Building::Index, |out| out.building);
+        self.kept_rows_event(view, &event);
         let mut ids = self.rowing.ids;
         ids.entry = self.log.next_id();
         let Load::Open { views, .. } = &mut self.load else {
@@ -202,7 +203,16 @@ impl Workbench {
         // place: a line about whichever is shown.
         let closes = effects.contains(&Effect::ViewClosed);
         let about = (!closes).then_some(view);
-        let refused = effects.iter().any(|out| matches!(out, Effect::Notice(_)));
+        // Only a refusal's line: a Stop on the view shown sends a clear,
+        // which can leave a line about something else up.
+        let refused = effects
+            .iter()
+            .any(|out| matches!(out, Effect::Notice(notice) if notice.refuses()));
+        let lost = crate::rows::lost(&effects);
+        let landed = effects.iter().find_map(|out| match out {
+            Effect::TableTakes { rows, .. } => Some(rows.clone()),
+            _ => None,
+        });
         for effect in effects {
             match effect {
                 Effect::Notice(notice) => self.rows_said(notice, about),
@@ -210,6 +220,8 @@ impl Workbench {
                 effect => self.carry(view, effect, failed, cx),
             }
         }
+        // What is kept of the view keeps what it lost to a failure.
+        self.kept_rows_heard(view, landed.as_ref(), lost);
         // Once the event's effects are carried out, with the window: its
         // table still holds what they give up.
         if closes {
