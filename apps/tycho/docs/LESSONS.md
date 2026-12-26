@@ -2684,3 +2684,15 @@ Results: no results note (Tycho records no measurements).
 - **The runs found gaps, and reading for them found the faults.** Some 240 gaps closed over the milestone, and no mutant showed the code itself wrong; both faults fixed were seen while reading what could live, before the run.
 
 Results: no results note (Tycho records no measurements); the counts are in `docs/milestones.md`, "M43", Part G.
+
+## M44 part A, the build made ready (2026-12-26)
+
+**Surprises:**
+- **The bug named the wrong thief.** The bar's focus was thought to go to the closing menu. A trace of every `focus()` call showed the views list taking it: the shown view's row asks for the focus once a close is drawn (`views.tsx`, `focusAsk`), about 30 to 60 ms after the press, and a bar opened inside that time lost it.
+- **It was never WebKit's alone.** Chromium with its CPU slowed six times stuck in 4 of 10. WebKit was only the browser slow enough, at full speed, for a script to get in between.
+- **A hand doesn't get in between:** opened with no delay, 6 of 20 stuck in WebKit; at 100, 200, 400, and 800 ms, none of 80, and none of 10 at 100 ms in the slowed Chromium. So the check waits for the row's focus, and the page is unchanged.
+- **Production already holds the new build's bundles.** Version 1 runs the same DuckDB-Wasm, so the two files in R2 match this build's byte for byte.
+- **Version 1's deploy script no longer runs from its tag alone:** it wants both old samples on disk, and neither is in `data/` now. Gaia's is Kirkwood's; the observatory's asteroids are a slimmer file, so that one would come back from R2.
+- **The tag that "builds the deployed app" doesn't build what is deployed.** It marks version 1's last commit, a week after its last deploy, with 30 commits to the build's sources between. `wrangler`'s list of versions, with their dates, showed it; no document did. A rollback by version brings back exactly what was live, and the tag wouldn't.
+
+Results: no results note (Tycho records no measurements).

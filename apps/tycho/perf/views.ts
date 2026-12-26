@@ -245,6 +245,10 @@ async function wide(page: Page, _browser: string, check: Check): Promise<void> {
     await rowMenu(page, id);
     await menuItem(page, 'Close').click();
     await viewCount(page, left);
+    // The shown view's row takes the focus once the close is drawn, a frame
+    // or more after the count (`views.tsx`, `focusAsk`): a bar opened before
+    // it, sooner than a hand can (within about 60 ms), closes under its line.
+    await page.waitForFunction(() => document.activeElement?.matches('#views li[data-view] [data-view-name][aria-current]'), null, { timeout: STEP });
   }
 
   // 4. The view a new one reads, in the bar's foot and the editor's line.

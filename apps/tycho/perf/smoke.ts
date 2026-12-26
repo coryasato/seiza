@@ -18,9 +18,9 @@
 //
 // The page's two states (`worker/src/switch.ts`): strict by default;
 // --remote turns the switch first as a visitor does, by a form's POST to
-// its endpoint from a page of the same origin (the endpoint's own refusal
-// of a GET, so the app doesn't start and get cut off), whichever server
-// answers: the Worker or the dev and preview servers, each with its cookie.
+// its endpoint from a page of the same origin (`switch-on.ts`), whichever
+// server answers: the Worker or the dev and preview servers, each with its
+// cookie.
 // In either, the page must carry its state's mark (`data-remote` on the
 // root, or none), and no request may leave the page's origin in the whole
 // run: nothing is pressed, so nothing may reach another host.
@@ -43,6 +43,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { chromium, firefox, webkit, type BrowserType, type LaunchOptions, type Page, type Request } from '@playwright/test';
 import { firstPaintRequest } from './first-paint.ts';
+import { turnSwitchOn } from './switch-on.ts';
 
 const FIRST_FRAME_MARK = 'gpui:first-frame';
 /** How long after the first frame to keep listening, so a request that
@@ -57,8 +58,6 @@ const control = process.argv.includes('--control');
  *  which `--control` leaves out of the verdict. */
 const CONTROL_PATH = '/assets/engine-control.js';
 const remote = process.argv.includes('--remote');
-/** The switch's endpoint (`worker/src/switch.ts`, `SWITCH_ON`). */
-const SWITCH_ON = '/remote/on';
 
 const RESIZES = [
   { width: 1440, height: 900 },
@@ -224,25 +223,7 @@ async function run({ name, type, launch, deviceScaleFactor }: (typeof ENGINES)[n
       // A page of its own, closed after: the redirect starts the app there,
       // which the checked page's listeners never hear.
       const page = await context.newPage();
-      const refused = await page.goto(new URL(SWITCH_ON, target).href);
-      if (refused?.status() !== 405) throw new Error(`a GET of ${SWITCH_ON} answered ${refused?.status()}, not the switch's 405`);
-      const [turned] = await Promise.all([
-        page.waitForNavigation(),
-        page.evaluate((action) => {
-          const form = document.createElement('form');
-          form.method = 'post';
-          form.action = action;
-          document.body.append(form);
-          form.submit();
-        }, SWITCH_ON),
-      ]);
-      if (!turned?.ok()) throw new Error(`the switch's form answered ${turned?.status()}`);
-      // The Worker's cookie is `Secure`: over http, WebKit keeps none
-      // (`wrangler dev`), so run the remote state there in Chromium and
-      // Firefox, or over https.
-      if (!(await page.evaluate(() => document.documentElement.hasAttribute('data-remote')))) {
-        throw new Error(`the switch's redirect came back strict: the browser kept no cookie from it${target.protocol === 'http:' ? ' (a Secure cookie over http?)' : ''}`);
-      }
+      await turnSwitchOn(page, target.origin);
       await page.close();
     }
     const page = await context.newPage();

@@ -11,7 +11,8 @@
 // assets served without the Worker: each answers web/dist's text with its
 // type, the isolation headers, and the rest's policy (`_headers`), and a path no
 // file matches beside them is still a 404. With --url, the deployed build instead
-// (`checkAssets`): every web/dist file, the oversize ones from R2, the
+// (`checkAssets`): every web/dist file as a browser asks for it, the
+// oversize ones again without brotli, which is R2's copy (`checkWhole`), the
 // switch, and the WAF's 403s (`--no-waf` for an origin without the zone's rules).
 //
 // Usage: node apps/tycho/worker/scripts/check.ts [--url <origin> [--no-waf]]
@@ -85,6 +86,30 @@ async function checkInstructions(origin: string, dist: string): Promise<string[]
   return failures;
 }
 
+/** An oversize bundle (`path`) asked for without brotli, which the Worker
+ *  answers from R2: byte for byte `dist`'s copy, with its type and headers.
+ *  Asked with it, static assets answer with the `.br`, and R2 goes unread. */
+async function checkWhole(origin: string, dist: string, path: string): Promise<string[]> {
+  const failures: string[] = [];
+  const expect = (ok: boolean, detail: string) => {
+    if (!ok) failures.push(`${path} from R2: ${detail}`);
+  };
+  const local = readFileSync(join(dist, path));
+  // identity: Node's fetch asks for br by default, which takes the `.br` path.
+  const response = await fetch(`${origin}/${path}`, { headers: { 'Accept-Encoding': 'identity' } });
+  const body = new Uint8Array(await response.arrayBuffer());
+  const header = (name: string) => response.headers.get(name);
+  expect(response.status === 200, `status ${response.status}`);
+  expect(createHash('sha256').update(body).digest('hex') === createHash('sha256').update(local).digest('hex'), `${body.length} bytes differ from web/dist's ${local.length}`);
+  expect(header('Content-Encoding') === null, `Content-Encoding ${header('Content-Encoding')}, asked for none`);
+  expect(header('Content-Type') === 'application/wasm', `Content-Type ${header('Content-Type')}`);
+  expect(header('Cache-Control')?.includes('immutable') ?? false, `Cache-Control ${header('Cache-Control')}`);
+  expect(header('Cross-Origin-Embedder-Policy') === 'require-corp', `COEP ${header('Cross-Origin-Embedder-Policy')}`);
+  expect(header('Cross-Origin-Resource-Policy') === 'same-origin', `CORP ${header('Cross-Origin-Resource-Policy')}`);
+  expect(framing(header) === '', framing(header));
+  return failures;
+}
+
 /** The oversize bundles from `origin`, against `dist`'s copies; one line per failed check. */
 export async function checkBundles(origin: string, dist: string): Promise<string[]> {
   const failures: string[] = [];
@@ -98,17 +123,7 @@ export async function checkBundles(origin: string, dist: string): Promise<string
     // A `.br` beside a bundle (a deploy's, `--dry-run` included) would be
     // served from static assets ahead of R2, which then goes untested.
     expect(path, !existsSync(join(dist, `${path}.br`)), `web/dist holds ${path}.br, which the Worker would serve ahead of R2: run \`just tycho build\``);
-    // identity: Node's fetch asks for br by default, which takes the `.br` path.
-    const response = await fetch(`${origin}/${path}`, { headers: { 'Accept-Encoding': 'identity' } });
-    const body = new Uint8Array(await response.arrayBuffer());
-    const header = (name: string) => response.headers.get(name);
-    expect(path, response.status === 200, `status ${response.status}`);
-    expect(path, createHash('sha256').update(body).digest('hex') === createHash('sha256').update(local).digest('hex'), `${body.length} bytes differ from web/dist's ${local.length}`);
-    expect(path, header('Content-Type') === 'application/wasm', `Content-Type ${header('Content-Type')}`);
-    expect(path, header('Cache-Control')?.includes('immutable') ?? false, `Cache-Control ${header('Cache-Control')}`);
-    expect(path, header('Cross-Origin-Embedder-Policy') === 'require-corp', `COEP ${header('Cross-Origin-Embedder-Policy')}`);
-    expect(path, header('Cross-Origin-Resource-Policy') === 'same-origin', `CORP ${header('Cross-Origin-Resource-Policy')}`);
-    expect(path, framing(header) === '', framing(header));
+    failures.push(...(await checkWhole(origin, dist, path)));
     const head = await fetch(`${origin}/${path}`, { method: 'HEAD', headers: { 'Accept-Encoding': 'identity' } });
     await head.body?.cancel();
     expect(`HEAD ${path}`, head.status === 200 && head.headers.get('Content-Length') === String(local.length), `status ${head.status}, Content-Length ${head.headers.get('Content-Length')}`);
@@ -237,7 +252,8 @@ function wireBytes(url: string, headers: Record<string, string> = {}): Promise<n
  * The deployed build against web/dist: each file is served with its bytes
  * (SHA-256), its type, the isolation headers, and `immutable` under assets/;
  * the page, wasm, JS, and font come as the deploy's quality-11 brotli (the size
- * matches the `.br` beside it); the oversize files (`oversize`, from R2) too.
+ * matches the `.br` beside it); the oversize files (`oversize`) again without
+ * brotli, from R2.
  * A missing DuckDB extension and the R2 assets under /data/ are 404s; a probe
  * outside the app's paths is the WAF's 403.
  * Logs each wasm's Content-Encoding and bytes on the wire, which the deploy results record.
@@ -259,34 +275,34 @@ export async function checkAssets(origin: string, dist: string, oversize?: strin
     // fetch decodes the body; Content-Encoding still says how it came.
     const body = new Uint8Array(await response.arrayBuffer());
     const header = (name: string) => response.headers.get(name);
-    const name = `${path}${big.includes(path) ? ' (R2)' : ''}`;
-    expect(name, response.status === 200, `status ${response.status}`);
+    expect(path, response.status === 200, `status ${response.status}`);
     if (response.status !== 200) continue;
     const sum = createHash('sha256').update(body).digest('hex');
     const local = createHash('sha256').update(readFileSync(join(dist, path))).digest('hex');
-    expect(name, sum === local, `bytes differ from web/dist (${body.length} bytes)`);
+    expect(path, sum === local, `bytes differ from web/dist (${body.length} bytes)`);
     const type = assetTypes[path.split('.').pop() ?? ''];
-    if (type) expect(name, header('Content-Type')?.startsWith(type) ?? false, `Content-Type ${header('Content-Type')}, expected ${type}`);
-    expect(name, header('Cross-Origin-Opener-Policy') === 'same-origin', `COOP ${header('Cross-Origin-Opener-Policy')}`);
-    expect(name, header('Cross-Origin-Embedder-Policy') === 'require-corp', `COEP ${header('Cross-Origin-Embedder-Policy')}`);
+    if (type) expect(path, header('Content-Type')?.startsWith(type) ?? false, `Content-Type ${header('Content-Type')}, expected ${type}`);
+    expect(path, header('Cross-Origin-Opener-Policy') === 'same-origin', `COOP ${header('Cross-Origin-Opener-Policy')}`);
+    expect(path, header('Cross-Origin-Embedder-Policy') === 'require-corp', `COEP ${header('Cross-Origin-Embedder-Policy')}`);
     const expected = path === 'index.html' ? pageHeaders('strict') : path === REMOTE_PAGE ? pageHeaders('remote') : REST_HEADERS;
-    expect(name, framing(header, expected) === '', framing(header, expected));
-    if (path.startsWith('assets/')) expect(name, header('Cache-Control')?.includes('immutable') ?? false, `Cache-Control ${header('Cache-Control')}`);
+    expect(path, framing(header, expected) === '', framing(header, expected));
+    if (path.startsWith('assets/')) expect(path, header('Cache-Control')?.includes('immutable') ?? false, `Cache-Control ${header('Cache-Control')}`);
     if (path === 'index.html' || path === REMOTE_PAGE) {
       // Nothing may load before first paint: no injected scripts (Cloudflare's
       // Web Analytics beacon) and no-transform so none get in.
-      expect(name, header('Cache-Control')?.includes('no-transform') ?? false, `Cache-Control ${header('Cache-Control')}, expected no-transform`);
-      expect(name, !/cloudflareinsights|cdn-cgi\//.test(new TextDecoder().decode(body)), 'the page has an injected Cloudflare script');
+      expect(path, header('Cache-Control')?.includes('no-transform') ?? false, `Cache-Control ${header('Cache-Control')}, expected no-transform`);
+      expect(path, !/cloudflareinsights|cdn-cgi\//.test(new TextDecoder().decode(body)), 'the page has an injected Cloudflare script');
     }
     const encoding = header('Content-Encoding');
     if (/\.(wasm|js|ttf|html)$/.test(path)) {
       const wire = await wireBytes(target, cookie);
       const br = statSync(join(dist, `${path}.br`), { throwIfNoEntry: false })?.size;
-      if (path.endsWith('.wasm')) console.log(`  ${name}: Content-Encoding ${encoding ?? 'none'}, ${wire} bytes on the wire (raw ${body.length})`);
-      expect(name, encoding === 'br', `Content-Encoding ${encoding}, expected br (the deploy's quality 11)`);
-      if (br !== undefined) expect(name, wire === br, `${wire} bytes on the wire, expected the .br's ${br}`);
+      if (path.endsWith('.wasm')) console.log(`  ${path}: Content-Encoding ${encoding ?? 'none'}, ${wire} bytes on the wire (raw ${body.length})`);
+      expect(path, encoding === 'br', `Content-Encoding ${encoding}, expected br (the deploy's quality 11)`);
+      if (br !== undefined) expect(path, wire === br, `${wire} bytes on the wire, expected the .br's ${br}`);
     }
   }
+  for (const path of big) failures.push(...(await checkWhole(origin, dist, path)));
   failures.push(...(await checkSwitch(origin, dist, options)));
   const missing: [string, string][] = [
     ['missing DuckDB extension', `${origin}/duckdb-ext/v0.0.0/wasm_eh/json.duckdb_extension.wasm`],
