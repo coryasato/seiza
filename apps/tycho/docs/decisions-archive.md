@@ -154,6 +154,7 @@ The decisions [`DECISIONS.md`](DECISIONS.md) no longer holds: each one supersede
 
 - **2026-09-24** · M3 serves data through `wrangler dev` in local mode (Miniflare R2); the Cloudflare account is first used in M8. Worker `tycho`, bucket `tycho-data`, binding `TYCHO_DATA`. *[M3 planning]*
 - **2026-09-24** · Dev and preview proxy `/data/*` to `wrangler dev`, so the page stays same-origin under COEP and keeps Vite's HMR and the M1 perf setup. The Worker's `/data` route falls through to static assets, so M8 adds config, not a rewrite. *[M3 planning]*
+- **2026-12-26** · **Version 1's files leave production's R2 last, after the new build is checked by hand; the zone's rule takes the new paths before the deploy.** Version 1 reads its samples and its own DuckDB bundles from the bucket, so it can be brought back only while they are there; the new Worker reads neither sample, so waiting costs only their storage. The deploy's own check requests every new path, which the zone refuses today. This sets the order "Production stays as deployed until the rebuild ships" (2026-11-23) left to right after the deploy. Dropped: deleted in the deploy's session; kept for a set time past the close. *[M44's opening; the owner's choice of when they go]* *Superseded 2026-12-26: no way back to version 1 is kept (its pointer in DECISIONS.md, "Hosting"); the order it sets still holds there.*
 
 ## Perf tooling and budgets
 

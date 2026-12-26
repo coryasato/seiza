@@ -26,21 +26,7 @@ Production runs version 1, deployed 2026-11-15. The tag `tycho-v1` is version 1'
 - **The two old samples in R2,** read by byte range at `/data/*` (every known asteroid, 37.7 MB, and Gaia DR3's 25 M brightest stars, 1.57 GB), with range reads kept in Cloudflare's edge cache keyed by each sample's SHA-256.
 - **The pause switch:** `just tycho pause` sets that Worker's `DATA_PAUSED`, and its `/data/*` answers 503 while the page and dropped files keep working; `just tycho resume` clears it. This tree's Worker doesn't read it.
 
-The zone's rule takes the new build's paths before the deploy that ships the rebuild, and the rate limit is read again after it. Both samples, and version 1's own DuckDB bundles, leave R2 last, once the new build is checked by hand, so version 1 can be brought back until then (`PLAN.md`, "Ship the rebuild"; `DECISIONS.md`, "Hosting", 2026-12-26). The owner confirms each deletion.
-
-### Going back to version 1
-
-Possible until its files leave R2. What Cloudflare says of a rollback was read 2026-12-26 in its docs ([rollbacks](https://developers.cloudflare.com/workers/configuration/versions-and-deployments/rollbacks/), [versions](https://developers.cloudflare.com/workers/configuration/versions-and-deployments/), [static assets](https://developers.cloudflare.com/workers/static-assets/)) and in `wrangler`'s own code (4.176.0).
-
-1. **Before the deploy,** in `apps/tycho/worker/`: `npx wrangler versions list` (the 10 most recent) and `npx wrangler deployments status` name version 1's version. Keep its ID out of the repo.
-2. **To go back:** `npx wrangler rollback <its ID>`. It asks for a message and a yes, then gives that version all the traffic at once; allow it a minute to reach every location. Name the ID: with none, `wrangler` picks a version itself.
-3. **Then check it by hand:** the page opens, DuckDB starts, and each sample scrolls. `check.ts` compares production with a build on disk, so this tree's fails, and so does the tag's, whose build isn't the one that was live.
-
-- **What comes back:** the version whole, which is its code, its static assets, its bindings (`DATA_VERSIONS` among them), and its compatibility settings.
-- **What a rollback leaves as it is:** the bucket's contents, so version 1 needs its samples still there (DuckDB's two bundles are the same files in both builds), and the zone's rules, so `/data/` stays in the allowlist until those files go. The docs don't say what becomes of a secret; `wrangler` stops and asks when one has changed since that version. The one there is, `DATA_PAUSED`, was last set before version 1's version, so it asks nothing unless `just tycho pause` or `resume` runs first.
-- **How long it's possible:** the 100 most recent versions can be gone back to. An older one can be deleted once it's past 30 days, so version 1's age alone doesn't matter.
-- **If the version is gone,** the way back is a deploy from the tag, which is close to what was live and never ran in production, and isn't rehearsed: a checkout of `tycho-v1` with its own `target/`, `just setup`, and its own `just tycho deploy`, which refuses without both samples in its `data/`. Gaia's is Kirkwood's `data/gaia-dr3-bright.parquet`, the same bytes; the asteroids' is fetched back from R2 (`asteroids.parquet`), since the observatory's copy has fewer columns.
-- **What it costs a visitor:** a view's link made since the deploy opens version 1's first screen, and `/llms.txt`, `/llms-actions.json`, and the switch stop answering, until the new build is up again. Views kept on a device stay in its browser: version 1 stores nothing there and clears nothing.
+The zone's rule takes the new build's paths before the deploy that ships the rebuild, and the rate limit is read again after it. Version 1's two samples leave R2 last, once the new build is checked by hand; DuckDB's two bundles there are the same files in both builds and stay (`PLAN.md`, "Ship the rebuild"). No way back to version 1 is kept: a fault the deploy brings is fixed and deployed again (`DECISIONS.md`, "Hosting", 2026-12-26). The owner confirms each deletion.
 
 ## Abuse guards
 
