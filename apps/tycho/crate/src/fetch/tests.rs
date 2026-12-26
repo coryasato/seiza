@@ -343,6 +343,12 @@ fn a_step_over_some_row_groups_reads_their_chunks_alone() {
         STEP_START + 2 * ramp(2 << 20)
     );
     assert!(layout.columns_in(&["b"], &[3, 7]) < layout.columns(&["b"]));
+    // Every column of the two: a run a group, never one across the groups
+    // between them; the second stops at the file's end.
+    assert_eq!(
+        layout.columns_in(&["a", "b", "c"], &[3, 7]),
+        STEP_START + ramp(7 << 20) + (21 << 20)
+    );
     assert_eq!(layout.columns_in(&["b"], &[]), STEP_START);
     assert_eq!(layout.columns_in(&["b"], &[10]), layout.size);
 }
@@ -358,4 +364,155 @@ fn a_read_by_rows_bridges_near_gaps() {
     let far = file(10, &[32 << 20]);
     assert_eq!(far.bridged(&[2, 4]), vec![2, 4]);
     assert_eq!(far.bridged(&[2, 3]), vec![2, 3]);
+}
+
+/// The measured constants, in bytes: every other case here counts in the
+/// constants' own names, so one of them wrong would agree with itself.
+#[test]
+fn a_whole_column_steps_bytes_are_those_measured() {
+    // `class` on the 1 GB file's shape: 4 KB a chunk, 32 KiB fetched for
+    // each, and 4 MiB once.
+    let layout = file(10, &[4_000, 41_000]);
+    assert_eq!(layout.columns(&["a"]), 4_194_304 + 10 * 32_768);
+    assert_eq!(WINDOW, 16_777_216);
+}
+
+/// The footer's question names the file as SQL text, and answers under
+/// the names `Layout::read` looks for.
+#[test]
+fn the_footers_question_answers_what_the_layout_reads() {
+    let sql = layout_sql("tycho/it's.parquet");
+    assert!(sql.contains("FROM parquet_metadata('tycho/it''s.parquet')"));
+    for named in [
+        "row_group_id AS g,",
+        "row_group_num_rows AS n,",
+        "path_in_schema AS path,",
+        // A chunk starts at its dictionary where it has one (0: none).
+        "coalesce(nullif(dictionary_page_offset, 0), data_page_offset) AS start,",
+        "total_compressed_size AS bytes ",
+    ] {
+        assert!(sql.contains(named), "{named} in {sql}");
+    }
+    assert!(sql.ends_with(" ORDER BY g, start"));
+}
+
+/// A row of `layout_sql`'s answer, in its order: group, rows, path, start,
+/// bytes.
+type Answered<'a> = (i64, Option<i64>, Option<&'a str>, Option<i64>, i64);
+
+/// `layout_sql`'s answer as DuckDB sends it, a null where the footer
+/// can't say.
+fn answered(rows: &[Answered<'_>]) -> QueryResult {
+    use crate::read::testing::{result, strings};
+    use arrow::array::{ArrayRef, Int64Array};
+    use std::sync::Arc;
+
+    let ints = |values: Vec<Option<i64>>| -> ArrayRef { Arc::new(Int64Array::from(values)) };
+    result(vec![
+        ("g", ints(rows.iter().map(|row| Some(row.0)).collect())),
+        ("n", ints(rows.iter().map(|row| row.1).collect())),
+        (
+            "path",
+            strings(&rows.iter().map(|row| row.2).collect::<Vec<_>>()),
+        ),
+        ("start", ints(rows.iter().map(|row| row.3).collect())),
+        ("bytes", ints(rows.iter().map(|row| Some(row.4)).collect())),
+    ])
+}
+
+#[test]
+fn a_footers_answer_is_read_into_its_groups_and_columns() {
+    let names = ["a", "b"];
+    let size = 1_000_000;
+    let read = |rows: &[_]| Layout::read(&answered(rows), &names, size).unwrap();
+    let layout = read(&[
+        (0, Some(1_000), Some("a"), Some(4), 40_000),
+        (0, Some(1_000), Some("b, list, element"), Some(40_004), 500),
+        (1, Some(700), Some("a"), Some(40_504), 30_000),
+        (1, Some(700), Some("b, list, element"), Some(70_504), 600),
+    ]);
+    assert_eq!(layout.firsts(), [0, 1_000]);
+    assert_eq!(layout.group_bytes(), [40_500, 30_600]);
+    // Each path by the column it's of, a nested one's leaf by its name.
+    assert_eq!(layout.compressed(&["a"]), 70_000);
+    assert_eq!(layout.compressed(&["b"]), 1_100);
+    assert!(!layout.unplaced());
+    // A null path is no column's, a null start the whole file, and null
+    // rows place no row.
+    let layout = read(&[
+        (0, Some(1_000), None, Some(4), 40_000),
+        (1, Some(1_000), Some("a"), None, 30_000),
+    ]);
+    assert_eq!(layout.compressed(&["a", "b"]), size);
+    assert_eq!(layout.group_bytes(), [40_000, size]);
+    assert!(read(&[(0, None, Some("a"), Some(4), 40_000)]).unplaced());
+    // An answer without one of its columns is no layout.
+    let other =
+        crate::read::testing::result(vec![("g", crate::read::testing::strings(&[Some("0")]))]);
+    assert!(Layout::read(&other, &names, size).is_err());
+}
+
+/// Row groups of `rows`, a chunk of 100 bytes each, back to back.
+fn grouped(rows: &[u64]) -> Layout {
+    let chunks: Vec<ChunkRow> = (0..)
+        .zip(rows)
+        .map(|(group, &rows)| ChunkRow {
+            group,
+            rows,
+            path: "a".into(),
+            at: 4 + group * 100,
+            bytes: 100,
+        })
+        .collect();
+    Layout::from_chunks(&chunks, &["a"], 1_000_000)
+}
+
+/// A filter's kept rows are told by row group as their number divided by
+/// these rows, so they're said only where that division is right.
+#[test]
+fn the_rows_a_group_are_said_only_where_every_group_agrees() {
+    assert_eq!(grouped(&[1_000, 1_000, 400]).uniform_rows(), Some(1_000));
+    assert_eq!(grouped(&[1_000, 1_000]).uniform_rows(), Some(1_000));
+    assert_eq!(grouped(&[7]).uniform_rows(), Some(7));
+    // A short group before the last, or a last one longer than the rest.
+    assert_eq!(grouped(&[1_000, 400, 1_000]).uniform_rows(), None);
+    assert_eq!(grouped(&[1_000, 1_001]).uniform_rows(), None);
+    // No rows, or no groups: nothing to divide by.
+    assert_eq!(grouped(&[0, 0]).uniform_rows(), None);
+    assert_eq!(grouped(&[]).uniform_rows(), None);
+}
+
+#[test]
+fn rows_past_the_last_group_are_in_none() {
+    let layout = grouped(&[1_000, 1_000]);
+    assert_eq!(layout.groups_of(&[1_999, 2_000, 5_000]), [1]);
+    assert_eq!(layout.groups_of(&[2_000]), [0; 0]);
+}
+
+/// A gap of the read-ahead's window exactly is read as two runs, a byte
+/// less as one, and the figure and the groups counted agree on which.
+#[test]
+fn a_gap_of_the_whole_window_is_not_bridged() {
+    let apart = |gap: u64| {
+        let chunk = |group, at, bytes| ChunkRow {
+            group,
+            rows: 1_000,
+            path: "a".into(),
+            at,
+            bytes,
+        };
+        let chunks = [
+            chunk(0, 4, 1_000),
+            chunk(1, 1_004, gap),
+            chunk(2, 1_004 + gap, 1_000),
+        ];
+        Layout::from_chunks(&chunks, &["a"], 1 << 30)
+    };
+    let far = apart(WINDOW);
+    assert_eq!(far.bridged(&[0, 2]), [0, 2]);
+    // The first ramped, the last ending the file.
+    assert_eq!(far.groups(&[0, 2]), (16 << 10) + 1_000);
+    let near = apart(WINDOW - 1);
+    assert_eq!(near.bridged(&[0, 2]), [0, 1, 2]);
+    assert_eq!(near.groups(&[0, 2]), 1_000 + WINDOW - 1 + 1_000);
 }

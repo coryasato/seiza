@@ -70,7 +70,7 @@ What's next for Tycho: milestone status, the next milestone's "done when" checks
 | M40 | Export as JSONL: a view written as JSONL, beside CSV and Parquet, every value in its own digits | Done 2026-12-22 |
 | M41 | Compressed JSONL and CSV files: a `.jsonl.gz` or a `.csv.gz` opened as the file inside it is, a chunk at a time | Done 2026-12-23 |
 | M42 | The sweep by hand, and a messy file: the whole app used as its people would, over odd values among others, by Claude and then by the owner, and what it found fixed | Done 2026-12-25 |
-| M43 | Mutation testing, a module a session: small changes made to the modules a fault would cost most in, each noticed by a test or named as changing nothing | Open, 2026-12-25: Parts A to C done, Part D next |
+| M43 | Mutation testing, a module a session: small changes made to the modules a fault would cost most in, each noticed by a test or named as changing nothing | Open, 2026-12-25: Parts A to D done, Part E next |
 | Later | The roadmap below, in order | Each item becomes a milestone when it's opened |
 
 **Closing a milestone:** every "done when" check passes; new decisions are in `docs/DECISIONS.md`; a `docs/LESSONS.md` entry is written; and the milestone's spec and evidence move from here to the end of `docs/milestones.md`, leaving one row above. Tycho records no measurements (root `docs/DECISIONS.md`, "Measurement protocol", 2026-11-17); what it still checks is in M11.
@@ -116,7 +116,7 @@ Opened 2026-12-25 from the roadmap's head. Planned in seven parts, ten sessions 
 - **It starts from a clean tree,** and ends with a search of the module for `changed by cargo-mutants`.
 - **A mutant's name holds its line and column,** so a fault's fix makes every mutant below it a new one. After such a fix the first pass is run again from the start, into an empty folder, and asks about a code review first if it will pass 20 minutes; on code already reviewed it starts without asking (root `CLAUDE.md`, "Working agreements").
 
-**What the passes should take,** from Parts A to C: the first, copies included, took 36 minutes for B's 477 (4.5 s a mutant, three at a time) and 17 for C's 207: about 10 for D, 30 for E, 45 for F, and 40 for G's four, more where a module's own tests are slow. The tests are written while it runs. The module's own tests over what lived, about 10 s each (8 minutes for B's 50); then the whole suite, about 19 s each over the few left.
+**What the passes should take,** from Parts A to D: the first, copies included, took 36 minutes for B's 477 (4.5 s a mutant, three at a time), 17 for C's 207, and 13 for D's 131: about 30 for E, 45 for F, and 40 for G's four, more where a module's own tests are slow. The tests are written while it runs. The module's own tests over what lived, about 10 s each (8 minutes for B's 50); then the whole suite, about 19 s each over the few left.
 
 **Every part is done when,** for its module:
 
@@ -153,7 +153,9 @@ Opened 2026-12-25 from the roadmap's head. Planned in seven parts, ten sessions 
 
 ### Part D: the figures (one session: D1 to D4)
 
-- [ ] **D1 to D4,** over `fetch.rs`, its own tests `fetch`; the check outside `cargo test` is `just tycho figure-check`.
+- [x] **D1 to D4,** over `fetch.rs`, its own tests `fetch::tests` (`fetch` alone matches three other modules' tests too). **Passed 2026-12-25.** *Run:* 131 mutants, 129 caught, one of them by the timeout, 2 that don't compile, none left alive. Pass 1 caught 107 and 21 lived; the new tests caught all 21 in the pass run again over the module's own tests, so nothing was left for the whole suite. The timeout, in both passes, is `groups_of` 383, `at += 1` as `at *= 1`: `at` stays 0 and the loop never ends.
+  - *Killed,* by 6 new cases and a line in a seventh (`fetch/tests.rs`), 21 mutants: `STEP_START` as 0, a whole-column step's 4 MiB; the footer's question (`layout_sql`) and its answer read into the layout (`Layout::read`), a file's chunks kept together by row group and `unplaced` with them; all ten of `uniform_rows`; a step over row groups that don't touch, read as a run each; rows past the last group; and a gap of the read-ahead's window exactly, in the figure (`groups`) and in the groups counted (`bridged`).
+  - *Equivalent:* none. *Caught only outside `cargo test`:* none, so `figure-check` wasn't run. *Faults:* none; `fetch.rs` is unchanged.
 
 ### Part E: the filters (one session: E1 to E4)
 

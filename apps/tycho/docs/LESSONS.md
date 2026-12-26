@@ -2597,3 +2597,12 @@ Results: no results note (Tycho records no measurements); the counts are in the 
 - **Three getters have no reader in the app:** `Machine::entry`, `Machine::holds_turn`, and `Estimating::reading`, found because every change to them lived. They're held by the tests now, and could go.
 
 Results: no results note (Tycho records no measurements); the counts are in the plan's C1 to C4.
+
+## M43 part D: the figures' mutants (2026-12-25)
+
+**Surprises:**
+- **A constant checked only against itself.** Every case wrote what it expected in the module's own names (`STEP_START + 10 * CHUNK_FLOOR`), so the 4 MiB a whole-column step adds could have been 0 and every figure still agreed. A measured number needs one case with the number written out.
+- **`figure-check` goes round the reader.** Its script reads the footer on native DuckDB and hands the crate the chunks already read, so `Layout::read`, which the app uses, was held by no native check, only by the browser's `remote`. It has a case now.
+- **The tests' file was too tidy.** Its helper builds the row groups itself, back to back, so the one case that put two chunks of a group through `from_chunks` asked only for a column's figure, which is the same however they're grouped, and none read whole columns of two groups with others between them.
+
+Results: no results note (Tycho records no measurements); the counts are in the plan's D1 to D4.
