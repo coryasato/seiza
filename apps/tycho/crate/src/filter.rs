@@ -2618,4 +2618,305 @@ mod tests {
         let gone = vec![filter("gone", Op::IsNull, Values::None)].into();
         assert_eq!(where_sql(&gone, &columns()).unwrap_err().0, "gone");
     }
+
+    /// A date or a time is one only as a cell writes it: each field as wide
+    /// as it's written, digits alone, inside its limits, and the year one
+    /// DuckDB holds whole.
+    #[test]
+    fn a_time_is_read_to_its_fields_edges() {
+        let read = |data_type: &str, text: &str| {
+            super::iso_time(text, &ColumnInfo::new("c", data_type)).is_some()
+        };
+        for (data_type, held, not) in [
+            ("DATE", "2000-02-29", "1900-02-29"),
+            ("DATE", "0001-02-29 (BC)", "0002-02-29 (BC)"),
+            ("DATE", "5881579-12-31", "5881580-01-01"),
+            ("DATE", "5877641-01-01 (BC)", "5877642-12-31 (BC)"),
+            ("TIMESTAMP", "294246-12-31", "294247-01-01"),
+            ("TIMESTAMP", "290308-01-01 (BC)", "290309-12-31 (BC)"),
+            ("DATE", "12024-01-01", "02024-01-01"),
+            ("DATE", "2024-01-01", "+2024-01-01"),
+            ("DATE", "2024-01-01", "2024-+1-01"),
+            ("DATE", "2024-01-01", "2024-01-+1"),
+            ("TIMESTAMP", "2024-01-01 23:59:59", "2024-01-01 24:00:00"),
+            ("TIMESTAMP", "2024-01-01 10:05", "2024-01-01 10:5"),
+            ("TIMESTAMP", "2024-01-01 10:05", "2024-01-01 10:+5"),
+            ("TIMESTAMP", "2024-01-01 10:05:00", "2024-01-01 10:05:00:00"),
+            (
+                "TIMESTAMP_NS",
+                "2024-01-01 10:05:00.123456789",
+                "2024-01-01 10:05:00.1234567891",
+            ),
+            (
+                "TIMESTAMP",
+                "2024-01-01 10:05:00.5",
+                "2024-01-01 10:05:00.5s",
+            ),
+        ] {
+            assert!(read(data_type, held), "{data_type} {held}");
+            assert!(!read(data_type, not), "{data_type} {not}");
+        }
+        // The year 0 is 1 BC, and drawn so.
+        assert_eq!(
+            super::iso_time("0001-06-01 (BC)", &ColumnInfo::new("c", "DATE")).as_deref(),
+            Some("0001-06-01 (BC)")
+        );
+    }
+
+    /// Only a `TIMESTAMP_NS`'s last day has no day after it: the day before
+    /// it has, and so has any day of a type that goes on past it.
+    #[test]
+    fn a_days_end_is_infinite_only_past_the_last_nanosecond() {
+        for (data_type, day, literal) in [
+            ("TIMESTAMP_NS", "2262-04-10", "TIMESTAMP_NS '2262-04-11'"),
+            ("TIMESTAMP_NS", "2262-04-11", "TIMESTAMP_NS 'infinity'"),
+            ("TIMESTAMP", "2262-04-11", "TIMESTAMP '2262-04-12'"),
+        ] {
+            let column = ColumnInfo::new("c", data_type);
+            assert_eq!(
+                filter("c", Op::Le, one(text(day))).sql(&column),
+                Ok(format!("\"c\" < {literal}")),
+                "{data_type} {day}"
+            );
+        }
+    }
+
+    /// 38 digits is the most DuckDB reads exactly, wherever the point is:
+    /// the 38th is written, a 39th refused.
+    #[test]
+    fn an_exact_number_ends_at_its_38th_digit() {
+        let mass = ColumnInfo::new("mass", "DECIMAL(38,10)");
+        let read = |text: &str| literal(&mass, &super::typed_value(&mass, text));
+        let digits = "12345678901234567891";
+        let nines = "9".repeat(18);
+        for (held, sql, past) in [
+            // A whole number's zeros, written out.
+            (
+                format!("{digits}e18"),
+                format!("{digits}{}", "0".repeat(18)),
+                format!("{digits}e19"),
+            ),
+            (
+                "123456789012345678e20".into(),
+                format!("123456789012345678{}", "0".repeat(20)),
+                "123456789012345678e21".into(),
+            ),
+            // A fraction's, before its digits, the 0 before the point one.
+            (
+                format!("0.{}{digits}", "0".repeat(17)),
+                format!("0.{}{digits}", "0".repeat(17)),
+                format!("0.{}{digits}", "0".repeat(18)),
+            ),
+            // Digits both sides of the point.
+            (
+                format!("{digits}.{nines}"),
+                format!("{digits}.{nines}"),
+                format!("{digits}.{nines}9"),
+            ),
+            (
+                format!("1.{digits}"),
+                format!("1.{digits}"),
+                format!("1.{digits}{nines}"),
+            ),
+        ] {
+            assert_eq!(read(&held), Ok(sql), "{held}");
+            assert_eq!(
+                read(&past),
+                Err(FilterRefused::Digits {
+                    value: past.clone()
+                }),
+                "{past}"
+            );
+        }
+        // A whole number JSON holds is a number, past a float's digits too.
+        for whole in ["-9007199254740993", "18446744073709551615"] {
+            assert!(
+                matches!(super::typed_value(&mass, whole), Value::Number(_)),
+                "{whole}"
+            );
+        }
+    }
+
+    /// A `FLOAT`'s value is the single its cell shows, but for one no
+    /// single holds, too large or too near zero; zero itself is one.
+    #[test]
+    fn a_float_columns_value_is_a_single_where_one_holds_it() {
+        let column = ColumnInfo::new("c", "FLOAT");
+        for (value, sql) in [
+            (0.0, "'0.0'::FLOAT"),
+            (0.1, "'0.1'::FLOAT"),
+            (1e-300, "1e-300::DOUBLE"),
+            (-1e300, "-1e300::DOUBLE"),
+        ] {
+            assert_eq!(
+                literal(&column, &number(serde_json::json!(value))).as_deref(),
+                Ok(sql)
+            );
+        }
+    }
+
+    /// Zero is one value however it's signed, so one filter and one chip;
+    /// and filters that differ in one part are hashed apart.
+    #[test]
+    fn a_signed_zero_is_zero_and_other_filters_hash_apart() {
+        use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+
+        let hash =
+            |filter: &Filter| BuildHasherDefault::<DefaultHasher>::default().hash_one(filter);
+        let at = |value: f64| filter("a", Op::Eq, one(number(serde_json::json!(value))));
+        assert_eq!(at(0.0), at(-0.0));
+        assert_eq!(hash(&at(0.0)), hash(&at(-0.0)));
+        assert_eq!(Filters::from(vec![at(0.0), at(-0.0)]).len(), 1);
+        let year = Filter {
+            period: Some(crate::group::Period::Year),
+            ..at(1.0)
+        };
+        for other in [
+            at(2.0),
+            at(1.0).on("b"),
+            year,
+            filter("a", Op::Ne, at(1.0).value),
+        ] {
+            assert_ne!(hash(&at(1.0)), hash(&other), "{other:?}");
+        }
+    }
+
+    /// A comparison's words are a time's on a column of times, and a
+    /// number's on any other.
+    #[test]
+    fn a_comparisons_words_follow_its_columns_kind() {
+        for (op, number, time) in [
+            (Op::Gt, "is more than", "is after"),
+            (Op::Ge, "is at least", "is on or after"),
+            (Op::Lt, "is less than", "is before"),
+            (Op::Le, "is at most", "is on or before"),
+            (Op::Eq, "is", "is"),
+            (Op::Between, "is between", "is between"),
+        ] {
+            assert_eq!(op.words(Kind::Number), number, "{op}");
+            assert_eq!(op.words(Kind::Time), time, "{op}");
+        }
+    }
+
+    /// A sort's words are its column's kind's, each way.
+    #[test]
+    fn a_sorts_words_follow_its_columns_kind() {
+        for (kind, up, down) in [
+            (Kind::Number, "smallest first", "largest first"),
+            (Kind::Time, "oldest first", "newest first"),
+            (Kind::Text, "A to Z", "Z to A"),
+            (Kind::Boolean, "false first", "true first"),
+        ] {
+            assert_eq!(kind.order_words(Direction::Asc), up);
+            assert_eq!(kind.order_words(Direction::Desc), down);
+        }
+    }
+
+    /// A sort's SQL: NULLs last each way, NaN last before them (DuckDB
+    /// counts it over every number, so only a descending sort says it), and
+    /// intervals held as text by their lengths.
+    #[test]
+    fn a_sort_is_written_with_nulls_and_nan_last() {
+        use super::{Sorted, order_sql};
+
+        for (sorted, up, down) in [
+            (
+                Sorted::Plain,
+                r#""c" ASC NULLS LAST"#,
+                r#""c" DESC NULLS LAST"#,
+            ),
+            (
+                Sorted::Floats,
+                r#""c" ASC NULLS LAST"#,
+                r#"isnan("c") NULLS LAST, "c" DESC NULLS LAST"#,
+            ),
+            (
+                Sorted::Intervals,
+                r#"TRY_CAST("c" AS INTERVAL) ASC NULLS LAST"#,
+                r#"TRY_CAST("c" AS INTERVAL) DESC NULLS LAST"#,
+            ),
+        ] {
+            assert_eq!(order_sql(r#""c""#, false, sorted), up, "{sorted:?}");
+            assert_eq!(order_sql(r#""c""#, true, sorted), down, "{sorted:?}");
+        }
+    }
+
+    /// NaN and the infinities are a float's alone: spelled any way, they're
+    /// the word its cell draws, and what leaves NaN out names the column's
+    /// own type. Any other column's text and SQL stay as they are.
+    #[test]
+    fn nan_is_said_and_left_out_only_of_floats() {
+        use super::{normal_value, without_nan};
+
+        for data_type in ["FLOAT", "DOUBLE"] {
+            let column = ColumnInfo::new("c", data_type);
+            assert_eq!(normal_value(&column, text("nan")), text("NaN"));
+            assert_eq!(normal_value(&column, text("Infinity")), text("inf"));
+            assert_eq!(
+                without_nan("c".into(), &column),
+                format!("nullif(c, 'nan'::{data_type})")
+            );
+        }
+        for data_type in ["BIGINT", "DECIMAL(18,3)", "VARCHAR"] {
+            let column = ColumnInfo::new("c", data_type);
+            assert_eq!(normal_value(&column, text("nan")), text("nan"));
+            assert_eq!(without_nan("c".into(), &column), "c");
+        }
+    }
+
+    /// Which of the editor's bars take in a whole day: an end written as a
+    /// date alone, over times.
+    #[test]
+    fn a_date_alone_is_a_whole_day_only_at_an_end_over_times() {
+        let whole = |data_type: &str, op: Op, at: usize, text: &str| {
+            super::whole_day(&ColumnInfo::new("c", data_type), op, at, text)
+        };
+        assert!(whole("TIMESTAMP", Op::Le, 0, "2025-03-31"));
+        assert!(whole("TIMESTAMP", Op::Gt, 0, "2025-03-31"));
+        assert!(whole("TIMESTAMP", Op::Between, 1, "2025-03-31"));
+        assert!(!whole("TIMESTAMP", Op::Between, 0, "2025-03-31"));
+        assert!(!whole("TIMESTAMP", Op::Ge, 0, "2025-03-31"));
+        assert!(!whole("TIMESTAMP", Op::Le, 0, "2025-03-31 00:00"));
+        assert!(!whole("DATE", Op::Le, 0, "2025-03-31"));
+    }
+
+    /// The columns filtered, each once, as the filters draw.
+    #[test]
+    fn the_columns_filtered_are_named_once_in_the_order_drawn() {
+        let filters = Filters::from(vec![
+            filter("name", Op::NotNull, Values::None),
+            filter("crewed", Op::Eq, one(Value::Bool(true))),
+            filter("name", Op::Contains, one(text("a"))),
+        ]);
+        assert_eq!(filters.columns(), ["name", "crewed"]);
+        assert!(Filters::new().columns().is_empty());
+    }
+
+    /// Three values are named one by one, a fourth makes them a count.
+    #[test]
+    fn a_list_of_three_is_named() {
+        let words = |values: &[&str]| {
+            let values: Vec<Value> = values.iter().map(|value| text(value)).collect();
+            let values: Vec<&Value> = values.iter().collect();
+            super::list_words(Op::In, &values, Value::to_string)
+        };
+        assert_eq!(words(&["a", "b", "c"]), " a, b, c");
+        assert_eq!(words(&["a", "b", "c", "d"]), " 4 values");
+    }
+
+    /// Filters whose JSON gives an operator no value, one, or several are
+    /// three filters, though its SQL takes only one of them.
+    #[test]
+    fn no_value_one_and_several_are_never_equal() {
+        let shapes = [
+            filter("a", Op::Eq, Values::None),
+            filter("a", Op::Eq, one(text("x"))),
+            filter("a", Op::Eq, Values::Many(vec![text("x")])),
+        ];
+        for (at, a) in shapes.iter().enumerate() {
+            for (other, b) in shapes.iter().enumerate() {
+                assert_eq!(a.fixed_cmp(b), at.cmp(&other), "{a:?} and {b:?}");
+            }
+        }
+    }
 }

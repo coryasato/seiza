@@ -70,7 +70,7 @@ What's next for Tycho: milestone status, the next milestone's "done when" checks
 | M40 | Export as JSONL: a view written as JSONL, beside CSV and Parquet, every value in its own digits | Done 2026-12-22 |
 | M41 | Compressed JSONL and CSV files: a `.jsonl.gz` or a `.csv.gz` opened as the file inside it is, a chunk at a time | Done 2026-12-23 |
 | M42 | The sweep by hand, and a messy file: the whole app used as its people would, over odd values among others, by Claude and then by the owner, and what it found fixed | Done 2026-12-25 |
-| M43 | Mutation testing, a module a session: small changes made to the modules a fault would cost most in, each noticed by a test or named as changing nothing | Open, 2026-12-25: Parts A to D done, Part E next |
+| M43 | Mutation testing, a module a session: small changes made to the modules a fault would cost most in, each noticed by a test or named as changing nothing | Open, 2026-12-25: Parts A to E done, Part F next |
 | Later | The roadmap below, in order | Each item becomes a milestone when it's opened |
 
 **Closing a milestone:** every "done when" check passes; new decisions are in `docs/DECISIONS.md`; a `docs/LESSONS.md` entry is written; and the milestone's spec and evidence move from here to the end of `docs/milestones.md`, leaving one row above. Tycho records no measurements (root `docs/DECISIONS.md`, "Measurement protocol", 2026-11-17); what it still checks is in M11.
@@ -116,7 +116,7 @@ Opened 2026-12-25 from the roadmap's head. Planned in seven parts, ten sessions 
 - **It starts from a clean tree,** and ends with a search of the module for `changed by cargo-mutants`.
 - **A mutant's name holds its line and column,** so a fault's fix makes every mutant below it a new one. After such a fix the first pass is run again from the start, into an empty folder, and asks about a code review first if it will pass 20 minutes; on code already reviewed it starts without asking (root `CLAUDE.md`, "Working agreements").
 
-**What the passes should take,** from Parts A to D: the first, copies included, took 36 minutes for B's 477 (4.5 s a mutant, three at a time), 17 for C's 207, and 13 for D's 131: about 30 for E, 45 for F, and 40 for G's four, more where a module's own tests are slow. The tests are written while it runs. The module's own tests over what lived, about 10 s each (8 minutes for B's 50); then the whole suite, about 19 s each over the few left.
+**What the passes should take,** from Parts A to E: the first, copies included, took 36 minutes for B's 477 (4.5 s a mutant, three at a time), 29 for E's 390, 17 for C's 207, and 13 for D's 131: about 45 for F, and 40 for G's four, more where a module's own tests are slow. The tests are written while it runs. The module's own tests over what lived, about 10 s each (8 minutes for B's 50, 5 for E's 45); then the whole suite, about 19 s each over the few left.
 
 **Every part is done when,** for its module:
 
@@ -159,7 +159,10 @@ Opened 2026-12-25 from the roadmap's head. Planned in seven parts, ten sessions 
 
 ### Part E: the filters (one session: E1 to E4)
 
-- [ ] **E1 to E4,** over `filter.rs`, its own tests `filter`. Its survivors in SQL are the likeliest to be caught outside `cargo test` (check 2).
+- [x] **E1 to E4,** over `filter.rs`, its own tests `filter` (which match other modules' tests of filters too, 91 before the new ones). **Passed 2026-12-25.** *Run:* 390 mutants, 359 caught, 29 that don't compile, none timed out, 2 left alive, both equivalent. Pass 1 caught 316 and 45 lived; the new tests caught 43 of those in the pass run again over the module's own tests, and the last 2 lived over the whole suite too.
+  - *Killed,* by 13 new cases (`filter.rs`' own tests), 43 mutants: a comparison's words over times, and a sort's; a sort's SQL (`order_sql`), and NaN left out (`without_nan`) or spelled (`normal`) only of floats; a date alone as its whole day (`whole_day`), and the last days of a `TIMESTAMP_NS`; the edges of what `Time::read` takes (1900 and 2000, the years DuckDB holds whole, `02024`, `+1`, `10:5`, 1 BC); a number's 38th digit and 39th, and a whole number past a float's kept as a number; a value too near zero for a `FLOAT`; `-0.0` as `0.0`; filters hashed apart; filters with no value, one, and several told apart; the columns filtered; and a list of exactly three.
+  - *Equivalent,* 2: at `time_literal` 1079 and 1080, a `TIMESTAMP_NS`'s first and last moment, already written as what replaces it. Their reasons are in `.cargo/mutants.toml`, each pattern seen to drop one mutant.
+  - *Caught only outside `cargo test`:* none, so `values-check` wasn't run: what lived in SQL is text a case can hold. *Faults:* none; `filter.rs`' code is unchanged.
 
 ### Part F: the groupings (two sessions: F1, and F2 for half of what lived; then the rest of F2, F3, and F4)
 

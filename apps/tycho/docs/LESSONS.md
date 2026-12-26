@@ -2606,3 +2606,13 @@ Results: no results note (Tycho records no measurements); the counts are in the 
 - **The tests' file was too tidy.** Its helper builds the row groups itself, back to back, so the one case that put two chunks of a group through `from_chunks` asked only for a column's figure, which is the same however they're grouped, and none read whole columns of two groups with others between them.
 
 Results: no results note (Tycho records no measurements); the counts are in the plan's D1 to D4.
+
+## M43 part E: the filters' mutants (2026-12-25)
+
+**Surprises:**
+- **The SQL was the best held.** The plan reckoned its survivors would need native DuckDB. Every operator's text was already compared whole, and what lived was beside it: the functions other modules or `values-check` read (`order_sql`, `without_nan`, `whole_day`), and values at a limit. Each writes text, which a case here can hold.
+- **A refusal was tested by values wrong in one way only.** `2020-1-01` is refused for its month's width, so a check that needed the width and the digits both wrong still passed it. What was missing was the value wrong in the other way: `+1` is two characters and Rust reads it as a number, so only the check for digits refuses it.
+- **The leap years tested were the ones divisible by four.** 1900 and 2000, the two the rest of the rule is for, were in no case, and five mutants lived there.
+- **A test compared the module with itself.** Whether `0.0` and `-0.0` are one filter was asserted as `==` agreeing with `fixed_cmp`, which `==` is made of, so it held whatever either said.
+
+Results: no results note (Tycho records no measurements); the counts are in the plan's E1 to E4.

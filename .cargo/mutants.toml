@@ -15,6 +15,10 @@ exclude_re = [
     # saved to the one picked (`Machine::save`): a file built in DuckDB's
     # memory has none stored, so nothing reads what this would keep.
     'export/machine\.rs:742:56: replace match guard self\.storage with true in Machine::running$',
+    # A `TIMESTAMP_NS`'s first day, and its last moment: at either, the time
+    # is already written as the constant it would be held at.
+    'filter\.rs:1079:32: replace < with <= in time_literal$',
+    'filter\.rs:1080:32: replace > with >= in time_literal$',
     # A view whose task failed holds no pending entry (`Machine::plan`
     # settles them all), so a search of none finds none whatever it asks.
     'rows\.rs:1514:62: replace == with != in Machine::reread$',
