@@ -196,6 +196,10 @@ fn page_groups(filter: usize, groups: G) -> (Groups, Groups) {
         G::Spread(by) => Groups::of(view.iter().copied().step_by(1 + by % 4).take(3)),
         G::Every => return (Groups::Every, Groups::Every),
     };
+    // An unfiltered view's pages name every group (`table/ask.rs`).
+    if FILTERS[filter % FILTERS.len()].is_none() {
+        return (of, Groups::Every);
+    }
     (of, Groups::of(view))
 }
 

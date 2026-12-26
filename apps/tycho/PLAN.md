@@ -70,7 +70,7 @@ What's next for Tycho: milestone status, the next milestone's "done when" checks
 | M40 | Export as JSONL: a view written as JSONL, beside CSV and Parquet, every value in its own digits | Done 2026-12-22 |
 | M41 | Compressed JSONL and CSV files: a `.jsonl.gz` or a `.csv.gz` opened as the file inside it is, a chunk at a time | Done 2026-12-23 |
 | M42 | The sweep by hand, and a messy file: the whole app used as its people would, over odd values among others, by Claude and then by the owner, and what it found fixed | Done 2026-12-25 |
-| M43 | Mutation testing, a module a session: small changes made to the modules a fault would cost most in, each noticed by a test or named as changing nothing | Open, 2026-12-25: Part A next |
+| M43 | Mutation testing, a module a session: small changes made to the modules a fault would cost most in, each noticed by a test or named as changing nothing | Open, 2026-12-25: Part A done, Part B next |
 | Later | The roadmap below, in order | Each item becomes a milestone when it's opened |
 
 **Closing a milestone:** every "done when" check passes; new decisions are in `docs/DECISIONS.md`; a `docs/LESSONS.md` entry is written; and the milestone's spec and evidence move from here to the end of `docs/milestones.md`, leaving one row above. Tycho records no measurements (root `docs/DECISIONS.md`, "Measurement protocol", 2026-11-17); what it still checks is in M11.
@@ -109,17 +109,14 @@ Opened 2026-12-25 from the roadmap's head. Planned in seven parts, ten sessions 
 
 `recovery.rs` was run whole on 2026-12-14 (42, none lived) and hasn't changed since. Part G was added by the owner at the opening (`docs/DECISIONS.md`, "Scope", 2026-12-25).
 
-**How a session runs,** in two passes, since a module's own tests catch most of its mutants and take 0.2 to 7 s where the whole suite takes 12. Until Part A's A5 this stands in place of `perf/CLAUDE.md`'s command:
+**How a session runs:** in two passes, the module's own tests and then what lived against the whole suite, by the commands in `perf/CLAUDE.md`, "Mutation testing, by hand", which also says how a stopped run is undone and gone on with.
 
-1. *The module's own tests:* `CARGO_BUILD_JOBS=4 nice -n 10 cargo mutants -p tycho -f apps/tycho/crate/src/<module>.rs --in-place -o target/mutants/<module> -- --lib -- <its tests' path>`. The baseline must say it ran tests: a path that matches none passes, and every mutant "lives".
-2. *What lived, against the whole suite:* the same command with `--iterate` and no path after `--lib`. It skips what was caught and what didn't compile, by the lists under `-o`, so the survivors and the timeouts alone run again, every model test among them.
-3. *After the new tests,* the second pass again: each mutant a test was written for is caught, which is the proof that the test fails with it.
-
+- **Before a session's first mutation run, tell the owner its estimated time:** each pass and the whole session, reckoned from that module's mutants, a rebuild and its tests timed that day, and what the sessions before it took a mutant.
 - **The results stay in `target/mutants/`** (gitignored), one folder a module, so a stopped run or a part's second session goes on from them with `--iterate`. A run of anything else (one mutant tried alone) takes another `-o`: a run without `--iterate` drops the caught list.
-- **It starts from a clean tree.** Once the session has written tests or a fix, a run stopped mid-mutant is undone by taking out the mutant alone (its diff is in `mutants.out/diff/`), never by restoring the file from git, which would drop them too. A search of the module for `changed by cargo-mutants` ends every session.
+- **It starts from a clean tree,** and ends with a search of the module for `changed by cargo-mutants`.
 - **A mutant's name holds its line and column,** so a fault's fix makes every mutant below it a new one. After such a fix the first pass is run again from the start, into an empty folder, and asks about a code review first if it will pass 20 minutes; on code already reviewed it starts without asking (root `CLAUDE.md`, "Working agreements").
 
-**What the first pass should take, reckoned and not yet tried:** a rebuild after a change is 6 s (2026-12-25, an M1, niced, 4 jobs), so with each module's own tests about 30 minutes for A, 80 for B, 25 for C, 15 for D, 40 for E, 65 for F, and 90 for G's four, before the tool's own work. The second pass adds about 18 s a survivor, twice: near 16 minutes each time for B, if as many live as on 2026-12-14. Part A's run says how far off these are.
+**What the passes should take,** from Part A's run: the first, about half of what was reckoned one mutant at a time, and 3 minutes of copies a run: about 45 minutes for B, 15 for C, 10 for D, 25 for E, 35 for F, and 60 for G's four. The second, about 19 s a survivor, twice: near 16 minutes each time for B, if as many live as on 2026-12-14.
 
 **Every part is done when,** for its module:
 
@@ -136,8 +133,8 @@ Opened 2026-12-25 from the roadmap's head. Planned in seven parts, ten sessions 
 
 ### Part A: the ledger (one session: A1 to A5)
 
-- [ ] **A1 to A4,** as above, over `consent.rs`, its own tests `consent`: the only part whose first pass runs the ledger's model.
-- [ ] **A5. The two passes proven, and written down.** The second pass's list is the first's survivors and timeouts and nothing else, read from the tool's own output; then `perf/CLAUDE.md`, "Mutation testing, by hand", takes the two passes in place of its one command, whose `--skip consent::model` no longer saves much (12.1 s with the model, 11.5 without: other tests have grown), the measured time a mutant, how a pattern singles one out, and how a stopped run is undone and gone on with.
+- [x] **A1 to A4,** as above, over `consent.rs`, its own tests `consent`: the only part whose first pass runs the ledger's model. **Passed 2026-12-25.** *Run:* 143 mutants, 125 caught, 18 that don't compile, none timed out and none left alive. Pass 1 caught 110 and 15 lived; the whole suite caught 9 of those (`granted` and `allowed`, by the table's tests); the last 6 were gaps. *Answered:* all 6 killed by four new cases (`consent/tests.rs`), seen caught in the pass run again: `remote` as always true or false, and a closed file still held as remote (`a_closed_file_leaves_none_remote`); `revoke` dropping every ask but its own (`a_press_that_runs_nothing_ends_its_own_ask_alone`); a page of no groups costing the whole file before the footer (`a_page_of_no_groups_reads_before_the_footer`); and "Scroll freely" on an unfiltered view, asked again, showing what was allowed in place of what is left (`scroll_freely_shows_what_an_unfiltered_view_has_left`). None equivalent and none left to a check outside `cargo test`, so `.cargo/mutants.toml` isn't made yet. *Faults:* none; `consent.rs` is unchanged. The ledger's model now names an unfiltered view's groups as the table does (`Groups::Every`), which it never had.
+- [x] **A5. The two passes proven, and written down. Passed 2026-12-25.** Pass 2 ran pass 1's 15 survivors and nothing else, the two lists compared by name from the tool's own output; no timeout was there to be carried. On the ledger's own tests: a run killed outright mid-mutant left the mutant in `consent.rs`, `patch -R` with its saved diff put the file back as committed, and `--iterate` went on without the one already caught; a run stopped by a plain `kill` put the file back itself. A pattern by name alone dropped 7 of `Consent::answer`'s, and with the line and column exactly one. `perf/CLAUDE.md`, "Mutation testing, by hand", holds the two passes, the times, the patterns, and the stopped run.
 
 ### Part B: a view's rows (one session: B1 to B4)
 

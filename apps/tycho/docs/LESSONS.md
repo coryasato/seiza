@@ -2566,3 +2566,13 @@ Results: no results note (Tycho records no measurements).
 - **A check failed beside the change and had nothing to do with it.** `just tycho jsonl`'s `late` in WebKit pressed a header aimed before the toolbar's row had moved the canvas down 31 px, and waited out its limit over the toolbar (1 of 3 alone, every run beside another). It now reads the place again until it holds still.
 
 Results: no results note (Tycho records no measurements).
+
+## M43 part A: the ledger's mutants (2026-12-25)
+
+**Surprises:**
+- **The model test never sent the shape the app sends most.** Its 3,000 sequences a run named an unfiltered view's groups one by one, where the table names them as "every group". So the figure "Scroll freely" shows after a press could have been what was already allowed, not what was left, and neither the model nor a case would have failed. A model holds only what its events can say.
+- **What lived was at the ledger's edges, not in its rule.** No change to the line, a grant, or a press on an ask got past the model. The six were a file closed, a grant taken back beside another ask, a page of no groups, and a plain getter.
+- **Two mutants at a time helps only while the tests are few.** The first pass took half its reckoned time in two copies of the repo; against the whole suite, which fills every core by itself, a mutant took 19 s in copies and in place alike, and the copies cost 3 minutes more.
+- **A run stopped by a plain `kill` puts the source back itself.** Only one killed outright left its mutant in the module, as the run over `rows.rs` did on 2026-12-14.
+
+Results: no results note (Tycho records no measurements); the counts are in the plan's A1 to A4.

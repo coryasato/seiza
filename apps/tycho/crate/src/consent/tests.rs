@@ -555,3 +555,56 @@ fn a_press_to_read_again_lets_go_the_held_pages_it_covers() {
     assert!(consent.allow_again(&pages(0), &left, cost));
     assert!(consent.asking().is_empty());
 }
+
+#[test]
+fn a_closed_file_leaves_none_remote() {
+    let mut consent = Consent::new();
+    assert!(!consent.remote());
+    consent.file(None);
+    assert!(!consent.remote());
+    consent.file(Some(SIZE));
+    assert!(consent.remote());
+    // Closed, with no file opened after it: nothing is asked of a host.
+    consent.end(Scope::File);
+    assert!(!consent.remote());
+    assert!(consent.request(task(1), PAST).granted());
+}
+
+#[test]
+fn a_press_that_runs_nothing_ends_its_own_ask_alone() {
+    let mut consent = remote();
+    asked(consent.request(task(1), PAST));
+    let other = asked(consent.request(task(2), PAST));
+    consent.revoke(task(1));
+    let left: Vec<AskId> = consent.asking().iter().map(|ask| ask.id).collect();
+    assert_eq!(left, [other]);
+}
+
+#[test]
+fn a_page_of_no_groups_reads_before_the_footer() {
+    let mut consent = Consent::new();
+    consent.file(Some(SIZE));
+    assert!(consent.request_page(0, None, page(1, &[])).granted());
+    assert!(!consent.request_page(0, None, page(2, &[0])).granted());
+}
+
+/// An unfiltered view's pages name every group of the file as their
+/// view's (`table/ask.rs`): asked again, "Scroll freely" shows what is
+/// left of them.
+#[test]
+fn scroll_freely_shows_what_an_unfiltered_view_has_left() {
+    let mut consent = remote();
+    let unfiltered = |name: u64, groups: &[usize]| Page {
+        view: Groups::Every,
+        ..page(name, groups)
+    };
+    let every = layout().groups(&(0..30).collect::<Vec<_>>());
+    let id = asked(consent.request_page(0, None, unfiltered(1, &[0, 1, 2, 3])));
+    assert_eq!(rest(&consent, id), every, "nothing allowed yet");
+    let shown = screen(&consent, id);
+    consent.answer(id, shown, Press::Screen).expect("answered");
+    let id = asked(consent.request_page(0, None, unfiltered(2, &[10, 14])));
+    let left = layout().groups(&(4..30).collect::<Vec<_>>());
+    assert!(left < every);
+    assert_eq!(rest(&consent, id), left);
+}
