@@ -229,18 +229,21 @@ function policyHashes(): Plugin {
   };
 }
 
+const INSTRUCTIONS_TYPE = 'text/plain; charset=utf-8';
+
 /**
- * The instructions (`/llms.txt`) as Cloudflare's static assets serve them,
- * on the dev and preview servers: UTF-8 said in its type, which Vite's own
- * static servers leave off (the text holds a "…"). From `public/` in dev
- * and the build's copy in preview; the schema's JSON needs nothing.
+ * The instructions (`/llms.txt`) with UTF-8 said in their type (the text
+ * holds a "…"), which Vite's own static servers leave off, and Cloudflare's
+ * in production too, though `wrangler dev` adds it. On the dev and preview
+ * servers, from `public/` and the build's copy; in the build, by a rule of
+ * their own in `_headers`. The schema's JSON needs nothing.
  */
 function instructionsType(): Plugin {
   const serve = (dir: () => string, headers: () => OutgoingHttpHeaders): Connect.NextHandleFunction => (req, res, next) => {
     const path = new URL(req.url ?? '/', 'http://x').pathname;
     if (path !== '/llms.txt' || (req.method !== 'GET' && req.method !== 'HEAD')) return next();
     const body = readFileSync(join(dir(), 'llms.txt'));
-    res.writeHead(200, { ...headers(), 'Content-Type': 'text/plain; charset=utf-8', 'Content-Length': body.length, 'Cache-Control': 'no-cache' });
+    res.writeHead(200, { ...headers(), 'Content-Type': INSTRUCTIONS_TYPE, 'Content-Length': body.length, 'Cache-Control': 'no-cache' });
     res.end(req.method === 'HEAD' ? undefined : body);
   };
   let outDir = 'dist';
@@ -254,6 +257,15 @@ function instructionsType(): Plugin {
     },
     configurePreviewServer(server) {
       server.middlewares.use(serve(() => outDir, () => server.config.preview.headers ?? {}));
+    },
+    generateBundle: {
+      // After shared-web's plugin has written the file.
+      order: 'post',
+      handler(_options, bundle) {
+        const file = bundle['_headers'];
+        if (file?.type !== 'asset') throw new Error("the build has no `_headers` to name the instructions' type in");
+        file.source = `${String(file.source)}/llms.txt\n  Content-Type: ${INSTRUCTIONS_TYPE}\n`;
+      },
     },
   };
 }

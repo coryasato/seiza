@@ -2696,3 +2696,13 @@ Results: no results note (Tycho records no measurements); the counts are in `doc
 - **A one-off met twice wasn't one.** The last whole sweep's one difference, a range request to huggingface.co failing in WebKit, was set aside when three runs of its job alone didn't meet it. This sweep met it again, and six runs alone didn't. Three at once met it every time: with the network shared, a 17 MB range outlasts the check's two seconds of quiet, so the check left its page mid-read, and WebKit says a read cut off that way failed. A failure met only in the whole run is tried again under the whole run's load.
 
 Results: no results note (Tycho records no measurements).
+
+## M44 part B, the deploy (2026-12-26)
+
+**Surprises:**
+- **The local Worker was kinder than production.** `wrangler dev` serves `/llms.txt` as UTF-8 and production's static assets leave the charset off, so the check that asked for it locally had always passed, and the check of production didn't ask. It asked for the first time on the day of the deploy, and that was the deploy's one fault.
+- **The zone answered over plain http,** with a page whose switch couldn't have stayed on there. Every check here had asked for `https://`, so none could have met it.
+- **Playwright's own profile made the page look wasteful.** Counting requests, DuckDB's 33 MB wasm was fetched again at every reload. With a profile on disk it's fetched once: a private one keeps its cache in memory, which that file seems too large for. What a cache does is read with a profile on disk.
+- **The page's policy refuses a check's text too.** `waitForFunction` given a string is an `eval`, which the page doesn't allow; given a function it works.
+
+Results: no results note (Tycho records no measurements); the request counts are in `PLAN.md`, B4.

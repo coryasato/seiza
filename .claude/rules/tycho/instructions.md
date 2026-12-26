@@ -27,7 +27,7 @@ What an outside assistant or a browser agent reads: the instructions (`/llms.txt
 
 - **Three presses** call `App.context(cells)` and write in the press's own task (`share.tsx`' `copyContext`, `writeText`): Share's "Copy context" and "Copy context with sample rows" (`.claude/rules/tycho/export.md`), and the sentence's answer's Copy context (`bar.tsx`' `SentenceAnswer`, its words `plan::SENTENCE`). Each outcome is said in its own line and region (`data-context-said`, Share's live region), never the bar's answer or the kept answer. A refused copy is kept nowhere and notes nothing.
 - **The instructions are linked, never fetched by the page:** `index.html`'s `<link rel="alternate" type="text/plain" href="/llms.txt">` and the first screen's link (prerendered, `target="_blank" rel="noreferrer"`), in both states' documents; the context's first line names the page's origin and `instructions::PATH`. `smoke` fails a request for either file.
-- **Served as static assets,** with `_headers`' isolation and framing headers, no Worker code (`worker/CLAUDE.md`); `vite.config.ts`' `instructionsType` gives `/llms.txt` its charset on the dev and preview servers. Each path joins the zone's allowlist at "Ship the rebuild" (`docs/hosting.md`).
+- **Served as static assets,** with `_headers`' isolation and framing headers, no Worker code (`worker/CLAUDE.md`); `vite.config.ts`' `instructionsType` gives `/llms.txt` its charset on the dev and preview servers, and in the build by a rule in `_headers`. Each path is in the zone's allowlist (`docs/hosting.md`).
 - **What an agent reads back** is the kept answer (`.claude/rules/tycho/command.md`); the text names it (`data-last-answer`). A change to its attributes changes the text.
 
 ## Its check

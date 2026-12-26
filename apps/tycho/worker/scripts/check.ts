@@ -13,7 +13,7 @@
 // file matches beside them is still a 404. With --url, the deployed build instead
 // (`checkAssets`): every web/dist file as a browser asks for it, the
 // oversize ones again without brotli, which is R2's copy (`checkWhole`), the
-// switch, and the WAF's 403s (`--no-waf` for an origin without the zone's rules).
+// switch, the WAF's 403s, and http sent to https, with HSTS (`--no-waf` for an origin without the zone's rules).
 //
 // Usage: node apps/tycho/worker/scripts/check.ts [--url <origin> [--no-waf]]
 // With no --url it starts `wrangler dev` on the release build in web/dist
@@ -129,6 +129,8 @@ export async function checkBundles(origin: string, dist: string): Promise<string
     expect(`HEAD ${path}`, head.status === 200 && head.headers.get('Content-Length') === String(local.length), `status ${head.status}, Content-Length ${head.headers.get('Content-Length')}`);
   }
   expect('web/dist/_headers', headersFile(dist) === '', `its /* rule: ${headersFile(dist)}`);
+  // `wrangler dev` adds the charset itself and production doesn't, so the rule is read.
+  expect('web/dist/_headers', readFileSync(join(dist, '_headers'), 'utf8').includes('\n/llms.txt\n  Content-Type: text/plain; charset=utf-8\n'), "no rule naming /llms.txt's charset");
   failures.push(...(await checkSwitch(origin, dist)));
   failures.push(...(await checkInstructions(origin, dist)));
   for (const [name, target] of [
@@ -226,6 +228,9 @@ function send(url: string, method: string, headers: Record<string, string>): Pro
   });
 }
 
+/** The zone's HSTS: 6 months, as Cloudflare counts them. */
+const HSTS_LEAST_S = 180 * 24 * 60 * 60;
+
 /** What Chromium sends, so Cloudflare picks what a visitor gets. */
 const BROWSER_ENCODINGS = 'gzip, deflate, br, zstd';
 const assetTypes: Record<string, string> = {
@@ -233,6 +238,7 @@ const assetTypes: Record<string, string> = {
   js: 'text/javascript',
   ttf: 'font/ttf',
   html: 'text/html',
+  ...Object.fromEntries(INSTRUCTIONS.map(([path, type]) => [path.split('.').pop()!, type])),
 };
 
 /** The bytes a browser's GET of `url` puts on the wire (fetch would decode
@@ -255,7 +261,7 @@ function wireBytes(url: string, headers: Record<string, string> = {}): Promise<n
  * matches the `.br` beside it); the oversize files (`oversize`) again without
  * brotli, from R2.
  * A missing DuckDB extension and the R2 assets under /data/ are 404s; a probe
- * outside the app's paths is the WAF's 403.
+ * outside the app's paths is the WAF's 403, and plain http is sent to https, with HSTS.
  * Logs each wasm's Content-Encoding and bytes on the wire, which the deploy results record.
  */
 export async function checkAssets(origin: string, dist: string, oversize?: string[], options: { behindWaf?: boolean } = {}): Promise<string[]> {
@@ -284,6 +290,7 @@ export async function checkAssets(origin: string, dist: string, oversize?: strin
     if (type) expect(path, header('Content-Type')?.startsWith(type) ?? false, `Content-Type ${header('Content-Type')}, expected ${type}`);
     expect(path, header('Cross-Origin-Opener-Policy') === 'same-origin', `COOP ${header('Cross-Origin-Opener-Policy')}`);
     expect(path, header('Cross-Origin-Embedder-Policy') === 'require-corp', `COEP ${header('Cross-Origin-Embedder-Policy')}`);
+    expect(path, header('Cross-Origin-Resource-Policy') === 'same-origin', `CORP ${header('Cross-Origin-Resource-Policy')}`);
     const expected = path === 'index.html' ? pageHeaders('strict') : path === REMOTE_PAGE ? pageHeaders('remote') : REST_HEADERS;
     expect(path, framing(header, expected) === '', framing(header, expected));
     if (path.startsWith('assets/')) expect(path, header('Cache-Control')?.includes('immutable') ?? false, `Cache-Control ${header('Cache-Control')}`);
@@ -321,6 +328,20 @@ export async function checkAssets(origin: string, dist: string, oversize?: strin
     const response = await fetch(`${origin}${path}`);
     await response.body?.cancel();
     expect(`probe ${path}`, response.status === 403, `status ${response.status}, expected 403 from the WAF allowlist`);
+  }
+  // The zone sends plain http to https: over http the browser keeps no
+  // `Secure` cookie, so the switch would never stay on. And its HSTS sends a
+  // browser that has been here straight to https: the redirect alone can be
+  // answered by someone on the way, in its place.
+  if (options.behindWaf) {
+    const response = await fetch(`${origin.replace(/^https:/, 'http:')}/`, { redirect: 'manual' });
+    await response.body?.cancel();
+    const location = response.headers.get('Location');
+    expect('http://', (response.status === 301 || response.status === 308) && location === `${origin}/`, `status ${response.status}, Location ${location}, expected a redirect to ${origin}/`);
+    const secure = await fetch(`${origin}/`, { method: 'HEAD' });
+    await secure.body?.cancel();
+    const hsts = secure.headers.get('Strict-Transport-Security');
+    expect('HSTS', Number(/max-age=(\d+)/.exec(hsts ?? '')?.[1] ?? 0) >= HSTS_LEAST_S, `Strict-Transport-Security ${hsts}, expected a max-age of ${HSTS_LEAST_S} s or more (the zone's setting)`);
   }
   return failures;
 }
