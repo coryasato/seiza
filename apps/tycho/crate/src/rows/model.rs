@@ -119,6 +119,9 @@ enum Do {
     Share(usize),
     /// The rows a task makes for the view are in.
     Made(usize),
+    /// A pivot's values are read, its task still making its rows: the
+    /// filter and the sort its opening was written with on their columns.
+    Spread(usize, Option<&'static str>, Option<&'static str>),
     /// The task making the view's rows failed.
     Unmade(usize),
     Park(usize),
@@ -204,6 +207,7 @@ impl Do {
             Do::Rows(..) => "rows",
             Do::Share(..) => "share",
             Do::Made(..) => "made",
+            Do::Spread(..) => "spread",
             Do::Unmade(..) => "unmade",
             Do::Park(..) | Do::Away(..) => "park",
             Do::Show(..) | Do::Return(..) => "show",
@@ -349,6 +353,8 @@ struct View {
     /// The table a task stored that it reads, by the view it was first
     /// made for: its duplicates' too.
     family: Option<usize>,
+    /// Its pivot's values were read.
+    spread: bool,
 }
 
 /// What a run reached.
@@ -396,7 +402,7 @@ struct Tally {
     reached: Reached,
 }
 
-const KINDS: [&str; 23] = [
+const KINDS: [&str; 24] = [
     "opened",
     "a step",
     "unsorted",
@@ -420,6 +426,7 @@ const KINDS: [&str; 23] = [
     "restored",
     "try again",
     "reread",
+    "spread",
 ];
 
 impl Tally {
@@ -612,6 +619,7 @@ impl Model {
                 lost: false,
                 plain: false,
                 family: None,
+                spread: false,
             }],
             log: vec![Logged {
                 reply: Reply::Said(Said::Rows(None)),
@@ -1125,6 +1133,7 @@ impl Model {
                     self.tally.reached.tried_again += u64::from(rested);
                 }
             }
+            Do::Spread(view, filter, sort) => self.spread(view, filter, sort),
             Do::Blamed(view) => {
                 if self.open(view) && self.views[view].machine.job().is_some() {
                     let heard = self.engine.answers();
@@ -1173,6 +1182,51 @@ impl Model {
         self.views[view].current = Some(entry);
         self.views[view].controller = rows.clone();
         self.send(view, event(entry, rows));
+    }
+
+    /// A pivot's values are read (`Workbench::spread_read`): once, by the
+    /// task still making its rows the first time. The controller and every
+    /// entry of the view take what its opening was written with of their
+    /// columns, then the view's machine hears of it.
+    fn spread(&mut self, view: usize, filtered: Option<&'static str>, sort: Option<&'static str>) {
+        let reads = self.open(view)
+            && !self.gone
+            && self.views[view].task
+            && self.views[view].family.is_some()
+            && !self.views[view].spread
+            && !self.views[view].machine.made
+            && !self.views[view].machine.down()
+            && self.engine.answers();
+        if !reads || (filtered.is_none() && sort.is_none()) {
+            return;
+        }
+        self.views[view].spread = true;
+        let filters: Filters = filtered.into_iter().map(filter).collect();
+        let sort = sort.map(by);
+        self.views[view]
+            .controller
+            .take_spread(&filters, sort.as_ref());
+        for (id, entry) in self.log.iter_mut().enumerate() {
+            if self.owner[id] == view
+                && let Some(state) = &mut entry.state
+            {
+                state.take_spread(&filters, sort.as_ref());
+            }
+        }
+        let effects = self.send(view, Event::Spread { filters, sort });
+        let builds = effects.iter().any(|effect| {
+            !matches!(
+                effect,
+                Effect::Says {
+                    said: Said::Counting | Said::NotCounted,
+                    ..
+                }
+            )
+        });
+        assert!(
+            !builds,
+            "a pivot's values did more than say what counts: {effects:?}"
+        );
     }
 
     fn go_back(&mut self, view: usize, entry: EntryId) {
@@ -1290,6 +1344,7 @@ impl Model {
             // A grouping's table; every group's rows are an index over
             // the file's, which no view shares.
             family: (making && !conditioned).then_some(view),
+            spread: false,
         });
         self.send(view, Event::Opened { entry, rows });
     }
@@ -1337,6 +1392,7 @@ impl Model {
             lost: false,
             plain: false,
             family: self.views[of].family,
+            spread: true,
         });
         self.tally.shared += 1;
         self.send(view, Event::Made { count: None });
@@ -1818,6 +1874,7 @@ impl Model {
             Event::Restored => 20,
             Event::TryAgain => 21,
             Event::Reread { .. } => 22,
+            Event::Spread { .. } => 23,
         };
         self.tally.events += 1;
         if !machine.is_closed() {
@@ -2575,6 +2632,14 @@ impl Rng {
         Do::Open(self.one_in(4), self.one_in(2), column, sort)
     }
 
+    /// A pivot's values read, its opening written with a filter on one of
+    /// their columns, a sort by one, or both.
+    fn spread(&mut self, view: usize) -> Do {
+        let filter = (!self.one_in(4)).then(|| self.pick(&FILTERS));
+        let sort = (filter.is_none() || self.one_in(2)).then(|| self.pick(&SORTS));
+        Do::Spread(view, filter, sort)
+    }
+
     /// Something of the engine's stopping or its recovery, any at all.
     fn engine(&mut self) -> Do {
         let view = self.view();
@@ -2632,6 +2697,7 @@ impl Rng {
             95 if self.one_in(2) => Do::Share(view),
             95 => self.open(),
             96 => Do::Made(view),
+            97 if self.one_in(2) => self.spread(view),
             97 => Do::Unmade(view),
             98 => Do::Close(view),
             _ if self.one_in(6) => Do::Replace,
@@ -2768,10 +2834,13 @@ impl Rng {
         }
         // A task's view: answered, or stopped mid-build, which is its
         // close (the task's Stop); once made, duplicated onto its table.
+        if model.views[view].task && !model.views[view].spread && self.one_in(4) {
+            return self.spread(view);
+        }
         if model.views[view].task && self.one_in(3) {
-            return match self.below(9) {
-                0 => Do::Close(view),
-                1..=3 => Do::Unmade(view),
+            return match self.below(10) {
+                0..=1 => Do::Close(view),
+                2..=4 => Do::Unmade(view),
                 _ => Do::Made(view),
             };
         }

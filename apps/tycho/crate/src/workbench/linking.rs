@@ -398,7 +398,7 @@ impl Workbench {
                 }
                 // The view in front once it's open, by the name it took: the
                 // link's own, or the one a new view takes.
-                let front = match self.showing(&view) {
+                let front = match self.showing(&view, &opening) {
                     // An open view already shows these rows: switched to.
                     Some(id) => Some(id).filter(|id| self.switch_view(*id, window, cx)),
                     None if !matches!(
@@ -442,10 +442,22 @@ impl Workbench {
     }
 
     /// The open view that shows what `view` would: the same filters, sort,
-    /// and what its rows are made of.
-    fn showing(&self, view: &crate::view::Controller) -> Option<crate::views::ViewId> {
+    /// and what its rows are made of. A pivot whose values aren't read yet
+    /// holds no filter or sort on them, so what each was written with of
+    /// those is compared beside it (`Opening::on_values`): none for a pivot
+    /// typed here.
+    fn showing(
+        &self,
+        view: &crate::view::Controller,
+        opening: &crate::written::Opening,
+    ) -> Option<crate::views::ViewId> {
         let views = self.views()?;
+        let on_values = opening.on_values();
         views.list().iter().map(|open| open.id).find(|id| {
+            let theirs = self.kept_opening(*id).map(|kept| kept.on_values());
+            if theirs.unwrap_or_default() != on_values {
+                return false;
+            }
             self.view_parts(*id).is_some_and(|(_, open)| {
                 open.filters() == view.filters()
                     && open.sort() == view.sort()

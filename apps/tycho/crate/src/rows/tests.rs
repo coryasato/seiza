@@ -1298,6 +1298,150 @@ fn a_view_a_task_makes_builds_once_its_rows_are_in() {
     assert_eq!(*world.reply(0), Reply::None);
 }
 
+/// A pivot's values are read: its log's entries and its controller take
+/// what its opening was written with, then its machine hears of it.
+fn spread(world: &mut World, filters: &[&str], sort: Option<&str>) -> Vec<Effect> {
+    let given = rows(filters, sort);
+    world
+        .controller
+        .take_spread(&given.filters, given.sort.as_ref());
+    for state in world
+        .log
+        .iter_mut()
+        .filter_map(|entry| entry.state.as_mut())
+    {
+        state.take_spread(&given.filters, given.sort.as_ref());
+    }
+    world.send(Event::Spread {
+        filters: given.filters,
+        sort: given.sort,
+    })
+}
+
+#[test]
+fn a_kept_pivots_filter_and_sort_on_its_values_are_built_once_its_rows_are_in() {
+    // Kept with its count's filter, and one on a value, sorted by it: the
+    // value's wait for the read, then are asked beside the count's.
+    let mut world = World::view(false, true, rows(&["count"], Some("count")));
+    assert_eq!(spread(&mut world, &["GEO"], Some("GEO")), []);
+    assert_eq!(*world.machine.asked(), rows(&["count", "GEO"], Some("GEO")));
+    assert!(world.started.is_empty(), "its task still makes its rows");
+    world.send(Event::Made { count: Some(123) });
+    assert_eq!(world.building(), Some(vec![filter("count"), filter("GEO")]));
+    world.index_in(5);
+    world.copy_in();
+    assert_eq!(world.table, rows(&["count", "GEO"], Some("GEO")));
+    assert_eq!(world.machine.stage(), Stage::AtRest);
+    // Its reply is its task's.
+    assert_eq!(*world.reply(0), Reply::None);
+    // A filter cleared, then `undo`: the opening asks both again.
+    world.step(rows(&["count"], Some("GEO")));
+    world.undo();
+    assert_eq!(*world.machine.asked(), rows(&["count", "GEO"], Some("GEO")));
+}
+
+#[test]
+fn a_kept_pivot_opened_on_every_row_waits_for_its_values_filter_as_its_opening() {
+    // It asked nothing as it opened, so nothing of it waited. Its filter
+    // refused closes it, as any view's first rows do; and stopped.
+    for stops in [false, true] {
+        let mut world = World::view(false, true, Rows::default());
+        assert_eq!(world.machine.pending().count(), 0);
+        spread(&mut world, &["GEO"], None);
+        let waits: Vec<_> = world.machine.pending().collect();
+        assert_eq!((waits.len(), waits[0].came), (1, Came::Opened));
+        world.send(Event::Made { count: Some(123) });
+        if stops {
+            world.send(Event::StopBuild { refused: None });
+        } else {
+            world.fail("no room");
+        }
+        assert!(world.closed);
+    }
+}
+
+#[test]
+fn a_step_taken_before_a_kept_pivots_values_are_read_is_over_its_filter_too() {
+    let mut world = World::view(false, true, Rows::default());
+    let hid = world.step(Rows::default());
+    assert!(world.says(hid, Said::Counting));
+    spread(&mut world, &["GEO"], None);
+    // The opening waits under the step, and the step changed no rows.
+    let waits: Vec<(EntryId, Came)> = world
+        .machine
+        .pending()
+        .map(|waiting| (waiting.entry, waiting.came))
+        .collect();
+    assert_eq!(waits, [(hid, Came::Later), (0, Came::Opened)]);
+    world.send(Event::Made { count: Some(123) });
+    world.index_in(5);
+    assert!(world.says(hid, Said::Rows(Some(5))));
+    assert_eq!(*world.reply(0), Reply::None);
+    assert_eq!(world.table, rows(&["GEO"], None));
+}
+
+#[test]
+fn what_a_step_changed_is_read_again_as_a_pivots_values_are_read() {
+    // The step's own filter stays its own beside the value's, so its Stop
+    // takes it alone.
+    let mut world = World::view(false, true, Rows::default());
+    let step = world.step(rows(&["count"], None));
+    spread(&mut world, &["GEO"], None);
+    world.send(Event::Made { count: Some(123) });
+    world.send(Event::StopFilter {
+        filter: filter("count"),
+        refused: None,
+    });
+    assert_eq!(*world.reply(step), Reply::Ended(End::Stopped));
+    assert_eq!(world.building(), Some(vec![filter("GEO")]));
+
+    // One whose whole change the opening was written with too changed
+    // nothing: the view's opening asks it, and a Stop closes the view.
+    let mut world = World::view(false, true, Rows::default());
+    world.step(rows(&["GEO"], Some("GEO")));
+    spread(&mut world, &["GEO"], Some("GEO"));
+    let came: Vec<Came> = world.machine.pending().map(|waits| waits.came).collect();
+    assert_eq!(came, [Came::Later, Came::Opened]);
+    world.send(Event::Made { count: Some(123) });
+    world.send(Event::StopBuild { refused: None });
+    assert!(world.closed);
+}
+
+#[test]
+fn a_kept_pivots_sort_on_a_value_that_cant_be_had_leaves_it_unsorted() {
+    let mut world = World::view(false, true, rows(&[], Some("count")));
+    spread(&mut world, &[], Some("GEO"));
+    world.send(Event::Made { count: Some(123) });
+    world.fail("no room");
+    assert!(!world.closed);
+    assert_eq!(world.table, Rows::default());
+    assert!(matches!(
+        world.log.last().map(|entry| &entry.reply),
+        Some(Reply::Added(Added::CouldntKeepSort { .. }))
+    ));
+}
+
+#[test]
+fn a_pivots_values_change_nothing_once_its_rows_are_made_or_its_engine_is_gone() {
+    let given = || Event::Spread {
+        filters: [filter("GEO")].into_iter().collect(),
+        sort: Some(by("GEO")),
+    };
+    let mut made = World::view(false, true, Rows::default());
+    made.send(Event::Made { count: Some(123) });
+    let mut again = World::view(false, true, Rows::default());
+    again.send(Event::Made { count: Some(123) });
+    again.send(Event::Lost { blamed: None });
+    again.send(Event::Restored);
+    assert!(again.machine.making());
+    let mut down = World::view(false, true, Rows::default());
+    down.send(Event::Lost { blamed: None });
+    for mut world in [made, again, down, World::file()] {
+        assert_eq!(world.send(given()), []);
+        assert_eq!(*world.machine.asked(), Rows::default());
+    }
+}
+
 #[test]
 fn a_view_whose_task_fails_has_no_rows_and_builds_nothing() {
     // From the code review of the rows' machine: "Show all rows" whose

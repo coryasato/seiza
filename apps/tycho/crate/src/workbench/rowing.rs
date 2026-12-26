@@ -202,6 +202,7 @@ impl Workbench {
         // place: a line about whichever is shown.
         let closes = effects.contains(&Effect::ViewClosed);
         let about = (!closes).then_some(view);
+        let refused = effects.iter().any(|out| matches!(out, Effect::Notice(_)));
         for effect in effects {
             match effect {
                 Effect::Notice(notice) => self.rows_said(notice, about),
@@ -215,7 +216,10 @@ impl Workbench {
             let (window, this) = (self.window, cx.entity().downgrade());
             cx.defer(move |cx| {
                 let _ = window.update(cx, |_, window, cx| {
-                    let _ = this.update(cx, |this, cx| this.close_view(view, window, cx));
+                    let _ = this.update(cx, |this, cx| {
+                        // Not the visitor's close: what is kept of it stays.
+                        this.close_unopened(view, refused, window, cx);
+                    });
                 });
             });
         }

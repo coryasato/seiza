@@ -515,6 +515,15 @@ pub fn unfit(views: &[(String, Misfit)]) -> Option<(String, &'static str)> {
     }
 }
 
+/// A kept view closed as its first rows couldn't be had, or were stopped:
+/// what is kept of it stays.
+pub fn still_kept(name: &str) -> String {
+    format!(
+        "The view {} is still kept, and opens again with the file.",
+        said(name)
+    )
+}
+
 /// The notice's button over the view shown, another tab's change held.
 pub const SHOW_THAT_VERSION: &str = "Show that version";
 

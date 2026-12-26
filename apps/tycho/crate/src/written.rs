@@ -889,6 +889,18 @@ impl Opening {
         matches!(&self.of, Some(Of::Grouping(grouping)) if grouping.across.is_some())
     }
 
+    /// The filters and the sort that wait for a pivot's values: those on a
+    /// column it doesn't have before they're read. None for any other view.
+    pub fn on_values(&self) -> (Filters, Option<SortView>) {
+        let waits = |name: &str| !self.columns.iter().any(|info| info.name == name);
+        let filters = self.settings.filters.iter();
+        let sort = self.settings.sort.as_ref();
+        (
+            filters.filter(|on| waits(&on.column)).cloned().collect(),
+            sort.filter(|by| waits(&by.column)).cloned(),
+        )
+    }
+
     /// The view as Tycho opens one made of the same thing, over `source`,
     /// the open file's own: before anything the written view says of it
     /// ([`Opening::settle`]). Whoever opens a pivot fits it to its table

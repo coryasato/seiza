@@ -433,7 +433,7 @@ views url="http://localhost:5173/" *args:
 # build in Chromium none before the first frame but the page's own. The CSV
 # fixture for one case (`just tycho drop-files fixtures/asteroids.csv`).
 # Against the dev server by default; pass the preview's URL for the release
-# build. --only kept,caps,tabs,other,link,outside,cases,remote,rest,phone;
+# build. --only kept,unbuilt,caps,tabs,other,link,outside,cases,remote,rest,phone;
 # --browsers. Header of perf/kept.ts.
 kept url="http://localhost:5173/" *args:
     node {{app_dir}}/perf/kept.ts {{url}} {{args}}

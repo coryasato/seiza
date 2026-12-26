@@ -185,6 +185,10 @@ pub(super) struct Kept {
     tab: Tab,
     /// Each open view's kept id.
     ids: Vec<(ViewId, String)>,
+    /// The open views that came from what is kept, here or by another tab:
+    /// one whose first rows can't be had closes and stays kept
+    /// ([`Workbench::close_unopened`]).
+    brought: Vec<ViewId>,
     /// What this tab last gave its [`Tab`] of each view, by kept id: a
     /// view written the same again is no change, so a view brought back
     /// as the file doesn't fit it (All rows) is never written over until
@@ -444,6 +448,7 @@ impl Workbench {
             unfit: Vec::new(),
             spread: Vec::new(),
             frozen: Vec::new(),
+            brought: Vec::new(),
             pending: Vec::new(),
             failed: None,
             stored: None,
@@ -698,6 +703,7 @@ impl Workbench {
         if let Some(kept) = &mut self.keeping.file {
             if let Some(kept_id) = kept_id {
                 kept.ids.push((id, kept_id.to_owned()));
+                kept.brought.push(id);
             }
             if pivot {
                 kept.spread.push((id, opening));
@@ -738,6 +744,60 @@ impl Workbench {
         let kept = self.keeping.file.as_mut()?;
         let at = kept.spread.iter().position(|(id, _)| *id == view)?;
         Some(kept.spread.remove(at).1)
+    }
+
+    /// What pivot `view` was written with, while its values aren't read.
+    pub(super) fn kept_opening(&self, view: ViewId) -> Option<&Opening> {
+        let kept = self.keeping.file.as_ref()?;
+        let waits = kept.spread.iter().find(|(id, _)| *id == view)?;
+        Some(&waits.1)
+    }
+
+    /// View `view` closes as its first rows failed or were stopped. One
+    /// brought back from what is kept isn't closed there: it stays kept as
+    /// it was, not open here, and that is said, after the failure's notice
+    /// where one was (`refused`).
+    pub(super) fn close_unopened(
+        &mut self,
+        view: ViewId,
+        refused: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = self
+            .views()
+            .and_then(|views| views.get(view))
+            .map(|slot| slot.name.text());
+        self.close_view(view, window, cx);
+        // Where it couldn't close, it is open and kept as any.
+        let open = self.views().is_some_and(|views| views.is_open(view));
+        let (Some(name), false) = (name, open) else {
+            return;
+        };
+        let Some(kept) = &mut self.keeping.file else {
+            return;
+        };
+        if !kept.brought.contains(&view) {
+            return;
+        }
+        let Some(id) = kept.id_of(view).map(str::to_owned) else {
+            return;
+        };
+        kept.tab.unopened(&id);
+        kept.ids.retain(|(open, _)| *open != view);
+        kept.fed.retain(|(fed, _)| *fed != id);
+        kept.spread.retain(|(open, _)| *open != view);
+        kept.pending.retain(|(open, _)| *open != view);
+        // With the switch off, nothing is kept to say so of.
+        if !kept.tab.keeping() {
+            return;
+        }
+        let line = keep::still_kept(&name);
+        match &mut self.notice {
+            Some(notice) if refused => notice.text = format!("{} {line}", notice.text).into(),
+            _ => self.notice = Some(Notice::new(line.into(), false, About::Click)),
+        }
+        cx.notify();
     }
 
     /// A pivot brought back that its file refused once its values were

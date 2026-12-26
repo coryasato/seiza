@@ -31,10 +31,17 @@
 //   reloaded: the first screen lists the file, its row's press brings each
 //   view back as it was (its state, its first rows drawn, its name, its
 //   place, its widths), the one in front in front, one log entry of the
-//   device's origin, `undo` there saying "Nothing to undo."; the stored
+//   device's origin, `undo` there saying "Nothing to undo."; a pivot
+//   filtered and sorted by a value's column back over the same groups in
+//   the same order, its opening asking them again by `undo`, and links of
+//   pivots over ones brought back unread; the stored
 //   bytes hold no value the views drew but the filters' own; a view changed
 //   and the tab closed, the change there on return; the switch off, and the
 //   row's Forget, each leaving nothing stored.
+// - `unbuilt`: a kept view whose rows can't be had as it comes back, its
+//   index failed by the script, then held and stopped: it closes, said still
+//   kept, stays stored, and is back at the next open; closed by the visitor,
+//   it's gone.
 // - `caps`: eleven files kept, the one opened longest ago forgotten and
 //   said in the live region and the keep row's note; the switch off, then
 //   on with the write refused, saying nothing forgotten; a write refused
@@ -103,7 +110,7 @@
 // Against the dev server by default (`just tycho dev`); pass the preview's
 // URL for the release build, where Chromium also holds every request to
 // after the first frame.
-// Usage: node apps/tycho/perf/kept.ts [url] [--only kept,caps,tabs,other,link,outside,cases,remote,rest,phone]
+// Usage: node apps/tycho/perf/kept.ts [url] [--only kept,unbuilt,caps,tabs,other,link,outside,cases,remote,rest,phone]
 //        [--browsers chromium,firefox,webkit]
 
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from 'node:fs';
@@ -124,7 +131,7 @@ const FIXTURE = join(HERE, '../data/fixtures/asteroids.csv');
 
 // ------------------------------------------------------------- arguments
 
-const SCENARIOS = ['kept', 'caps', 'tabs', 'other', 'link', 'outside', 'cases', 'remote', 'rest', 'phone'] as const;
+const SCENARIOS = ['kept', 'unbuilt', 'caps', 'tabs', 'other', 'link', 'outside', 'cases', 'remote', 'rest', 'phone'] as const;
 type Scenario = (typeof SCENARIOS)[number];
 const flag = (name: string): string | undefined => {
   const at = process.argv.findIndex((arg) => arg === `--${name}` || arg.startsWith(`--${name}=`));
@@ -197,6 +204,30 @@ type StoreRig = 'ok' | 'null' | 'private';
  *  `__xRefuseWrites` is set. */
 function instrument(storage: StoreRig): void {
   const g = globalThis as unknown as Rigged;
+  // `?bench`'s bridge, wrapped as it's set: `__xIndex` fails a filter's
+  // index, or holds it until it's canceled.
+  let bridge: Rigged['__tychoBridge'];
+  Object.defineProperty(globalThis, '__tychoBridge', {
+    configurable: true,
+    get: () => bridge,
+    set(given: NonNullable<Rigged['__tychoBridge']>) {
+      const { query, cancel } = given;
+      const held = new Map<number, (why: Error) => void>();
+      given.query = (sql, id, ...rest) => {
+        if (g.__xIndex && /^CREATE TABLE \S+ AS SELECT __seiza_row FROM /.test(sql)) {
+          if (g.__xIndex === 'fail') return Promise.reject(new Error('Out of Memory Error: failed by the check'));
+          return new Promise((_, reject) => held.set(id, reject));
+        }
+        return query.call(given, sql, id, ...rest);
+      };
+      given.cancel = (id) => {
+        held.get(id)?.(new Error('INTERRUPT Error: Interrupted!'));
+        held.delete(id);
+        return cancel.call(given, id);
+      };
+      bridge = given;
+    },
+  });
   g.__xClip = [];
   g.__xClipRefuse = false;
   g.__xRefuseWrites = false;
@@ -255,7 +286,8 @@ type Rigged = {
   __tychoCells?: DrawnCell[];
   __tychoCommand?: (text: string) => number;
   __tychoStopEngine?: () => void;
-  __tychoBridge?: { query: (sql: string, id: number) => Promise<unknown> };
+  __tychoBridge?: { query: (sql: string, id: number, ...rest: unknown[]) => Promise<unknown>; cancel: (id: number) => unknown };
+  __xIndex?: 'fail' | 'hold' | null;
 };
 
 // ------------------------------------------------------------- outcomes
@@ -679,6 +711,29 @@ async function tables(page: Page): Promise<number> {
 
 // ------------------------------------------------------------- kept
 
+/** The pivot filtered and sorted by one of its values' columns. */
+const SPREAD = 'Eccentric';
+const SPREAD_FILTER = 'filter "Highly elliptical" > 100';
+const SPREAD_SORT = 'sort "Highly elliptical" desc';
+/** The groups `group country across orbit` makes of the sample. */
+const ALL_COUNTRIES = 123;
+/** The pivot's rows drawn in its sort's order: a sort is held half a second
+ *  before its task is listed, so a page at rest may still draw the count's. */
+const spreadSorted = (page: Page) =>
+  until(
+    `"${SPREAD}" drawn sorted`,
+    () =>
+      page.evaluate(() => {
+        const g = globalThis as Rigged;
+        const at = (g.__tychoView?.columns ?? []).findIndex((c) => c.name === 'Highly elliptical');
+        const cells = (g.__tychoCells ?? []).filter((c) => c.column === at).sort((a, b) => a.row - b.row);
+        return cells.map((c) => Number((c.exact ?? '').replace(/,/g, '')));
+      }),
+    (drawn) => drawn.length > 2 && drawn.every((value, at) => at === 0 || value <= drawn[at - 1]!),
+  );
+/** The rows the shown table draws from. */
+const groups = (page: Page): Promise<number> => page.evaluate(() => (globalThis as Rigged).__tychoTable?.rows ?? 0);
+
 async function kept(run: Run): Promise<void> {
   const { check } = run;
   const context = await run.context();
@@ -689,10 +744,17 @@ async function kept(run: Run): Promise<void> {
   await keep(page, true);
   check('the switch on says the file is kept', /gcat\.parquet's view is kept on this device\./.test(await heard(page, /kept on this device/)), await news(page));
 
-  // Five views of every kind beside All rows.
+  // A view of every kind beside All rows.
   await command(page, 'group orbit count');
   await show(page, 'All rows');
   await command(page, 'group country across orbit');
+  // A pivot filtered and sorted by a value's column, which are known only
+  // once its values are read again.
+  await show(page, 'All rows');
+  await command(page, 'group country across orbit');
+  await rename(page, (await front(page))!, SPREAD);
+  await command(page, SPREAD_FILTER);
+  await command(page, SPREAD_SORT);
   await show(page, 'All rows');
   await command(page, 'duplicates owner');
   await show(page, 'All rows');
@@ -710,6 +772,7 @@ async function kept(run: Run): Promise<void> {
   const values = new Set<string>();
   for (const name of order) {
     await show(page, name);
+    if (name === SPREAD) await spreadSorted(page);
     first[name] = await shot(page);
     for (const value of await drawn(page)) values.add(value);
   }
@@ -717,9 +780,10 @@ async function kept(run: Run): Promise<void> {
   const written = await until('every view stored', () => entry(page).then((e) => ({ names: e?.views.map((v) => v.name), page: order, e })), (at) => at.e?.views.length === order.length).then((at) => at.e);
   check('every view stored, in its order', written!.views.map((v) => v.name ?? 'All rows').join(', ') === order.join(', '), written!.views.map((v) => v.name ?? 'All rows'));
 
-  // No value drawn is stored but a filter's own.
+  // No value drawn is stored but a filter's own, and the pivot's column its
+  // filter and its sort name, which is a value of the file's.
   const storedText = (await stored(page))[SAMPLE_KEY]!;
-  const filtered = new Set(written!.views.flatMap((v) => (v.filters ?? []).map((f) => String(f.value))));
+  const filtered = new Set(written!.views.flatMap((v) => (v.filters ?? []).flatMap((f) => [String(f.value), f.column])));
   const columns = new Set(JSON.parse(first['All rows']!.state).columns.map((c: { name: string }) => c.name));
   const leaked = [...values].filter((value) => /[A-Za-z]/.test(value) && value.length >= 3 && !filtered.has(value) && !columns.has(value) && !order.includes(value) && storedText.includes(JSON.stringify(value)));
   check("the stored bytes hold no value of the file's but the filters' own", leaked.length === 0 && values.size > 50, `${values.size} values drawn; stored: ${leaked.slice(0, 5).join(', ')}`);
@@ -738,6 +802,7 @@ async function kept(run: Run): Promise<void> {
   check("one log entry, the device's origin", back.origin === 'device' && new RegExp(`${order.length} views brought back from this device`).test(back.text), back);
   for (const name of order) {
     await show(page, name);
+    if (name === SPREAD) await spreadSorted(page).catch(() => null);
     const again = await shot(page);
     const was = first[name]!;
     check(`"${name}" back as it was`, again.state === was.state && again.cells === was.cells && again.widths === was.widths, {
@@ -746,6 +811,19 @@ async function kept(run: Run): Promise<void> {
       widths: again.widths === was.widths ? 'same' : `${was.widths} → ${again.widths}`,
     });
   }
+  // The pivot's rows are its filter's, and its opening holds both: a filter
+  // cleared, `undo` asks them again.
+  await show(page, SPREAD);
+  // Waited for: the probe is the last view's until this one's table is drawn.
+  const kept = await until("the pivot's groups", () => groups(page), (n) => n > 0 && n < ALL_COUNTRIES).catch(() => groups(page));
+  check("the pivot's filter on a value keeps its groups, fewer than all", kept > 0 && kept < ALL_COUNTRIES, kept);
+  await command(page, 'clear filters');
+  const cleared = await until('every group', () => groups(page), (n) => n === ALL_COUNTRIES).catch(() => groups(page));
+  await page.evaluate(() => (globalThis as Rigged).__tychoCommand!('undo'));
+  const again = await until("the opening's groups", () => groups(page), (n) => n === kept).catch(() => groups(page));
+  await spreadSorted(page).catch(() => null);
+  const opening = await shot(page);
+  check('`undo` to its opening keeps its filter and its sort', cleared === ALL_COUNTRIES && again === kept && opening.state === first[SPREAD]!.state && opening.cells === first[SPREAD]!.cells, { cleared, again, kept, state: opening.state === first[SPREAD]!.state ? 'same' : opening.state });
   await show(page, 'Payloads, kept');
   await page.evaluate(() => (globalThis as Rigged).__tychoCommand!('undo'));
   const undone = await until('undo answered', () => page.evaluate(() => document.body.innerText), (t) => /Nothing to undo/.test(t)).then(
@@ -768,6 +846,29 @@ async function kept(run: Run): Promise<void> {
   const returned = JSON.stringify((await view(page))!.sort ?? null);
   check('a change made as the tab closed is there on return', /"name"/.test(sorted) && returned === sorted, `${sorted} → ${returned}`);
 
+  // Links of pivots over ones brought back and not shown yet, so their
+  // values aren't read: one filtered by a value where the open one isn't
+  // opens beside it with its own rows, and one written as an open one is
+  // switches to it.
+  const linked = (view: Record<string, unknown>, more: Record<string, unknown>) => {
+    const { id: _id, at: _at, by: _by, renamed: _renamed, of_values: _values, ...rest } = view;
+    return pack(JSON.stringify({ ...rest, ...more }));
+  };
+  const stands = (await entry(page))!.views as unknown as Record<string, unknown>[];
+  const named = (name: string) => stands.find((v) => v.name === name)!;
+  await paste(page, linked(named('by country across orbit'), { name: 'Linked', filters: named(SPREAD).filters }));
+  await take(page, 'Linked');
+  await until('"Linked" in front', () => front(page), (f) => f === 'Linked', TIMEOUT).catch(() => null);
+  const own = await until("the link's groups", () => groups(page), (n) => n === kept).catch(() => groups(page));
+  check("a link's pivot filtered by a value, over the same pivot unfiltered and unread: opened with its own rows", (await front(page)) === 'Linked' && own === kept, { front: await front(page), rows: own, of: kept });
+  await show(page, 'Payloads, kept');
+  // Its filters and sort the same, its layout not.
+  await paste(page, linked(named(SPREAD), { shade: undefined, order: undefined, pinned: undefined, columns: [{ name: 'country', width: 260 }] }));
+  await take(page, SPREAD);
+  await until(`"${SPREAD}" in front`, () => front(page), (f) => f === SPREAD, TIMEOUT).catch(() => null);
+  const count = order.length + 1;
+  check('a link asking what an open pivot does, unread, in another layout: switched to, none made', (await front(page)) === SPREAD && (await views(page)).length === count, { front: await front(page), views: await names(page) });
+
   // The switch off forgets; on again, then the row's Forget forgets.
   await keep(page, false);
   check('the switch off leaves nothing stored', (await until('the entry gone', () => storedViews(page), (k) => k.length === 0).catch(() => storedViews(page))).length === 0, await stored(page));
@@ -779,7 +880,59 @@ async function kept(run: Run): Promise<void> {
   const ask = await text(page, `[data-kept-file="${SAMPLE_KEY}"]`);
   await page.locator(`[data-kept-file="${SAMPLE_KEY}"] [data-kept-yes]`).click();
   await until('the row gone', () => page.locator('[data-kept-file]').count(), (n) => n === 0);
-  check("the row's Forget, asked in its row, leaves nothing stored", new RegExp(`Forget gcat\\.parquet's ${order.length} views\\?`).test(ask) && (await storedViews(page)).length === 0, { ask, stored: await stored(page) });
+  check("the row's Forget, asked in its row, leaves nothing stored", new RegExp(`Forget gcat\\.parquet's ${count} views\\?`).test(ask) && (await storedViews(page)).length === 0, { ask, stored: await stored(page) });
+}
+
+// ------------------------------------------------------------- unbuilt
+
+async function unbuilt(run: Run): Promise<void> {
+  const { check } = run;
+  const page = await run.page(await run.context());
+  await openSample(page);
+  await keep(page, true);
+  await newView(page, 2);
+  await rename(page, (await front(page))!, 'Payloads');
+  await command(page, 'filter object_type = Payload');
+  await until('the view stored', () => entry(page), (e) => !!e?.views.some((v) => v.name === 'Payloads' && v.filters?.length === 1));
+  const reopen = async (index: 'fail' | 'hold' | null) => {
+    await page.reload();
+    await ready(page);
+    await page.evaluate((index) => ((globalThis as Rigged).__xIndex = index), index);
+    await page.click(`[data-kept-file="${SAMPLE_KEY}"] [data-kept-open]`);
+  };
+  const stored = async () => !!(await entry(page))?.views.some((v) => v.name === 'Payloads' && v.filters?.length === 1);
+  const gone = async (what: string) => {
+    const left = await until('the view closed', () => names(page), (n) => n.length === 1 && n[0] === 'All rows', TIMEOUT).catch(() => names(page));
+    const line = await until('it said still kept', () => notice(page), (t) => /still kept/.test(t)).catch(() => notice(page));
+    // A write after it, so what's stored is this tab's word.
+    await command(page, 'sort name');
+    await until('the sort stored', () => entry(page), (e) => /"name"/.test(JSON.stringify(e?.views[0]?.sort ?? null)));
+    await command(page, 'clear sort');
+    await until('the sort gone', () => entry(page), (e) => !e?.views[0]?.sort);
+    check(`a kept view ${what}: closed, said still kept, and still stored`, left.length === 1 && /The view "Payloads" is still kept/.test(line) && (await stored()), { left, line, stored: await stored() });
+    return line;
+  };
+
+  await reopen('fail');
+  const failed = await gone('whose index fails');
+  check('…the failure said before it', /^Couldn't filter: /.test(failed), failed);
+
+  await reopen('hold');
+  // All rows is in front since it closed: shown, its index is held.
+  const back = await until('the view back', () => views(page).then((all) => all.find((v) => v.name === 'Payloads')), (v) => !!v, TIMEOUT);
+  await page.click(`${LIST} li[data-view="${back!.id}"] [data-view-name]`);
+  await page.locator('[data-task-stop]').first().click({ timeout: TIMEOUT });
+  await gone('stopped as it comes back');
+
+  await reopen(null);
+  await until('the view back', () => names(page), (n) => n.includes('Payloads'), TIMEOUT);
+  await show(page, 'Payloads');
+  await idle(page);
+  check('…back at the next open, its filter in its rows', (await view(page))?.filters?.length === 1 && (await groups(page)) > 0, { names: await names(page), rows: await groups(page) });
+
+  await rowMenu(page, 'Payloads', 'Close');
+  const closed = await until('the close stored', stored, (there) => !there).catch(stored);
+  check('closed by the visitor: gone from what is kept', !closed, await names(page));
 }
 
 // ------------------------------------------------------------- caps
@@ -1093,6 +1246,11 @@ async function link(run: Run): Promise<void> {
     ['a pivot', async () => {
       await show(first, 'All rows');
       await command(first, 'group country across orbit');
+    }],
+    ["a pivot filtered and sorted by a value's column", async () => {
+      // Its rows are Medium Earth's alone, so that's its one value.
+      await command(first, 'filter "Medium Earth" > 10');
+      await command(first, 'sort "Medium Earth" asc');
     }],
     ['duplicates', async () => {
       await show(first, 'All rows');
@@ -1660,6 +1818,7 @@ const RUNS: Record<Scenario, ((run: Run) => Promise<void>) | null> = {
   other,
   link,
   outside,
+  unbuilt,
   cases,
   remote,
   rest,

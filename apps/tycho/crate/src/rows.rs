@@ -99,6 +99,15 @@
 //!   step during a build does, saying "Counting the rows…" (made again,
 //!   the count it had); `Made` answers them with its count
 //!   (`docs/DECISIONS.md`, "Scope", 2026-12-06).
+//! - **A pivot's values are read** (`Spread`, before the first `Made`): what
+//!   its opening was written with of the columns they make, its filters on
+//!   them and its sort by one, is given to it now, and is asked as if the
+//!   opening had asked it. Every entry of the view takes it alike
+//!   ([`Rows::take_spread`]; the log's own, `crate::log::Log::spread`), so
+//!   `undo` back to the opening keeps it. The rows it asks are built at
+//!   `Made`; one that can't be had is answered as the opening's own: a
+//!   filter's failure or its Stop closes the view, a sort's leaves the rows
+//!   unsorted, said. Heard at any other time it changes nothing.
 //! - **The task making them failed** (`Unmade`): the view has no rows, and
 //!   never will. Its opening's reply is the task's, as `Made`'s is; a
 //!   step taken meanwhile is said not counted ("this view's rows couldn't be made"),
@@ -298,6 +307,19 @@ impl Rows {
             sort: state.sort.clone(),
         }
     }
+
+    /// Takes what a pivot was written with of its spread columns, once
+    /// they're read ([`Event::Spread`]): `filters` after its own, and
+    /// `sort`, if there is one, in place of its own. The one rule for the
+    /// rows asked and for every entry of the view, so they agree.
+    pub fn take_spread(&mut self, filters: &Filters, sort: Option<&SortView>) {
+        for filter in filters {
+            self.filters.push(filter.clone());
+        }
+        if let Some(sort) = sort {
+            self.sort = Some(sort.clone());
+        }
+    }
 }
 
 /// How a pending entry came to wait.
@@ -458,6 +480,12 @@ pub enum Event {
     /// group's rows' index), `count` of them (none: every row of its
     /// source): it may build from now on.
     Made { count: Option<u64> },
+    /// A pivot's values are read, its rows not made yet: the filters and
+    /// the sort its opening was written with that name their columns.
+    Spread {
+        filters: Filters,
+        sort: Option<SortView>,
+    },
     /// The task making the view's rows failed or was refused: it has
     /// none, and never will. Its opening's reply is the task's, as
     /// `Made`'s is.
@@ -609,6 +637,23 @@ struct Pending {
 }
 
 impl Pending {
+    /// What its step changed, read again from the rows before it and its
+    /// own.
+    fn reads_change(&mut self) {
+        let (before, rows) = (&self.before, &self.rows);
+        self.added = rows
+            .filters
+            .iter()
+            .filter(|filter| !before.filters.contains(filter))
+            .cloned()
+            .collect();
+        self.removes = before
+            .filters
+            .iter()
+            .any(|filter| !rows.filters.contains(filter));
+        self.sorts = rows.sort != before.sort;
+    }
+
     /// `filters`, a later step's, without what this step changed of them:
     /// the filters before it that are still there or that it cleared, in
     /// their order, then those added since that it didn't add.
@@ -1175,6 +1220,11 @@ impl Machine {
                 self.unbuilt = self.forgot;
                 self.plan(&mut out);
             }
+            Event::Spread { filters, sort } => {
+                if self.making && !self.made && !self.down {
+                    self.spread(&filters, sort.as_ref(), &mut out);
+                }
+            }
             Event::Unmade => {
                 if std::mem::take(&mut self.making) {
                     self.unmade(&mut out);
@@ -1267,26 +1317,20 @@ impl Machine {
             self.shown = self.asked.clone();
             return;
         }
-        self.pending.push(Pending {
+        let mut step = Pending {
             id: entry,
             came,
             from,
-            added: rows
-                .filters
-                .iter()
-                .filter(|filter| !before.filters.contains(filter))
-                .cloned()
-                .collect(),
-            removes: before
-                .filters
-                .iter()
-                .any(|filter| !rows.filters.contains(filter)),
-            sorts: rows.sort != before.sort,
+            added: Filters::new(),
+            removes: false,
+            sorts: false,
             before,
             rows: rows.clone(),
             said: None,
             quiet: false,
-        });
+        };
+        step.reads_change();
+        self.pending.push(step);
         self.asked = rows;
         self.rest = None;
         self.plan(out);
@@ -1366,6 +1410,63 @@ impl Machine {
             self.land(Some(id), out);
         } else {
             out.push(Effect::DropTable { job: id });
+        }
+    }
+
+    /// A pivot's values are read while its task makes its rows: what its
+    /// opening was written with of their columns is asked, by the opening
+    /// and by every step since.
+    fn spread(&mut self, filters: &Filters, sort: Option<&SortView>, out: &mut Vec<Effect>) {
+        self.asked.take_spread(filters, sort);
+        self.logged.take_spread(filters, sort);
+        for entry in &mut self.pending {
+            entry.rows.take_spread(filters, sort);
+            match entry.came {
+                // Before it, the view had no rows: no step's.
+                Came::Opened => {}
+                Came::Back => entry.before = entry.rows.clone(),
+                Came::Own | Came::Later => {
+                    entry.before.take_spread(filters, sort);
+                    entry.reads_change();
+                    // A step whose whole change was given to the opening
+                    // too changes nothing now.
+                    if entry.rows == entry.before {
+                        entry.came = Came::Later;
+                    }
+                }
+            }
+        }
+        self.opening_asks();
+        self.plan(out);
+    }
+
+    /// The entry the waiting steps were taken from (the current one, where
+    /// none waits) waits for the rows asked as the view's opening does,
+    /// where those aren't on screen: one opened on its task's own rows
+    /// waited for none.
+    fn opening_asks(&mut self) {
+        if self.asked == self.shown {
+            return;
+        }
+        let first = self.waiting().last().map(|&index| &self.pending[index]);
+        let (entry, rows) = match first {
+            None => (self.current, self.asked.clone()),
+            // One that opened the view, or came back, was taken from none.
+            Some(first) => (first.from, first.before.clone()),
+        };
+        if let Some(entry) = entry {
+            self.pending.push(Pending {
+                id: entry,
+                rows,
+                came: Came::Opened,
+                from: None,
+                before: self.shown.clone(),
+                added: Filters::new(),
+                removes: false,
+                sorts: false,
+                said: None,
+                quiet: true,
+            });
         }
     }
 

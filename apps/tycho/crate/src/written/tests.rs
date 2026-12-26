@@ -1744,6 +1744,83 @@ fn a_pivot_with_nothing_pinned_and_no_sort_reads_back_so() {
 }
 
 #[test]
+fn a_kept_pivots_rows_are_told_its_filter_and_sort_on_a_value() {
+    use crate::log::{Log, Origin};
+    use crate::rows::Rows;
+
+    // Its count filtered and a value of it, sorted by that value.
+    let mut pivot = pivot_opened(by_country_across_orbit(), &file(), WIDE, &orbits());
+    let geo = pivot
+        .columns()
+        .iter()
+        .position(|info| info.name == "GEO")
+        .unwrap();
+    let count = filter("count", Op::Gt, Values::One(number(2)));
+    let value = filter("GEO", Op::Gt, Values::One(number(1)));
+    pivot.add_filter(count.clone()).unwrap();
+    pivot.add_filter(value.clone()).unwrap();
+    pivot.set_sort(Some((geo, Direction::Asc)));
+    for written in [
+        Written::linked(&pivot, None),
+        Written::kept(&pivot, &named("a"), "k1", 1),
+    ] {
+        let opening = written.over(&file()).unwrap();
+        let mut view = opening.made(source());
+        view.fit_to_table(room(WIDE));
+        opening.settle(&mut view).unwrap();
+        let mut log = Log::default();
+        log.start(ALL_ROWS, view.view(), Origin::Device);
+        // Another view's entry is left as it is.
+        log.start(ALL_ROWS + 1, view.view(), Origin::Device);
+        let mut rows = Rows::of(&view.view());
+        assert_eq!(rows.filters.drawn(), std::slice::from_ref(&count));
+        let Some(Of::Grouping(grouping)) = &opening.of else {
+            panic!("not a grouping");
+        };
+        spread(&mut view, &mut grouping.clone(), &file(), &orbits());
+        let landed = view.view();
+        opening.settle_spread(&mut view).unwrap();
+        // Told what names a value alone.
+        let (filters, sort) = log.spread(ALL_ROWS, &landed, &view.view()).unwrap();
+        assert_eq!(filters.drawn(), std::slice::from_ref(&value));
+        assert_eq!(sort.as_ref().unwrap().column, "GEO");
+        // So the rows, the view, and the opening's entry ask the same.
+        rows.take_spread(&filters, sort.as_ref());
+        let asked = Rows::of(&view.view());
+        assert_eq!(asked, Rows::of(&pivot.view()));
+        assert_eq!(rows, asked);
+        let entry = |at: usize| Rows::of(log.entries()[at].view.as_ref().unwrap());
+        assert_eq!(entry(0), asked);
+        assert_eq!(entry(1), Rows::of(&landed));
+    }
+
+    // One or the other alone is told too.
+    let told = |pivot: &Controller| {
+        let opening = Written::linked(pivot, None).over(&file()).unwrap();
+        let mut view = opening.made(source());
+        view.fit_to_table(room(WIDE));
+        opening.settle(&mut view).unwrap();
+        let mut log = Log::default();
+        log.start(ALL_ROWS, view.view(), Origin::Link);
+        let Some(Of::Grouping(grouping)) = &opening.of else {
+            panic!("not a grouping");
+        };
+        spread(&mut view, &mut grouping.clone(), &file(), &orbits());
+        let landed = view.view();
+        opening.settle_spread(&mut view).unwrap();
+        log.spread(ALL_ROWS, &landed, &view.view())
+            .map(|(filters, sort)| (filters.len(), sort.is_some()))
+    };
+    let pivot = || pivot_opened(by_country_across_orbit(), &file(), WIDE, &orbits());
+    let mut filtered = pivot();
+    filtered.add_filter(value).unwrap();
+    assert_eq!(told(&filtered), Some((1, false)));
+    let mut sorted = pivot();
+    sorted.set_sort(Some((geo, Direction::Asc)));
+    assert_eq!(told(&sorted), Some((0, true)));
+}
+
+#[test]
 fn a_kept_views_time_has_a_bound() {
     let written = |at: u64| Written::kept(&plain(), &named("a"), "k1", at).text();
     assert_eq!(AT_MOST, 9_007_199_254_740_992);
@@ -1775,7 +1852,7 @@ fn going_back_to_a_kept_pivots_opening_gives_the_arrangement_it_was_kept_with() 
         spread(&mut view, &mut grouping.clone(), &file(), &orbits());
         let landed = view.view();
         opening.settle_spread(&mut view).unwrap();
-        log.spread(ALL_ROWS, &landed, &view.view());
+        assert_eq!(log.spread(ALL_ROWS, &landed, &view.view()), None);
         let back = |at: usize| {
             let mut back = view.clone();
             back.restore(log.entries()[at].view.as_ref().unwrap())
@@ -1822,4 +1899,57 @@ fn going_back_to_a_kept_pivots_opening_gives_the_arrangement_it_was_kept_with() 
     for back in [&arranged, &view] {
         assert_eq!((&back.order()[..2], back.pinned()), (&[1, 0][..], 1));
     }
+}
+
+/// What a pivot's opening waits for its values with: the filters in any
+/// order and the sort, on a value alone, whatever its layout.
+#[test]
+fn a_pivots_filters_and_sort_on_its_values_are_told_from_its_layout() {
+    let pivot = || pivot_opened(by_country_across_orbit(), &file(), WIDE, &orbits());
+    let opened = |view: &Controller| Written::linked(view, None).over(&file()).unwrap();
+    let none = (Filters::new(), None);
+    assert_eq!(opened(&pivot()).on_values(), none);
+
+    let count = filter("count", Op::Gt, Values::One(number(2)));
+    let more = filter("GEO", Op::Gt, Values::One(number(1)));
+    let less = filter("GEO", Op::Lt, Values::One(number(9)));
+    let mut counted = pivot();
+    counted.add_filter(count.clone()).unwrap();
+    counted.set_sort(Some((0, Direction::Asc)));
+    assert_eq!(opened(&counted).on_values(), none);
+
+    let geo = pivot()
+        .columns()
+        .iter()
+        .position(|info| info.name == "GEO")
+        .unwrap();
+    let on = |filters: [&Filter; 2], width: Option<f32>| {
+        let mut view = pivot();
+        view.add_filter(count.clone()).unwrap();
+        for filter in filters {
+            view.add_filter(filter.clone()).unwrap();
+        }
+        view.set_sort(Some((geo, Direction::Asc)));
+        if let Some(width) = width {
+            let mut widths = vec![None; view.columns().len()];
+            widths[0] = Some(gpui_kit::gpui::px(width));
+            let (order, pinned) = (view.order().to_vec(), view.pinned());
+            view.take(
+                &seiza_tall_table::TallTableEvent::ColumnWidthsChanged(widths),
+                &order,
+                pinned,
+            );
+        }
+        opened(&view)
+    };
+    let (one, other) = (on([&more, &less], None), on([&less, &more], Some(333.0)));
+    assert_ne!(one, other);
+    assert_eq!(one.on_values(), other.on_values());
+    let (filters, sort) = one.on_values();
+    assert_eq!(filters, Filters::from(vec![more.clone(), less]));
+    assert_eq!(sort.unwrap().column, "GEO");
+    // Another filter on the value is another view.
+    let mut fewer = pivot();
+    fewer.add_filter(more).unwrap();
+    assert_ne!(opened(&fewer).on_values(), one.on_values());
 }

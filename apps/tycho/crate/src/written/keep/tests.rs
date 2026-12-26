@@ -467,3 +467,11 @@ fn the_file_forgotten_for_room_is_said_in_the_note_while_kept() {
     let off = keep_view(None, 900, 2, SourceKind::Csv, "a.csv", None, Some(&said));
     assert_eq!(off.room, None);
 }
+
+#[test]
+fn a_kept_view_whose_rows_failed_is_said_still_kept() {
+    assert_eq!(
+        still_kept("heavy"),
+        "The view \"heavy\" is still kept, and opens again with the file."
+    );
+}

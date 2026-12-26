@@ -477,8 +477,8 @@ impl Tab {
     }
 
     /// The view under `id`, which [`Does::Add`] or [`Tab::back`] gave,
-    /// isn't open here: this tab's file doesn't fit it, or its list is
-    /// full. It stays kept as it is, and isn't offered again until it
+    /// isn't open here: this tab's file doesn't fit it, its list is full,
+    /// or its first rows couldn't be had. It stays kept as it is, and isn't offered again until it
     /// changes.
     pub fn unopened(&mut self, id: &str) {
         let Some(at) = self.views.iter().position(|mine| mine.id() == id) else {

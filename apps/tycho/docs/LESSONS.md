@@ -2638,3 +2638,15 @@ Results: no results note (Tycho records no measurements); the counts are in the 
 - **Little lived:** 7 of 236, 4 of them equivalent, though three cases went in before `written.rs`' first pass and closed some unseen.
 
 Results: no results note (Tycho records no measurements); the counts are in the plan's Part G.
+
+## A kept pivot's filter and sort on a value's column (2026-12-25)
+
+**Surprises:**
+- **The state's probe agreed with itself.** `perf/kept.ts` compared a view's state and its first eight rows across a reload, and its one pivot had neither a filter nor a sort on a value, so a view that says a filter its rows lack was never drawn there. The check's pivot has both now, and counts the groups.
+- **"The rows' machine is told nothing" was written down as a reason.** It was true of a pivot typed by hand, whose opening names no value, and stayed in the comment when kept views came. A comment saying why something isn't told is a claim to read again when a second caller comes.
+- **The link's match had the same gap.** An open pivot whose values aren't read holds no filter on them, so a link to the same pivot filtered would have been answered by switching to the unfiltered one. Found by reading, while trying the linked pivot.
+- **The review found three things the checks couldn't.** The link's match compared whole openings, layouts and all, so a link in another layout opened a second pivot; it now compares what waits for the values alone. And a pivot that had come back unfiltered now had a build to fail, whose close took the view out of storage: a fix can put a view on a path that was already wrong for others.
+- **The long model run found a fault that wasn't the new event's.** One seed in some 240,000 broke a rule of the stops, on steps with no pivot in them; the same steps fail on the code before. A copy of the last commit with the printed test pasted in tells the two apart in a minute (the plan's "Bugs").
+- **A row count read right after a switch was the last view's.** The new step passed alone and failed in Chromium beside two other browsers, reading 1,008, the duplicates view's rows: a probe is the last view's until the next one's table is drawn.
+
+Results: no results note (Tycho records no measurements).

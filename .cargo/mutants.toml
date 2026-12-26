@@ -6,7 +6,7 @@
 #
 # One lives in every run, since no pattern can skip it: cargo-mutants 27.1.0
 # never matches a "delete field" mutant against this list.
-#   rows.rs:1998:21: delete field retrying from struct Refusal expression in
+#   rows.rs:2099:21: delete field retrying from struct Refusal expression in
 #   Machine::back_refused
 # It changes nothing: `retrying` isn't read again before `Machine::back` sets
 # it or drops the refusal.
@@ -28,23 +28,23 @@ exclude_re = [
     'group\.rs:234:45: replace < with <= in Period::label$',
     # A view whose task failed holds no pending entry (`Machine::plan`
     # settles them all), so a search of none finds none whatever it asks.
-    'rows\.rs:1514:62: replace == with != in Machine::reread$',
+    'rows\.rs:1615:62: replace == with != in Machine::reread$',
     # While other rows are asked than those on screen, the current entry
     # waits, so the loop above has given it the sort already: this line
     # writes what is there.
-    'rows\.rs:1901:46: replace == with != in Machine::sort_gone$',
+    'rows\.rs:2002:46: replace == with != in Machine::sort_gone$',
     # `Machine::back` and `Machine::step` leave a refusal only where the same
     # going back is asked again, so one still here is retrying, and for `to`.
-    'rows\.rs:1985:49: replace && with \|\| in Machine::back_refused$',
+    'rows\.rs:2086:49: replace && with \|\| in Machine::back_refused$',
     # From `at * 1` the step itself is looked at too, and it is one the Stop
     # ends (`ends(index)`, two lines up), never one that isn't.
-    'rows\.rs:2141:31: replace \+ with \* in Machine::stop_sort$',
+    'rows\.rs:2242:31: replace \+ with \* in Machine::stop_sort$',
     # A going back is always the first of `waiting`, and the loop's own arm
     # for it sets `now` to the same sort before anything reads it.
-    'rows\.rs:2155:28: replace match guard first\.came == Came::Back with false in Machine::stop_sort$',
+    'rows\.rs:2256:28: replace match guard first\.came == Came::Back with false in Machine::stop_sort$',
     # While a view's opening waits nothing has landed, so the rows on screen
     # and those before the opening are both unsorted.
-    'rows\.rs:2156:28: replace match guard first\.came == Came::Opened with false in Machine::stop_sort$',
+    'rows\.rs:2257:28: replace match guard first\.came == Came::Opened with false in Machine::stop_sort$',
     # From `index * 1` the column itself is looked at too, and it has
     # nothing said of it (`said[index].is_none()`, the line above).
     'written\.rs:280:27: replace \+ with \* in Written::of$',

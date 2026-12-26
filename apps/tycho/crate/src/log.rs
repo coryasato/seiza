@@ -583,13 +583,24 @@ impl Log {
     /// **What was kept of the arrangement is given there too,** as it was
     /// to the view (`Opening::settle_spread`), or going back would lose
     /// it: the order and the pin, where they name a spread column, and the
-    /// one column shown while there was no other, hidden.
+    /// one column shown while there was no other, hidden. **So are the
+    /// filters and the sort that name one** (`crate::rows::Rows::take_spread`,
+    /// the rule the view's rows take them by), which are the answer: what
+    /// the view's rows are told of (`crate::rows::Event::Spread`), none
+    /// where nothing kept names one.
     pub fn spread(
         &mut self,
         view: ViewId,
         landed: &crate::view::ViewState,
         spread: &crate::view::ViewState,
-    ) {
+    ) -> Option<(crate::filter::Filters, Option<crate::filter::SortView>)> {
+        let given: crate::filter::Filters = spread
+            .filters
+            .iter()
+            .filter(|filter| !landed.filters.contains(filter))
+            .cloned()
+            .collect();
+        let sort = spread.sort.clone().filter(|_| spread.sort != landed.sort);
         let arranged = |state: &crate::view::ViewState| -> (Vec<String>, usize) {
             let names = state.columns.iter().map(|column| column.name.clone());
             (names.collect(), state.pinned)
@@ -637,11 +648,16 @@ impl Log {
                 state.pinned = spread.pinned;
             }
             state.of.clone_from(&spread.of);
+            let mut rows = crate::rows::Rows::of(state);
+            rows.take_spread(&given, sort.as_ref());
+            state.filters = rows.filters;
+            state.sort = rows.sort;
             changed = true;
         }
         if changed {
             self.changed();
         }
+        (!given.is_empty() || sort.is_some()).then_some((given, sort))
     }
 
     /// The entries `ids` asked for a filter that couldn't be built: each

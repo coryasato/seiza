@@ -1674,9 +1674,11 @@ impl Workbench {
     /// count it opened with, then a column a value), its state the values
     /// chosen and the row keys' count, so a pivot made again reads
     /// nothing; and the task its peak, which counts the cells. The rows'
-    /// machine is told nothing: it builds nothing while a task makes its
-    /// view's rows. `Err(None)` for a task no longer the one running (a
-    /// stop's answer); `Err(Some(why))` where the columns can't be made.
+    /// machine is told the filters and the sort a kept or linked pivot was
+    /// written with that name a spread column (`rows::Event::Spread`), and
+    /// builds them once the task has made its rows. `Err(None)` for a task no
+    /// longer the one running (a stop's answer); `Err(Some(why))` where the
+    /// columns can't be made.
     fn spread_read(
         &mut self,
         id: TaskId,
@@ -1737,7 +1739,11 @@ impl Workbench {
             calls.apply(table, cx);
         });
         if let (Some(landed), Some(state)) = (landed, state) {
-            self.log.spread(view, &landed, &state);
+            // Its entries first, then its rows, which name them.
+            if let Some((filters, sort)) = self.log.spread(view, &landed, &state) {
+                let given = crate::rows::Event::Spread { filters, sort };
+                self.rows_event(view, given, cx);
+            }
         }
         // Another tab's version of it, waiting for its values: taken now.
         self.kept_retry_soon(cx);
