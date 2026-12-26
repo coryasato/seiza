@@ -1706,6 +1706,7 @@ impl Workbench {
         // were known: given them as they open, or going back draws them at
         // their kinds' widths (`Controller::restore`).
         let spread = controller.spread(&columns, labels, grouping.clone());
+        let landed = spread.then(|| controller.view());
         // A filter or the sort on a label that's gone refuses it, as a
         // column the file lacks does: its rows aren't made, its kept
         // version left as it was until it's closed.
@@ -1735,8 +1736,8 @@ impl Workbench {
             table.delegate_mut().view_mut().set_columns(names);
             calls.apply(table, cx);
         });
-        if let Some(state) = state {
-            self.log.spread(view, &state);
+        if let (Some(landed), Some(state)) = (landed, state) {
+            self.log.spread(view, &landed, &state);
         }
         // Another tab's version of it, waiting for its values: taken now.
         self.kept_retry_soon(cx);

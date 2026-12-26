@@ -352,6 +352,20 @@ fn a_link_past_the_limit_is_refused_before_it_is_made() {
         NoLink::TooLong { chars: 12_345 }.to_string(),
         "This view is too large for a link: 12,345 characters, and a link holds 2,000."
     );
+    assert_eq!(
+        NoLink::TooLong { chars: 123_456 }.to_string(),
+        "This view is too large for a link: 123,456 characters, and a link holds 2,000."
+    );
+    // At the limit exactly it's a link; a character past, none.
+    let page = |len: usize| format!("{PAGE}{}", "p".repeat(len - alone.len()));
+    let whole = link(&page(LINK_MOST), None, &written).unwrap();
+    assert_eq!(whole.len(), LINK_MOST);
+    assert_eq!(
+        link(&page(LINK_MOST + 1), None, &written),
+        Err(NoLink::TooLong {
+            chars: LINK_MOST + 1
+        })
+    );
     // A long address leaves a view less room.
     let long = Address::parse(&format!(
         "https://data.example.org/{}.parquet",

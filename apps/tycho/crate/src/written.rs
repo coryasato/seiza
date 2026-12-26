@@ -966,12 +966,14 @@ impl Opening {
             }
         };
         let mut hidden = 0;
+        let mut before = Vec::new();
         for column in &settings.columns {
             let Some(at) = take(&column.name, &mut taken)? else {
                 continue;
             };
             hidden += usize::from(column.hidden);
             if !mine(at) {
+                before.extend(column.hidden.then_some(at));
                 continue;
             }
             let numbers = matches!(Kind::of(&columns[at]), Kind::Number);
@@ -980,6 +982,16 @@ impl Opening {
         }
         if spread.is_none() && !waiting && !columns.is_empty() && hidden == columns.len() {
             return Err(Misfit::AllHidden);
+        }
+        // A pivot's keys and its count, all written as hidden, opened with
+        // the last of them shown, since a table shows one column at least:
+        // hidden now, its spread beside it, unless the visitor has shown
+        // another meanwhile.
+        if let Some((&last, others)) = before.split_last()
+            && Some(before.len()) == spread
+            && others.iter().all(|&at| settled.is_hidden(at))
+        {
+            settled.set_column(last, None, None, true);
         }
         if !settings.order.is_empty() || settings.pinned.is_some() {
             let mut placed = vec![false; columns.len()];

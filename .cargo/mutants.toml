@@ -45,4 +45,15 @@ exclude_re = [
     # While a view's opening waits nothing has landed, so the rows on screen
     # and those before the opening are both unsorted.
     'rows\.rs:2156:28: replace match guard first\.came == Came::Opened with false in Machine::stop_sort$',
+    # From `index * 1` the column itself is looked at too, and it has
+    # nothing said of it (`said[index].is_none()`, the line above).
+    'written\.rs:280:27: replace \+ with \* in Written::of$',
+    # An order holds each column once, so no two side by side are equal.
+    'written\.rs:299:68: replace < with <= in Written::of$',
+    # `Filter::sql`, two lines down, refuses a period its column doesn't
+    # take first of all, in the same words.
+    'written\.rs:710:25: replace match guard !period\.takes\(column\) with false in made_one$',
+    # The bytes of a group are shifted to places of their own, so no bit is
+    # set twice.
+    'written/address\.rs:192:19: replace \| with \^ in base64url$',
 ]

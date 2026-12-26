@@ -2627,3 +2627,14 @@ Results: no results note (Tycho records no measurements); the counts are in the 
 - **The two sessions planned were one.** The mutants' count set the plan, and what a session costs is what lived in kinds, not in number: 138 came to 13 cases.
 
 Results: no results note (Tycho records no measurements); the counts are in the plan's F1 to F4.
+
+## M43 part G, the link's two modules: their mutants (2026-12-25)
+
+**Surprises:**
+- **The one fault was found by guessing what would live.** Reading the mutants' list before the run, the guard against a view with every column hidden had no case where a pivot's values weren't read yet. Writing that case showed the pivot coming back with its count shown. No mutant pointed at it: a mutation run asks whether the tests hold what the code does, not whether that's right.
+- **A guard elsewhere swallowed it.** `Controller::set_column` leaves the last column shown and says nothing, right for a press, so a state applied column by column lost a hidden flag with no error. The model test couldn't see it either: it holds that a state opens and what its SQL names, not that a pivot comes back as it was.
+- **The fix was right in the view and missing in its log.** What a pivot is given as its values land goes to its controller; its opening's entry was written before, so `undo` brought the count back, as it had always lost a kept order. The code review found it. Following the same path to the rows' machine showed it's told nothing either: a kept pivot's filter on a spread column comes back unapplied (the plan's "Bugs"). Something given to a view late has three places to reach: its controller, its log, and its rows.
+- **Reading first saved a run.** The fix moved every mutant below it, which after the first pass would have cost that pass again.
+- **Little lived:** 7 of 236, 4 of them equivalent, though three cases went in before `written.rs`' first pass and closed some unseen.
+
+Results: no results note (Tycho records no measurements); the counts are in the plan's Part G.

@@ -601,6 +601,15 @@ fn a_kept_view_holds_its_id_its_time_and_what_its_name_is() {
                 .replace(r#""v":1,"#, r#""v":1,"renamed":true,"#),
             From::Link,
         ),
+        // Its id alone, and its time alone.
+        (
+            linked.text().replace(r#""v":1,"#, r#""v":1,"id":"k7-2","#),
+            From::Link,
+        ),
+        (
+            linked.text().replace(r#""v":1,"#, r#""v":1,"at":5,"#),
+            From::Link,
+        ),
         // The tab that changed it last is a kept view's alone, and an id.
         (
             linked.text().replace(r#""v":1,"#, r#""v":1,"by":"t1","#),
@@ -1661,4 +1670,156 @@ fn a_view_past_the_cap_has_no_link_however_short_it_packs() {
     );
     assert_eq!(read(&written.text(), From::Link), Err(Unread::TooLarge));
     assert!(Written::linked(&plain(), None).fits());
+}
+
+#[test]
+fn a_pivot_with_its_keys_and_its_count_hidden_reads_back_with_both_hidden() {
+    let mut pivot = pivot_opened(by_country_across_orbit(), &file(), WIDE, &orbits());
+    pivot.hide(0).unwrap();
+    pivot.hide(1).unwrap();
+    let text = reads_back(&pivot);
+    assert!(
+        text.contains(r#"[{"name":"country","hidden":true},{"name":"count","hidden":true}]"#),
+        "{text}"
+    );
+
+    // A table shows one column at least: until its values are read, the
+    // count.
+    let written = Written::linked(&pivot, None);
+    let opening = written.over(&file()).unwrap();
+    let mut view = opening.made(source());
+    view.fit_to_table(room(WIDE));
+    opening.settle(&mut view).unwrap();
+    assert_eq!((view.is_hidden(0), view.is_hidden(1)), (true, false));
+    // A key shown meanwhile is the visitor's: both stay as they left them.
+    view.show(0).unwrap();
+    let Some(Of::Grouping(grouping)) = &opening.of else {
+        panic!("not a grouping");
+    };
+    spread(&mut view, &mut grouping.clone(), &file(), &orbits());
+    opening.settle_spread(&mut view).unwrap();
+    assert_eq!((view.is_hidden(0), view.is_hidden(1)), (false, false));
+
+    // Where every value it has now was hidden too, the count stays shown.
+    let mut one_left = pivot.clone();
+    for (at, info) in pivot.columns().iter().enumerate().skip(2) {
+        if info.name != "MEO" {
+            one_left.hide(at).unwrap();
+        }
+    }
+    let gone = ValuesRead {
+        values: vec![("LEO".into(), 900), ("GEO".into(), 80)],
+        nulls: 0,
+        of: 2,
+        groups: 40,
+    };
+    let view = opened(&Written::linked(&one_left, None), &file(), WIDE, &gone).unwrap();
+    assert_eq!((view.shown(), view.is_hidden(1)), (1, false));
+}
+
+#[test]
+fn a_pivot_with_nothing_pinned_and_no_sort_reads_back_so() {
+    // Its pin taken off moves nothing: a pin of none, and no order.
+    let mut pivot = pivot_opened(by_country_across_orbit(), &file(), WIDE, &orbits());
+    pivot.unpin(1).unwrap();
+    pivot.unpin(0).unwrap();
+    pivot.set_sort(None);
+    let text = reads_back(&pivot);
+    assert!(text.contains(r#""pinned":0"#), "{text}");
+    assert!(!text.contains("order") && !text.contains("sort"), "{text}");
+
+    // Sorted by the visitor while its values are read, it stays sorted.
+    let opening = Written::linked(&pivot, None).over(&file()).unwrap();
+    let mut view = opening.made(source());
+    view.fit_to_table(room(WIDE));
+    opening.settle(&mut view).unwrap();
+    assert_eq!(view.sort(), None);
+    view.set_sort(Some((0, Direction::Asc)));
+    let Some(Of::Grouping(grouping)) = &opening.of else {
+        panic!("not a grouping");
+    };
+    spread(&mut view, &mut grouping.clone(), &file(), &orbits());
+    opening.settle_spread(&mut view).unwrap();
+    assert_eq!(view.sort(), Some((0, Direction::Asc)));
+}
+
+#[test]
+fn a_kept_views_time_has_a_bound() {
+    let written = |at: u64| Written::kept(&plain(), &named("a"), "k1", at).text();
+    assert_eq!(AT_MOST, 9_007_199_254_740_992);
+    assert!(read(&written(AT_MOST), From::Kept).is_ok());
+    assert_eq!(
+        read(&written(AT_MOST + 1), From::Kept),
+        Err(Unread::Unreadable(Why::Stamp))
+    );
+}
+
+#[test]
+fn going_back_to_a_kept_pivots_opening_gives_the_arrangement_it_was_kept_with() {
+    use crate::log::{Log, Origin};
+
+    // `written` opened as a kept pivot is, `meanwhile` done to it while its
+    // values are read, each state logged; then each entry gone back to.
+    let gone_back = |written: &Written, meanwhile: &dyn Fn(&mut Controller)| {
+        let opening = written.over(&file()).unwrap();
+        let mut view = opening.made(source());
+        view.fit_to_table(room(WIDE));
+        opening.settle(&mut view).unwrap();
+        let mut log = Log::default();
+        log.start(ALL_ROWS, view.view(), Origin::Device);
+        meanwhile(&mut view);
+        log.start(ALL_ROWS, view.view(), Origin::Device);
+        let Some(Of::Grouping(grouping)) = &opening.of else {
+            panic!("not a grouping");
+        };
+        spread(&mut view, &mut grouping.clone(), &file(), &orbits());
+        let landed = view.view();
+        opening.settle_spread(&mut view).unwrap();
+        log.spread(ALL_ROWS, &landed, &view.view());
+        let back = |at: usize| {
+            let mut back = view.clone();
+            back.restore(log.entries()[at].view.as_ref().unwrap())
+                .unwrap();
+            back
+        };
+        (back(0), back(1), view.clone())
+    };
+
+    // Its keys and its count hidden: the count too, back at its opening.
+    let mut hidden = pivot_opened(by_country_across_orbit(), &file(), WIDE, &orbits());
+    hidden.hide(0).unwrap();
+    hidden.hide(1).unwrap();
+    let written = Written::linked(&hidden, None);
+    let (opening, _, view) = gone_back(&written, &|_| {});
+    assert_eq!(view, hidden);
+    assert_eq!(opening, hidden);
+    // The key shown meanwhile is the visitor's, there and since.
+    let (_, shown, view) = gone_back(&written, &|view| view.show(0).unwrap());
+    assert_eq!((view.is_hidden(0), view.is_hidden(1)), (false, false));
+    assert_eq!((shown.is_hidden(0), shown.is_hidden(1)), (false, false));
+
+    // A spread column dragged to the front and pinned: there still.
+    let mut moved = pivot_opened(by_country_across_orbit(), &file(), WIDE, &orbits());
+    moved.set_order(&[3, 0, 1], 1);
+    let written = Written::linked(&moved, None);
+    let (opening, _, view) = gone_back(&written, &|_| {});
+    assert_eq!(view, moved);
+    assert_eq!((opening.order(), opening.pinned()), (moved.order(), 1));
+    // Arranged by the visitor meanwhile: the kept order is given over
+    // theirs, in the view and in each entry alike.
+    let (opening, arranged, view) = gone_back(&written, &|view| view.set_order(&[1, 0], 2));
+    for back in [&opening, &arranged, &view] {
+        assert_eq!((back.order(), back.pinned()), (moved.order(), 1));
+    }
+    // A kept order that names no spread column is given as the view opens
+    // and not again, so what the visitor arranged since stays.
+    let plain_order = Written::linked(
+        &pivot_opened(by_country_across_orbit(), &file(), WIDE, &orbits()),
+        None,
+    );
+    let (opening, arranged, view) = gone_back(&plain_order, &|view| view.set_order(&[1, 0], 1));
+    assert_eq!((&opening.order()[..2], opening.pinned()), (&[0, 1][..], 2));
+    for back in [&arranged, &view] {
+        assert_eq!((&back.order()[..2], back.pinned()), (&[1, 0][..], 1));
+    }
 }

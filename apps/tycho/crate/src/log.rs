@@ -571,15 +571,30 @@ impl Log {
         }
     }
 
-    /// A pivot's spread columns, read after its view opened (`spread`,
-    /// its controller's state once they're in): each of `view`'s entries
-    /// written before them gains the columns it doesn't name, as they
-    /// opened (their widths and formats), so going back to its opening
-    /// draws them as they opened rather than at their kinds' widths. Its
-    /// `of` too, the grouping with its values, so the entry's state says
-    /// what the view is; going back keeps the controller's own
-    /// (`Controller::restore`).
-    pub fn spread(&mut self, view: ViewId, spread: &crate::view::ViewState) {
+    /// A pivot's spread columns, read after its view opened (`landed`, its
+    /// controller's state as they landed; `spread`, the same once what was
+    /// kept of them was given it): each of `view`'s entries written before
+    /// them gains the columns it doesn't name, as they opened (their widths
+    /// and formats), so going back to its opening draws them as they opened
+    /// rather than at their kinds' widths. Its `of` too, the grouping with
+    /// its values, so the entry's state says what the view is; going back
+    /// keeps the controller's own (`Controller::restore`).
+    ///
+    /// **What was kept of the arrangement is given there too,** as it was
+    /// to the view (`Opening::settle_spread`), or going back would lose
+    /// it: the order and the pin, where they name a spread column, and the
+    /// one column shown while there was no other, hidden.
+    pub fn spread(
+        &mut self,
+        view: ViewId,
+        landed: &crate::view::ViewState,
+        spread: &crate::view::ViewState,
+    ) {
+        let arranged = |state: &crate::view::ViewState| -> (Vec<String>, usize) {
+            let names = state.columns.iter().map(|column| column.name.clone());
+            (names.collect(), state.pinned)
+        };
+        let rearranged = arranged(landed) != arranged(spread);
         let mut changed = false;
         for entry in self
             .entries
@@ -589,16 +604,38 @@ impl Log {
             let Some(state) = &mut entry.view else {
                 continue;
             };
+            let named = |name: &str| state.columns.iter().any(|own| own.name == name);
             let missing: Vec<_> = spread
                 .columns
                 .iter()
-                .filter(|column| !state.columns.iter().any(|own| own.name == column.name))
+                .filter(|column| !named(&column.name))
                 .cloned()
                 .collect();
             if missing.is_empty() && state.of == spread.of {
                 continue;
             }
+            let hidden_since = |name: &str| {
+                let hidden = |among: &crate::view::ViewState| {
+                    among
+                        .columns
+                        .iter()
+                        .find(|c| c.name == name)
+                        .map(|c| c.hidden)
+                };
+                hidden(landed) == Some(false) && hidden(spread) == Some(true)
+            };
+            let mut shown = state.columns.iter_mut().filter(|column| !column.hidden);
+            if let (Some(alone), None) = (shown.next(), shown.next())
+                && hidden_since(&alone.name)
+            {
+                alone.hidden = true;
+            }
             state.columns.extend(missing);
+            if rearranged {
+                let place = |name: &str| spread.columns.iter().position(|c| c.name == name);
+                state.columns.sort_by_key(|column| place(&column.name));
+                state.pinned = spread.pinned;
+            }
             state.of.clone_from(&spread.of);
             changed = true;
         }

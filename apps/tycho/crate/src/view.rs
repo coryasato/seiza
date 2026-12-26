@@ -2974,7 +2974,7 @@ mod tests {
         let mut log = crate::log::Log::default();
         log.open("launches.parquet", &opened, crate::log::Origin::Typed, 1.0);
         let entry = log.entries()[0].clone();
-        log.spread(entry.view_id, &view.view());
+        log.spread(entry.view_id, &view.view(), &view.view());
         let mut back = view.clone();
         back.restore(log.entries()[0].view.as_ref().unwrap())
             .unwrap();
