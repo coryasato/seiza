@@ -13,7 +13,7 @@ A component's or engine's work is a milestone in its own `PLAN.md` when it has o
 
 ## Plan in parts, one session each
 
-When a milestone's spec and "done when" checks are written (after its research, if it has one), split the work into Part A, Part B, … in order, each one session's worth: what it builds and the checks it closes (A1, B1, …), with the research and spec as Part A when the milestone opens with research. Each part ends with its results note (if it measured, from `docs/templates/app/perf/results-note.md`) and a `docs/LESSONS.md` entry; the milestone closes after the last. A part that a measurement shows is needed (a fix, a path a check asked for) is specced and inserted before the close. The tall table's `docs/milestones.md` has worked examples.
+When a milestone's spec and "done when" checks are written (after its research, if it has one), split the work into Part A, Part B, … in order, each one session's worth: what it builds and the checks it closes (A1, B1, …), with the research and spec as Part A when the milestone opens with research. Each part ends with its results note (if it measured, from `docs/templates/app/perf/results-note.md`) and a `docs/LESSONS.md` entry; a part of Tycho's that changed its crate's Rust also runs the mutants of its own diff, after its code review (`apps/tycho/perf/CLAUDE.md`, "Mutation testing, by hand"). The milestone closes after the last. A part that a measurement shows is needed (a fix, a path a check asked for) is specced and inserted before the close. The tall table's `docs/milestones.md` has worked examples.
 
 ## Close
 

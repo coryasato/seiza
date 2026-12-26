@@ -70,10 +70,10 @@ What's next for Tycho: milestone status, the next milestone's "done when" checks
 | M40 | Export as JSONL: a view written as JSONL, beside CSV and Parquet, every value in its own digits | Done 2026-12-22 |
 | M41 | Compressed JSONL and CSV files: a `.jsonl.gz` or a `.csv.gz` opened as the file inside it is, a chunk at a time | Done 2026-12-23 |
 | M42 | The sweep by hand, and a messy file: the whole app used as its people would, over odd values among others, by Claude and then by the owner, and what it found fixed | Done 2026-12-25 |
-| M43 | Mutation testing, a module a session: small changes made to the modules a fault would cost most in, each noticed by a test or named as changing nothing | Open, 2026-12-25: Parts A to F done, and two of Part G's three sessions; the four bugs before G5 settled 2026-12-26; next, G5 and the close |
+| M43 | Mutation testing, a module a session: small changes made to the modules a fault would cost most in, each noticed by a test or named as changing nothing | Done 2026-12-26 |
 | Later | The roadmap below, in order | Each item becomes a milestone when it's opened |
 
-**Closing a milestone:** every "done when" check passes; new decisions are in `docs/DECISIONS.md`; a `docs/LESSONS.md` entry is written; and the milestone's spec and evidence move from here to the end of `docs/milestones.md`, leaving one row above. Tycho records no measurements (root `docs/DECISIONS.md`, "Measurement protocol", 2026-11-17); what it still checks is in M11.
+**Closing a milestone:** every "done when" check passes; every part that changed the crate's Rust has its diff's mutants counted under it, none left alive unanswered (`perf/CLAUDE.md`, "Mutation testing, by hand"); new decisions are in `docs/DECISIONS.md`; a `docs/LESSONS.md` entry is written; and the milestone's spec and evidence move from here to the end of `docs/milestones.md`, leaving one row above. Tycho records no measurements (root `docs/DECISIONS.md`, "Measurement protocol", 2026-11-17); what it still checks is in M11.
 
 **Waiting on** (features of a component or engine Tycho needs; only that crate's `PLAN.md` builds them, the session that closes one flips its row to *Ready*, and a row leaves when the milestone that adopts it closes):
 
@@ -89,102 +89,7 @@ What's next for Tycho: milestone status, the next milestone's "done when" checks
 
 ## Active milestone
 
-### M43: Mutation testing, a module a session
-
-Opened 2026-12-25 from the roadmap's head. Planned in seven parts, ten sessions to start with: a module a session, the groupings in two (they took one), four modules written since the list was made in two, and the close. A part whose survivors are too many for its session takes a second, named in its header. Each session's run is one heavy job, and nothing else builds the workspace or commits from its checkout meanwhile ("Bugs", below, on the shared machine).
-
-**What it is:** `cargo mutants` changes a module one small edit at a time (a comparison turned, a function's answer replaced) and runs the tests. A change no test notices is a gap: a test is written for it, or it's named as one that can't alter what the module does. Proposed by the owner, 2026-12-14, a module a session in place of one long run, so the fixes land beside what found them (`docs/DECISIONS.md`, "Perf tooling and budgets", 2026-12-14; after the sweep, "Scope", 2026-12-23).
-
-**The modules, in this order** (mutants as `--list` counts them, 2026-12-25):
-
-| Part | Module (`crate/src/`) | Mutants | What a survivor could mean |
-|---|---|---|---|
-| A | `consent.rs`, the ledger | 143 | A remote read past the line with nothing asked |
-| B | `rows.rs`, a view's rows | 477 | Rows that aren't the view's, or a wait that never ends |
-| C | `export/machine.rs`, an export's life | 207 | An export settled twice, or never |
-| D | `fetch.rs`, a remote read's figures | 131 | A figure Tycho shows wrong unseen |
-| E | `filter.rs` | 390 | A filter that keeps the wrong rows |
-| F | `group.rs` | 618 | A wrong total, or a group's rows that aren't its own |
-| G | `written.rs`, and in `written/`, `address.rs`, `merge.rs`, and `entry.rs` | 166, 67, 158, and 121 | A link's view taken in unchecked; a kept view lost between two tabs, or at the caps |
-
-`recovery.rs` was run whole on 2026-12-14 (42, none lived) and hasn't changed since. Part G was added by the owner at the opening (`docs/DECISIONS.md`, "Scope", 2026-12-25).
-
-**How a session runs:** in two passes, the module's own tests and then what lived against the whole suite, by the commands in `perf/CLAUDE.md`, "Mutation testing, by hand", which also says how a stopped run is undone and gone on with.
-
-- **Before a session's first mutation run, tell the owner its estimated time:** each pass and the whole session, reckoned from that module's mutants, a rebuild and its tests timed that day, and what the sessions before it took a mutant.
-- **The results stay in `target/mutants/`** (gitignored), one folder a module, so a stopped run or a part's second session goes on from them with `--iterate`. A run of anything else (one mutant tried alone) takes another `-o`: a run without `--iterate` drops the caught list.
-- **It starts from a clean tree,** and ends with a search of the module for `changed by cargo-mutants`.
-- **A mutant's name holds its line and column,** so a fault's fix makes every mutant below it a new one. After such a fix the first pass is run again from the start, into an empty folder, and asks about a code review first if it will pass 20 minutes; on code already reviewed it starts without asking (root `CLAUDE.md`, "Working agreements").
-
-**What the passes should take,** from Parts A to F: the first, copies included, took 43 minutes for F's 618, 36 for B's 477 (4.5 s a mutant, three at a time), 29 for E's 390, 17 for C's 207, and 13 for D's 131: about 40 for G's four, more where a module's own tests are slow. The tests are written while it runs. The module's own tests over what lived, about 10 s each (15 minutes for F's 138, 8 for B's 50, 5 for E's 45); then the whole suite, about 19 s each over the few left.
-
-**Every part is done when,** for its module:
-
-- *1, run:* every mutant has an outcome, with the counts written here (caught, lived, timed out, doesn't compile). One that times out in both passes is read: where the mutant itself never ends, the tests have noticed it, and it's counted here as caught by the timeout; otherwise it lived.
-- *2, answered:* each that lived in the second pass is one of three:
-  - *killed* by a new test, seen caught in the pass run again, the tests passing without it;
-  - *equivalent,* a change that can't alter what the module does;
-  - *caught outside `cargo test`,* by a check that needs native DuckDB (`values-check`, `group-check`, `summary-check`, `read-check`, `export-check`, `figure-check`), and only where its case can't be moved into `cargo test`, which is done wherever it needs neither a sample file nor native DuckDB. Three of a module's (all, where it has fewer) are tried: the mutant applied, the check run, and it fails, or the claim is a gap. Each is written here with its check.
-- *The last two go in `.cargo/mutants.toml`'s `exclude_re`* (made by the first session that needs it), so the next run skips them: one pattern a mutant, a comment above it with the reason or the check. A pattern names the file, the function, and the change, and the line and column too where another mutant of that function reads the same (235 of `rows.rs`' 477 share a name with another). Each is checked as it's added: `--list` shows exactly one mutant fewer. A line that has moved since brings its mutant back as one that lived, to be read again.
-- *3, a fault is a fault:* where a survivor shows the module itself is wrong, it's fixed here with its test, or put to the owner if the fix changes what a visitor sees.
-- *4, closed:* the pass run again lists none that lived; `just tycho lint` and `cargo test -p tycho` pass; a `docs/LESSONS.md` entry is written.
-
-**Not in it:** the rest of the crate, which G5's proposal would hold from here on; the page's TypeScript and the engine; the workbench's files, whose behavior the browser checks hold.
-
-### Part A: the ledger (one session: A1 to A5)
-
-- [x] **A1 to A4,** as above, over `consent.rs`, its own tests `consent`: the only part whose first pass runs the ledger's model. **Passed 2026-12-25.** *Run:* 143 mutants, 125 caught, 18 that don't compile, none timed out and none left alive. Pass 1 caught 110 and 15 lived; the whole suite caught 9 of those (`granted` and `allowed`, by the table's tests); the last 6 were gaps. *Answered:* all 6 killed by four new cases (`consent/tests.rs`), seen caught in the pass run again: `remote` as always true or false, and a closed file still held as remote (`a_closed_file_leaves_none_remote`); `revoke` dropping every ask but its own (`a_press_that_runs_nothing_ends_its_own_ask_alone`); a page of no groups costing the whole file before the footer (`a_page_of_no_groups_reads_before_the_footer`); and "Scroll freely" on an unfiltered view, asked again, showing what was allowed in place of what is left (`scroll_freely_shows_what_an_unfiltered_view_has_left`). None equivalent and none left to a check outside `cargo test`, so `.cargo/mutants.toml` isn't made yet. *Faults:* none; `consent.rs` is unchanged. The ledger's model now names an unfiltered view's groups as the table does (`Groups::Every`), which it never had.
-- [x] **A5. The two passes proven, and written down. Passed 2026-12-25.** Pass 2 ran pass 1's 15 survivors and nothing else, the two lists compared by name from the tool's own output; no timeout was there to be carried. On the ledger's own tests: a run killed outright mid-mutant left the mutant in `consent.rs`, `patch -R` with its saved diff put the file back as committed, and `--iterate` went on without the one already caught; a run stopped by a plain `kill` put the file back itself. A pattern by name alone dropped 7 of `Consent::answer`'s, and with the line and column exactly one. `perf/CLAUDE.md`, "Mutation testing, by hand", holds the two passes, the times, the patterns, and the stopped run.
-
-### Part B: a view's rows (one session: B1 to B4)
-
-- [x] **B1 to B4,** over `rows.rs`, its own tests `rows::`. **Passed 2026-12-25,** but for one mutant the tool can't be told to skip (below). *Run:* 477 mutants, 445 caught, 25 that don't compile, none timed out, 7 left alive, all equivalent. Pass 1 caught 402 and 50 lived. The new tests were written while it ran, so the second pass ran with them in: 42 of the 50 caught by them, `Rows::of` by the log's tests in the whole suite, and 7 lived there too.
-  - *Killed,* by 26 new cases (`rows/tests.rs`, `rows/tests/recovering.rs`), 42 mutants: what a reader of the machine is told (`making`, `sort_waits`, `counted`); a view just made building before it's shown; a refusal's line cleared by a Stop; a Stop of one filter whose step did more, or whose going leaves the filters on screen; a sort's Stop over a going back, a filter typed after it, or a sort cleared; a sort refused over a going back; a going back refused again from another entry; a stop of DuckDB with a step's build, or none, blamed while rows are built again; and a read again's count, and the opening it makes wait.
-  - *Equivalent,* 7: at `reread` 1514, `sort_gone` 1901, `back_refused` 1985 and 1998, and `stop_sort` 2141, 2155, and 2156, each with its reason in `.cargo/mutants.toml`. Two follow from the code beside them; what the other five rest on was asserted in the module for a run of the model (48,000 seeds, and 24,000 more that counted each place reached), and taken out again. Six are skipped by a pattern, each seen to drop one mutant. **`back_refused`'s 1998 lives in every run:** cargo-mutants 27.1.0 matches no "delete field" mutant against `exclude_re`, so the file names it in a comment.
-  - *The 13 that lived on 2026-12-14:* `counting`'s `||` is caught by a test written since; `view`'s `parked`, both of `making`'s, and those of `sort_waits` and `counted` lived again in pass 1, and are killed by the new cases.
-  - *Caught only outside `cargo test`:* none. *Faults:* none; `rows.rs` is unchanged.
-
-### Part C: the export's machine (one session: C1 to C4)
-
-- [x] **C1 to C4,** over `export/machine.rs`, its own tests `export::machine`. **Passed 2026-12-25.** *Run:* 207 mutants, 190 caught, 16 that don't compile, none timed out, 1 left alive, equivalent. Pass 1 caught 168 and 23 lived; the new tests caught 22 of those in the pass run again over the module's own tests, so nothing was left for the whole suite.
-  - *Killed,* by 7 new cases and a line in an eighth (`export/machine/tests.rs`), 22 mutants: what a reader of the machine is told (`name`, `entry`, `holds_turn`, `copying`, `writing_views`, and the estimates' `reading`); a throw while the save dialog is open, as its task is queued, or while its view's sort is held, and a Stop during that hold; the bytes of a file built in DuckDB's memory, which has none to say; two such files under one name; which export DuckDB's stop names; and an export's end, `Saved` or `HandedOver`, and that it ends once.
-  - *Equivalent,* 1: at `running` 742, the bytes last read of a file built in memory, which nothing reads after. Its reason is in `.cargo/mutants.toml`, its pattern seen to drop one mutant.
-  - *Caught only outside `cargo test`:* none. *Faults:* none; `export/machine.rs` is unchanged.
-
-### Part D: the figures (one session: D1 to D4)
-
-- [x] **D1 to D4,** over `fetch.rs`, its own tests `fetch::tests` (`fetch` alone matches three other modules' tests too). **Passed 2026-12-25.** *Run:* 131 mutants, 129 caught, one of them by the timeout, 2 that don't compile, none left alive. Pass 1 caught 107 and 21 lived; the new tests caught all 21 in the pass run again over the module's own tests, so nothing was left for the whole suite. The timeout, in both passes, is `groups_of` 383, `at += 1` as `at *= 1`: `at` stays 0 and the loop never ends.
-  - *Killed,* by 6 new cases and a line in a seventh (`fetch/tests.rs`), 21 mutants: `STEP_START` as 0, a whole-column step's 4 MiB; the footer's question (`layout_sql`) and its answer read into the layout (`Layout::read`), a file's chunks kept together by row group and `unplaced` with them; all ten of `uniform_rows`; a step over row groups that don't touch, read as a run each; rows past the last group; and a gap of the read-ahead's window exactly, in the figure (`groups`) and in the groups counted (`bridged`).
-  - *Equivalent:* none. *Caught only outside `cargo test`:* none, so `figure-check` wasn't run. *Faults:* none; `fetch.rs` is unchanged.
-
-### Part E: the filters (one session: E1 to E4)
-
-- [x] **E1 to E4,** over `filter.rs`, its own tests `filter` (which match other modules' tests of filters too, 91 before the new ones). **Passed 2026-12-25.** *Run:* 390 mutants, 359 caught, 29 that don't compile, none timed out, 2 left alive, both equivalent. Pass 1 caught 316 and 45 lived; the new tests caught 43 of those in the pass run again over the module's own tests, and the last 2 lived over the whole suite too.
-  - *Killed,* by 13 new cases (`filter.rs`' own tests), 43 mutants: a comparison's words over times, and a sort's; a sort's SQL (`order_sql`), and NaN left out (`without_nan`) or spelled (`normal`) only of floats; a date alone as its whole day (`whole_day`), and the last days of a `TIMESTAMP_NS`; the edges of what `Time::read` takes (1900 and 2000, the years DuckDB holds whole, `02024`, `+1`, `10:5`, 1 BC); a number's 38th digit and 39th, and a whole number past a float's kept as a number; a value too near zero for a `FLOAT`; `-0.0` as `0.0`; filters hashed apart; filters with no value, one, and several told apart; the columns filtered; and a list of exactly three.
-  - *Equivalent,* 2: at `time_literal` 1079 and 1080, a `TIMESTAMP_NS`'s first and last moment, already written as what replaces it. Their reasons are in `.cargo/mutants.toml`, each pattern seen to drop one mutant.
-  - *Caught only outside `cargo test`:* none, so `values-check` wasn't run: what lived in SQL is text a case can hold. *Faults:* none; `filter.rs`' code is unchanged.
-
-### Part F: the groupings (one session: F1 to F4)
-
-- [x] **F1 to F4,** over `group.rs`, its own tests `group` (which match other modules' tests of groups too, 90 before the new ones). **Passed 2026-12-25,** in one session of the two planned: what lived was answered whole in the first. *Run:* 618 mutants, 580 caught, one of them by the timeout, 36 that don't compile, 2 left alive, both equivalent. Pass 1 caught 444 and 138 lived; the new tests caught 92 of those in the pass run again over the module's own tests, the whole suite 39 more, and the last 5 gaps were closed after it. The timeout is `unique` 2594, `n += 1` as `n *= 1`: a third column of one name never finds a free number, so the loop never ends.
-  - *Killed,* by 13 new cases in `group.rs`' own tests and lines in three others (two of them `command/plan.rs`'), 97 mutants: the calendar under a period's label and a pivot value's start (a day at a time over 800 years, texts one character off a date, a week in the year beside its date's); a summary's type, and `count(col)` counting NaN; which values can have a pivot's column, and what they're read and compared as; a pivot with every value shown, or as many as it takes; the totals' SQL whole, folded and from the rows, and its answers read (`Folded::read`, `totals_read`); an infinite largest cell; a third column of one name; `duplicates_sql` with no share; `123456` as `123,456`; and a cell with no rows, or a group's, given no foot.
-  - *Killed by the whole suite,* 39 that lived in the module's own tests: the cell's menu, by `command/plan.rs`' tests, and a pivot's name and chip, by the plan's and the frame's.
-  - *Equivalent,* 2: at `Period::label` 231 and 234, a week-year of 1 from a BC date, and one of 0 from another year's: no week crosses there, which `a_week_is_drawn_by_its_own_year` holds. Their reasons are in `.cargo/mutants.toml`, each pattern seen to drop one mutant.
-  - *Caught only outside `cargo test`:* none, so `group-check` and `values-check` weren't run: what lived in SQL is text a case can hold. *Faults:* none; `group.rs`' code is unchanged.
-
-### Part G: a view written down, and the close (three sessions: G1 to G4 for the link's two modules, then for the kept views' two, then G5 and the close)
-
-- [x] **G1 to G4 over what reads a link,** a run each: `written.rs`, its own tests `written::tests` and `written::model`, and `written/address.rs`, its own `written::address`. **Passed 2026-12-25,** with a fault found and fixed. *Run, `written.rs`:* 169 mutants (166, and 3 the fix added), 149 caught, 16 that don't compile, one timed out and counted as caught, 3 left alive, all equivalent. *Run, `written/address.rs`:* 67, 64 caught, 2 that don't compile, none timed out, 1 left alive, equivalent. Pass 1 took 16 and 9 minutes, and 4 and 3 lived; the 3 gaps among those are caught in the pass run again, over the whole suite. The timeout, in both passes, is `Written::of` 300, `run -= 1` as `run /= 1`: `run` stays and the loop never ends.
-  - *A fault, fixed* (`Opening::apply`): a pivot with its keys and its count all hidden, kept or in a link, came back with the count shown. A table shows one column at least, so the last of them stayed shown until the pivot's values were read, and nothing hid it then. It's hidden now once the spread is there, unless the visitor has shown another meanwhile. Going back to its opening keeps it hidden, and keeps a kept order or pin that names a spread column, which was lost there before (`Log::spread`, found by the code review of the fix). `just tycho kept` and `just tycho group` pass on the release build in the three browsers. Found by reading what could live before pass 1 ran, not by a mutant, and fixed before `written.rs`' first pass, so that ran once.
-  - *Killed,* by lines in two cases, 3 mutants: a link holding an id alone or a time alone (`read_value` 475); a link of exactly 2,000 characters; and a count of six digits, `123,456`. Three new cases (`written/tests.rs`), written before pass 1: the fault's; a pivot with nothing pinned and no sort, and one sorted while its values are read; and a kept view's time at its bound.
-  - *Equivalent,* 4: at `Written::of` 280 and 299, `made_one` 710, and `base64url` 192 of `written/address.rs`. Their reasons are in `.cargo/mutants.toml`, each pattern seen to drop one mutant.
-  - *Caught only outside `cargo test`:* none.
-- [x] **G1 to G4 over what is kept on the device,** a run each: `written/merge.rs`, its own tests `written::merge`, and `written/entry.rs`, its own `written::entry`. **Passed 2026-12-26,** with a fault found and fixed. *Run, `written/merge.rs`:* 154 mutants (158, and 4 the fix took away with the guards it made needless), 144 caught, 10 that don't compile, none timed out, none left alive. *Run, `written/entry.rs`:* 121, 106 caught, 14 that don't compile, none timed out, 1 left alive, equivalent. Pass 1 took 18 and 17 minutes, and 2 and 1 lived; `merge.rs`' 2 are caught in the pass run again over its own tests, `entry.rs`' 1 lived over the whole suite too.
-  - *A fault, fixed* (`Tab::see`): the view shown keeps what it shows and holds another tab's change; a stale write that put the view back as it was shown marked that older version as the one seen, so where the write that heals it then failed (storage full, or refused), it was never offered again and the change was lost from storage. It takes a third tab, or the changing tab closed. What is seen now stays what is held, and `merge` writes the held version back with nothing more to ask. Found by reading what could live; the pass over `merge.rs`, a few minutes in, was started again after it. The model has a failed write among its steps now, and holds that the next merge offers the same entry; with two tabs it can't reach this fault, which a case holds. The four models pass 100,000 seeds each from 326713656000001 but the rows', whose failure is older ("Bugs"). `just tycho kept` passes on the release build in the three browsers.
-  - *Killed,* by a case each, 2 mutants of `written/merge.rs`: a view that can't open here leaving the front only if it was there (`unopened` 494), and every close seen stored remembered by its own view (`remember` 633). Written before pass 1 from the lists: seven cases in `written/merge/tests.rs` (the fault's; a stale close under a later version seen; a close of a view storage lost; a change and a close over what is held, the clock set back; a close and a change of one time; the switch heard on with nothing to write; a close waiting through a failed write), and lines in one of `written/entry/tests.rs`' (an opening and a tombstone at the latest time, and a name no file has over a later version's view).
-  - *Equivalent,* 1: `Settings::read` 432, the version written over the one read, which can only be 1 today. A "delete field" mutant, so named in a comment in `.cargo/mutants.toml` and alive in every run.
-  - *Caught only outside `cargo test`:* none.
-- [ ] **G5. What holds new code from here on, decided by the owner** from what these runs cost. `cargo mutants --in-diff` over the diff of the bug session before it (2026-12-26: a kept view's lost sort, its line, and the rows' model's two rules) is what its cost is reckoned from. Proposed: `cargo mutants --in-diff` over a milestone's diff (`git diff <its first commit>^ > <scratch>.diff`) in every milestone's closing checks, a change to the `milestone` skill. It holds only the lines a milestone changes, so with it comes the list of modules written since 2026-12-14 that no run has covered (`written/link.rs`, `written/keep.rs`, and `written/lost.rs`; the JSON Lines and gzip readers, the chunked load, nested values, the export's newer files, `trust.rs`, `instructions.rs`, and `view_rows.rs`, moved in from the engine), for the owner to leave or to place on the roadmap.
+None. The next is the roadmap's head, "Ship the rebuild".
 
 ---
 
@@ -271,6 +176,13 @@ Built locally; production stays as deployed until its last item. The order is de
    - **Wanted:** the file opens with the columns `NY` and `ny_1`, each with its own values, as the CSV does, and the file's facts say which key `ny_1` is.
    - **To settle when it opens:** how a chunk reads the second key's values (one way, set aside in 2026-12-20: from the line's own JSON by the key's exact spelling, a second way to read a column, whose cost on a large file isn't measured); what the second column is called where the file has a key `ny_1` too; a key like this that first appears late in the file, which stops the read there today; and what "Copy as SQL" writes for such a column. An empty key and a key DuckDB can't name stay refused.
    - **When it's built,** the note goes from Share's JSONL item and the bar's preview (`export::not_reopened`), and the refusal's line from `README.md`.
+30. **The modules no mutation run has covered,** a group a session, whole, by `perf/CLAUDE.md`'s "Mutation testing, by hand": those written since the first list was made (2026-12-14), about 2,400 mutants, 4 to 5 hours of runs. In this order, the readers first, since a fault there shows a wrong value (`docs/DECISIONS.md`, "Perf tooling and budgets", 2026-12-26). Counts as of 2026-12-26:
+   - the chunked load and its readers: `chunked.rs` (243), `chunked/zipped.rs` (95), `jsonl.rs` (359), and `gzip.rs` (89);
+   - nested values: `nested.rs` (28), in `nested/`, `tree.rs` (247), `types.rs` (94), and `whole.rs` (74), and `profile/nested.rs` (58);
+   - `view_rows.rs` (409), moved in from the engine;
+   - the export's newer files: in `export/`, `jsonl.rs` (82), `texts.rs` (45), and `width.rs` (110);
+   - what is kept, and a link: in `written/`, `keep.rs` (187) and `link.rs` (42);
+   - the instructions (`instructions.rs`, 44, and `instructions/context.rs`, 115) and `trust.rs` (97).
 
 ---
 

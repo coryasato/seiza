@@ -2674,3 +2674,13 @@ Results: no results note (Tycho records no measurements); the counts are in the 
 - **A rule settled lets the next one be met.** The long run stops at its first failure, so with those two gone it went on to two more, both older (the plan's "Bugs").
 
 Results: no results note (Tycho records no measurements).
+
+## M43 part G, what holds new code, and the close (2026-12-26)
+
+**Surprises:**
+- **A list of exceptions went stale in a day.** Nine of the 15 patterns for mutants that change nothing matched nothing after the next commit, which moved their lines, and no run says a pattern matched nothing: the mutants come back as survivors at the next whole run, weeks later, their reasons to be worked out again. The part that moves a line now mends its pattern.
+- **`git diff` leaves out a new file that isn't committed,** so the run meant to hold new code would have skipped a new module and passed. `git add -N` puts it in.
+- **A milestone is too large a diff.** The last six hold as many mutants as the largest modules this milestone gave a session each. The proposal was written before anyone had counted one.
+- **The runs found gaps, and reading for them found the faults.** Some 240 gaps closed over the milestone, and no mutant showed the code itself wrong; both faults fixed were seen while reading what could live, before the run.
+
+Results: no results note (Tycho records no measurements); the counts are in `docs/milestones.md`, "M43", Part G.
