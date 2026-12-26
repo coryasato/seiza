@@ -26,7 +26,7 @@ Production runs version 1, built from the tag `tycho-v1`, whose `docs/hosting.md
 - **The two old samples in R2,** read by byte range at `/data/*` (every known asteroid, 37.7 MB, and Gaia DR3's 25 M brightest stars, 1.57 GB), with range reads kept in Cloudflare's edge cache keyed by each sample's SHA-256.
 - **The pause switch:** `just tycho pause` sets that Worker's `DATA_PAUSED`, and its `/data/*` answers 503 while the page and dropped files keep working; `just tycho resume` clears it. This tree's Worker doesn't read it.
 
-The deploy that ships the rebuild deletes both samples from R2, leaving the two bundles, and looks at the zone's WAF rules and rate limit again against the new build's requests (`PLAN.md`, "Ship the rebuild"). The owner confirms each deletion.
+The zone's rule takes the new build's paths before the deploy that ships the rebuild, and the rate limit is read again after it. Both samples, and version 1's own DuckDB bundles, leave R2 last, once the new build is checked by hand, so version 1 can be brought back until then (`PLAN.md`, "Ship the rebuild"; `DECISIONS.md`, "Hosting", 2026-12-26). The owner confirms each deletion.
 
 ## Abuse guards
 
