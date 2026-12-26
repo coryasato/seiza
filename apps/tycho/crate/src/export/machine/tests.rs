@@ -1028,6 +1028,7 @@ fn an_estimate_lands_only_for_the_key_being_read() {
     };
     assert!(estimating.ask("a"));
     assert!(!estimating.ask("a"));
+    assert!(estimating.reading(&"a") && !estimating.reading(&"b"));
     assert!(estimating.ask("b"));
     assert!(!estimating.landed("a", estimates));
     assert_eq!(estimating.known(&"a"), None);
@@ -1053,6 +1054,194 @@ fn an_estimate_being_read_gives_way_and_one_known_stays() {
     assert!(estimating.landed("a", Estimates::default()));
     assert!(!estimating.give_way());
     assert_eq!(estimating.known(&"a"), Some(Estimates::default()));
+}
+
+/// What the workbench reads of an export as it goes: its name, its entry,
+/// whether it holds its turn, whether its bytes are read, and the views
+/// Share marks as being written.
+#[test]
+fn an_export_says_where_it_is() {
+    let mut exports = Exports::new();
+    let (id, _) = press(&mut exports, true, false);
+    let machine = exports.get(id).unwrap();
+    assert_eq!((machine.name(), machine.entry()), (NAME, None));
+    assert!(!machine.holds_turn() && !machine.copying());
+    assert!(exports.writing_views().is_empty());
+    queued(&mut exports, id, 7);
+    let machine = exports.get(id).unwrap();
+    assert_eq!(machine.entry(), Some(7));
+    assert!(!machine.holds_turn());
+    assert_eq!(exports.writing_views(), [VIEW]);
+
+    let mut exports = Exports::new();
+    let id = copying(&mut exports);
+    let machine = exports.get(id).unwrap();
+    assert!(machine.holds_turn() && machine.copying());
+    // Another view's, and a second of one view's, in the views' order.
+    let of = |exports: &mut Exports, view: ViewId, entry: u32| {
+        let (id, _) = exports.press(Press {
+            view,
+            name: NAME.into(),
+            format: Format::Csv,
+            storage: true,
+            pickable: false,
+        });
+        queued(exports, id, entry);
+    };
+    of(&mut exports, VIEW + 2, 8);
+    of(&mut exports, VIEW + 1, 9);
+    of(&mut exports, VIEW, 10);
+    assert_eq!(exports.writing_views(), [VIEW, VIEW + 1, VIEW + 2]);
+    on(&mut exports, id, Event::Copied(Ok(())));
+    assert!(!exports.get(id).unwrap().copying());
+}
+
+/// A page call that throws before its task is queued answers its command
+/// with why, whichever step it threw in, and logs nothing.
+#[test]
+fn a_throw_before_it_is_queued_answers_its_command_and_logs_nothing() {
+    let dropped = [Effect::Answer(Answer::Said(
+        r#"Couldn't write "gcat-all-rows.csv": no dialog. Nothing was saved."#.into(),
+    ))];
+    let threw = || Event::Threw("no dialog".into());
+    // The save dialog open.
+    let mut exports = Exports::new();
+    let (id, _) = press(&mut exports, true, true);
+    assert_eq!(on(&mut exports, id, threw()), dropped);
+    assert!(exports.get(id).is_none());
+    // Its task asked of the queue.
+    let (id, _) = press(&mut exports, true, false);
+    assert_eq!(on(&mut exports, id, threw()), dropped);
+    assert!(exports.get(id).is_none());
+    // Its view's sort held.
+    let (id, _) = press(&mut exports, true, false);
+    on(&mut exports, id, Event::SortHeld);
+    assert_eq!(on(&mut exports, id, threw()), dropped);
+    assert!(exports.get(id).is_none());
+}
+
+/// Stopped, or its file closed, while its view's sort is held, it's
+/// dropped there: it isn't queued once the hold ends.
+#[test]
+fn a_stop_or_another_file_during_its_sort_hold_drops_it() {
+    let held = |exports: &mut Exports| {
+        let (id, _) = press(exports, true, false);
+        on(exports, id, Event::SortHeld);
+        id
+    };
+    let mut exports = Exports::new();
+    held(&mut exports);
+    assert_eq!(
+        only(exports.stop(None)),
+        [Effect::Answer(Answer::Said(
+            "Stopped. Nothing was saved.".into()
+        ))]
+    );
+    assert!(only(exports.sort_settled(VIEW)).is_empty());
+    held(&mut exports);
+    assert_eq!(
+        only(exports.file_closed()),
+        [Effect::Answer(Answer::Said(
+            "Nothing was saved: another file was opened.".into()
+        ))]
+    );
+    assert!(only(exports.sort_settled(VIEW)).is_empty());
+}
+
+/// A file built in DuckDB's memory has no bytes to count as it goes: its
+/// entry says none.
+#[test]
+fn in_memory_no_bytes_are_said_as_it_copies() {
+    let mut exports = Exports::new();
+    let (id, _) = press(&mut exports, false, false);
+    queued(&mut exports, id, 7);
+    on(&mut exports, id, Event::Turn);
+    on(&mut exports, id, admitted(Some(5_000), Storage::None));
+    assert!(exports.get(id).unwrap().copying());
+    assert!(on(&mut exports, id, Event::Wrote(2_000)).is_empty());
+}
+
+/// Two files built in DuckDB's memory are never one name.
+#[test]
+fn in_memory_each_export_writes_a_file_of_its_own() {
+    let mut exports = Exports::new();
+    for built in 1..=2 {
+        let (id, _) = press(&mut exports, false, false);
+        queued(&mut exports, id, 7);
+        on(&mut exports, id, Event::Turn);
+        let copy = on(&mut exports, id, admitted(Some(5_000), Storage::None));
+        assert_eq!(copy.last(), Some(&Effect::Copy(Name::Built(built))));
+    }
+}
+
+/// Of two exports DuckDB's stop fails, the one that held its turn is the
+/// one named, though the other was pressed first.
+#[test]
+fn duckdb_stopping_names_the_one_that_was_running() {
+    let mut exports = Exports::new();
+    let (waiting, _) = exports.press(Press {
+        view: VIEW,
+        name: "waiting.csv".into(),
+        format: Format::Csv,
+        storage: true,
+        pickable: false,
+    });
+    queued(&mut exports, waiting, 6);
+    let running = copying(&mut exports);
+    let down = exports.engine_down();
+    assert_eq!(
+        down.last(),
+        Some(&(
+            running,
+            Effect::StoppedNotice(
+                "Couldn't write gcat-all-rows.csv and 1 more: DuckDB stopped. Nothing was saved."
+                    .into()
+            )
+        ))
+    );
+}
+
+/// How it ended: a file picked is saved, and a download handed over,
+/// which the page can't follow further. Read of the machine itself, since
+/// its holder lets go of one that ended.
+#[test]
+fn a_file_picked_ends_saved_and_a_download_handed_over_once() {
+    let ends = |pick: Pick| {
+        let mut ids = Ids::default();
+        let (mut machine, _) = Machine::new(Press {
+            view: VIEW,
+            name: NAME.into(),
+            format: Format::Csv,
+            storage: true,
+            pickable: true,
+        });
+        for event in [
+            Event::Picked(pick),
+            Event::Queued {
+                entry: 7,
+                waiting: false,
+            },
+            Event::Turn,
+            admitted(Some(5_000), ROOM),
+            Event::Made(Ok(())),
+            Event::Registered(Ok(())),
+            Event::Copied(Ok(())),
+            Event::Released(Ok(())),
+            Event::Saved(Ok(5_000)),
+        ] {
+            machine.handle(event, &mut ids);
+        }
+        let ended = machine.stage().clone();
+        // Nothing that happens after ends it again.
+        assert!(machine.handle(Event::EngineDown, &mut ids).is_empty());
+        assert_eq!(*machine.stage(), ended);
+        ended
+    };
+    assert_eq!(
+        ends(Pick::File("mine.csv".into())),
+        Stage::Ended(End::Saved)
+    );
+    assert_eq!(ends(Pick::Download), Stage::Ended(End::HandedOver));
 }
 
 // Found by the model test.

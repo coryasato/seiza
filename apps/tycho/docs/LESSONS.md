@@ -2587,3 +2587,13 @@ Results: no results note (Tycho records no measurements); the counts are in the 
 - **A list read during a run in place is of the mutated file.** One pattern seemed to work, and didn't: the count was one fewer because of the mutant in the module then.
 
 Results: no results note (Tycho records no measurements); the counts are in the plan's B1 to B4.
+
+## M43 part C: the export's mutants (2026-12-25)
+
+**Surprises:**
+- **A test named for the rule it didn't hold.** `duckdb_stopping_names_the_running_export_first` gave both exports one file name, so the notice read the same whichever came first, and turning the order round passed. A case about which of two is chosen needs two that differ in what it reads.
+- **The model test throws, and checks nothing of it before the queue.** It sends a throw to an export in its save dialog or its sort's hold, but a throw ignored there leaves an export that goes on and ends well, which breaks none of its rules. What must happen at an event needs a case; a model holds what must never happen.
+- **Some of what lived can't be seen from outside.** `Exports` lets go of an export as it ends, so neither how it ended nor a second end is ever read through it: those are held by a case on the machine itself.
+- **Three getters have no reader in the app:** `Machine::entry`, `Machine::holds_turn`, and `Estimating::reading`, found because every change to them lived. They're held by the tests now, and could go.
+
+Results: no results note (Tycho records no measurements); the counts are in the plan's C1 to C4.

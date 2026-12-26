@@ -11,6 +11,10 @@
 # It changes nothing: `retrying` isn't read again before `Machine::back` sets
 # it or drops the refusal.
 exclude_re = [
+    # Past the `COPY`, the bytes read are said only as a stored file is
+    # saved to the one picked (`Machine::save`): a file built in DuckDB's
+    # memory has none stored, so nothing reads what this would keep.
+    'export/machine\.rs:742:56: replace match guard self\.storage with true in Machine::running$',
     # A view whose task failed holds no pending entry (`Machine::plan`
     # settles them all), so a search of none finds none whatever it asks.
     'rows\.rs:1514:62: replace == with != in Machine::reread$',

@@ -70,7 +70,7 @@ What's next for Tycho: milestone status, the next milestone's "done when" checks
 | M40 | Export as JSONL: a view written as JSONL, beside CSV and Parquet, every value in its own digits | Done 2026-12-22 |
 | M41 | Compressed JSONL and CSV files: a `.jsonl.gz` or a `.csv.gz` opened as the file inside it is, a chunk at a time | Done 2026-12-23 |
 | M42 | The sweep by hand, and a messy file: the whole app used as its people would, over odd values among others, by Claude and then by the owner, and what it found fixed | Done 2026-12-25 |
-| M43 | Mutation testing, a module a session: small changes made to the modules a fault would cost most in, each noticed by a test or named as changing nothing | Open, 2026-12-25: Parts A and B done, Part C next |
+| M43 | Mutation testing, a module a session: small changes made to the modules a fault would cost most in, each noticed by a test or named as changing nothing | Open, 2026-12-25: Parts A to C done, Part D next |
 | Later | The roadmap below, in order | Each item becomes a milestone when it's opened |
 
 **Closing a milestone:** every "done when" check passes; new decisions are in `docs/DECISIONS.md`; a `docs/LESSONS.md` entry is written; and the milestone's spec and evidence move from here to the end of `docs/milestones.md`, leaving one row above. Tycho records no measurements (root `docs/DECISIONS.md`, "Measurement protocol", 2026-11-17); what it still checks is in M11.
@@ -116,7 +116,7 @@ Opened 2026-12-25 from the roadmap's head. Planned in seven parts, ten sessions 
 - **It starts from a clean tree,** and ends with a search of the module for `changed by cargo-mutants`.
 - **A mutant's name holds its line and column,** so a fault's fix makes every mutant below it a new one. After such a fix the first pass is run again from the start, into an empty folder, and asks about a code review first if it will pass 20 minutes; on code already reviewed it starts without asking (root `CLAUDE.md`, "Working agreements").
 
-**What the passes should take,** from Parts A and B: the first, copies included, took 36 minutes for B's 477 (4.5 s a mutant, three at a time): about 15 for C, 10 for D, 30 for E, 45 for F, and 40 for G's four, more where a module's own tests are slow. The tests are written while it runs. The module's own tests over what lived, about 10 s each (8 minutes for B's 50); then the whole suite, about 19 s each over the few left.
+**What the passes should take,** from Parts A to C: the first, copies included, took 36 minutes for B's 477 (4.5 s a mutant, three at a time) and 17 for C's 207: about 10 for D, 30 for E, 45 for F, and 40 for G's four, more where a module's own tests are slow. The tests are written while it runs. The module's own tests over what lived, about 10 s each (8 minutes for B's 50); then the whole suite, about 19 s each over the few left.
 
 **Every part is done when,** for its module:
 
@@ -146,7 +146,10 @@ Opened 2026-12-25 from the roadmap's head. Planned in seven parts, ten sessions 
 
 ### Part C: the export's machine (one session: C1 to C4)
 
-- [ ] **C1 to C4,** over `export/machine.rs`, its own tests `export::machine`.
+- [x] **C1 to C4,** over `export/machine.rs`, its own tests `export::machine`. **Passed 2026-12-25.** *Run:* 207 mutants, 190 caught, 16 that don't compile, none timed out, 1 left alive, equivalent. Pass 1 caught 168 and 23 lived; the new tests caught 22 of those in the pass run again over the module's own tests, so nothing was left for the whole suite.
+  - *Killed,* by 7 new cases and a line in an eighth (`export/machine/tests.rs`), 22 mutants: what a reader of the machine is told (`name`, `entry`, `holds_turn`, `copying`, `writing_views`, and the estimates' `reading`); a throw while the save dialog is open, as its task is queued, or while its view's sort is held, and a Stop during that hold; the bytes of a file built in DuckDB's memory, which has none to say; two such files under one name; which export DuckDB's stop names; and an export's end, `Saved` or `HandedOver`, and that it ends once.
+  - *Equivalent,* 1: at `running` 742, the bytes last read of a file built in memory, which nothing reads after. Its reason is in `.cargo/mutants.toml`, its pattern seen to drop one mutant.
+  - *Caught only outside `cargo test`:* none. *Faults:* none; `export/machine.rs` is unchanged.
 
 ### Part D: the figures (one session: D1 to D4)
 
