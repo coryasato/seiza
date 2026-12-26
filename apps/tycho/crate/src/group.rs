@@ -3004,6 +3004,12 @@ impl Repeated {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use arrow::array::{ArrayRef, Float32Array, Float64Array, Int64Array, StringArray};
+    use arrow::ipc::writer::StreamWriter;
+    use arrow::record_batch::RecordBatch;
+
     use super::*;
 
     fn column(name: &str, data_type: &str) -> ColumnInfo {
@@ -3768,25 +3774,23 @@ mod tests {
         );
     }
 
+    /// `columns` as DuckDB's answer.
+    fn result(columns: Vec<(&str, ArrayRef)>) -> QueryResult {
+        let batch = RecordBatch::try_from_iter(columns).unwrap();
+        let mut out = Vec::new();
+        let mut writer = StreamWriter::try_new(&mut out, &batch.schema()).unwrap();
+        writer.write(&batch).unwrap();
+        writer.finish().unwrap();
+        drop(writer);
+        seiza_duckdb::arrow::decode(out).unwrap()
+    }
+
+    fn ints(values: &[Option<i64>]) -> ArrayRef {
+        Arc::new(Int64Array::from(values.to_vec()))
+    }
+
     #[test]
     fn the_reads_answers_are_read_from_arrow() {
-        use std::sync::Arc;
-
-        use arrow::array::{ArrayRef, Float64Array, Int64Array, StringArray};
-        use arrow::ipc::writer::StreamWriter;
-        use arrow::record_batch::RecordBatch;
-
-        fn result(columns: Vec<(&str, ArrayRef)>) -> QueryResult {
-            let batch = RecordBatch::try_from_iter(columns).unwrap();
-            let mut out = Vec::new();
-            let mut writer = StreamWriter::try_new(&mut out, &batch.schema()).unwrap();
-            writer.write(&batch).unwrap();
-            writer.finish().unwrap();
-            drop(writer);
-            seiza_duckdb::arrow::decode(out).unwrap()
-        }
-        let ints =
-            |values: &[Option<i64>]| -> ArrayRef { Arc::new(Int64Array::from(values.to_vec())) };
         // The values' read: the counts' row, then a row a value.
         let answer = result(vec![
             (
@@ -4818,6 +4822,8 @@ mod tests {
         .unwrap();
         assert!(sql.starts_with("SELECT count(*) AS keys, CAST(coalesce(sum(\"count\"), 0) AS BIGINT) AS rows FROM (SELECT c0 AS \"name\", c1 AS \"owner\""), "{sql}");
         assert!(sql.ends_with("GROUP BY ALL) WHERE \"count\" > 1"), "{sql}");
+        // Counted alone: no share is worked out for it.
+        assert!(!sql.contains("share"), "{sql}");
         let words = |keys, rows, shown: &[&str]| Repeated { keys, rows }.words(shown);
         assert_eq!(
             words(1311, 34811, &["name"]),
@@ -6247,5 +6253,546 @@ mod tests {
         // A year is four digits or more, whatever its sign.
         assert_eq!(Period::Year.label("-999-01-01"), "-999-01-01");
         assert_eq!(Period::Year.label("-0999-01-01"), "-0999");
+    }
+
+    #[test]
+    fn the_calendar_is_counted_a_day_at_a_time() {
+        // Counted from what a calendar is, not by the module's arithmetic:
+        // a day after a day, a Monday every seven, and a week the first of
+        // its year where its Monday falls from December 29 to January 4.
+        let leaps = |year: i64| {
+            let of = |n: i64| year.rem_euclid(n) == 0;
+            of(400) || (of(4) && !of(100))
+        };
+        let mut days = -(1970 + 401) * 365 - 575;
+        assert_eq!(days_from_civil(-401, 1, 1), days);
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        let mut weekday = 0;
+        let mut week = None;
+        for year in -401..=401 {
+            let lengths = [
+                31,
+                if leaps(year) { 29 } else { 28 },
+                31,
+                30,
+                31,
+                30,
+                31,
+                31,
+                30,
+                31,
+                30,
+                31,
+            ];
+            for (month, length) in (1..).zip(lengths) {
+                assert_eq!(days_in_month(year, month), length, "{year}-{month}");
+                for day in 1..=length {
+                    assert_eq!(
+                        days_from_civil(year, month, day),
+                        days,
+                        "{year}-{month}-{day}"
+                    );
+                    // 1970-01-01 was a Thursday.
+                    weekday = match weekday {
+                        0 => (days + 3).rem_euclid(7) + 1,
+                        7 => 1,
+                        before => before + 1,
+                    };
+                    if weekday == 1 {
+                        week = match (month, day) {
+                            (12, 29..) => Some((year + 1, 1)),
+                            (1, ..=4) => Some((year, 1)),
+                            _ => week.map(|(of, week)| (of, week + 1)),
+                        };
+                    }
+                    let date = Date {
+                        year_text: "",
+                        year,
+                        month,
+                        day,
+                        bc: false,
+                    };
+                    assert_eq!(date.weekday(), weekday, "{year}-{month}-{day}");
+                    // Known from the first year's first week on.
+                    if year > -401 {
+                        assert_eq!(Some(date.iso_week()), week, "{year}-{month}-{day}");
+                    }
+                    days += 1;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_text_that_isnt_a_date_is_drawn_as_written() {
+        let month = |text: &str| Period::Month.label(text);
+        // A month's last day, and a leap day where the year has one: 1 BC
+        // is the year 0, a leap year.
+        for (text, drawn) in [
+            ("2025-01-31", "2025-01"),
+            ("2025-04-30", "2025-04"),
+            ("2025-12-31", "2025-12"),
+            ("2024-02-29", "2024-02"),
+            ("2000-02-29", "2000-02"),
+            ("0001-02-29 (BC)", "0001-02 (BC)"),
+            ("0005-02-29 (BC)", "0005-02 (BC)"),
+            ("-0004-02-29", "-0004-02"),
+            // The longest year read: ten characters, its sign among them.
+            ("1234567890-03-01", "1234567890-03"),
+            ("-123456789-03-01", "-123456789-03"),
+        ] {
+            assert_eq!(month(text), drawn);
+        }
+        for text in [
+            "12345678901-03-01",
+            "-1234567890-03-01",
+            "2025-00-01",
+            "2025-13-01",
+            "2025-04-00",
+            "2025-04-31",
+            "2025-01-32",
+            "1900-02-29",
+            "2025-02-29",
+            // One wrong character at a time: `:` follows `9`, so `0:`
+            // would read as 10.
+            "2025-0:-01",
+            "2025-01-0:",
+            "2025-/1-01",
+            "2025/03-01",
+            "2025-03/01",
+            "2025-03-011",
+            "2025-03-1",
+            "2025-03",
+            // BC is counted from 1, and written without a sign.
+            "0000-03-01 (BC)",
+            "-0044-03-01 (BC)",
+            "0002-02-29 (BC)",
+        ] {
+            assert_eq!(month(text), text);
+        }
+    }
+
+    #[test]
+    fn a_week_is_drawn_by_its_own_year() {
+        let week = |text: &str| Period::Week.label(text);
+        // A week of the year after its Monday's, of the year before its
+        // date's, and one in the middle of its year.
+        assert_eq!(week("2024-12-30"), "2025-W01");
+        assert_eq!(week("2021-01-03"), "2020-W53");
+        assert_eq!(week("0044-03-15 (BC)"), "0044-W11 (BC)");
+        // January 1 of 1 BC, a Saturday, is in 2 BC's last week; the same
+        // day written as the year 0 is in the year -1's.
+        assert_eq!(week("0001-01-01 (BC)"), "0002-W52 (BC)");
+        assert_eq!(week("0000-01-01"), "-0001-W52");
+        assert_eq!(week("0001-01-01"), "0001-W01");
+        // No other year's date is in a week of 1 BC's, the year 0: 2 BC
+        // ends on a Friday, and AD 1 begins on a Monday. What the two
+        // mutants `.cargo/mutants.toml` skips here rest on.
+        assert_eq!(week("0001-12-31 (BC)"), "0001-W52 (BC)");
+        assert_eq!(week("-0001-12-31"), "-0001-W52");
+    }
+
+    #[test]
+    fn a_totals_sql_is_written_a_column_at_a_time() {
+        let mut source = gcat();
+        source.push(column("price", "DECIMAL(10,2)"));
+        let scan = || Scan::relation("SELECT * FROM gcat", 71_431);
+        let grouping = Grouping::new(
+            vec![Key::column("orbit"), Key::by("launch_date", Period::Year)],
+            vec![
+                Summary::Sum("mass_kg".into()),
+                Summary::Sum("price".into()),
+                Summary::CountOf("owner".into()),
+                Summary::Min("launch_date".into()),
+                Summary::Max("price".into()),
+                Summary::Distinct("vehicle".into()),
+                Summary::Median("mass_kg".into()),
+            ],
+            Vec::new(),
+        );
+        let repeat: Filters = vec![filter(
+            "count",
+            Op::Gt,
+            Values::One(Value::Number(1.into())),
+        )]
+        .into();
+        let typed: Filters = vec![filter("orbit", Op::NotNull, Values::None)].into();
+        // Folded from the stored table: a count's and a share's 0 over no
+        // group, a float's sum to its 15 digits, a decimal's plain, and what
+        // doesn't fold NULL, each in its column's type.
+        assert_eq!(
+            grouping
+                .folded_totals_sql("t", &source, &repeat, &typed)
+                .unwrap(),
+            "SELECT count(*) FILTER (WHERE __tycho_go) AS total_of, \
+             count(*) FILTER (WHERE __tycho_gk) AS total_shown, \
+             count(*) FILTER (WHERE __tycho_go AND \"orbit\" IS NULL) AS total_null_of, \
+             count(*) FILTER (WHERE __tycho_gk AND \"orbit\" IS NULL) AS total_null_shown, \
+             CAST(coalesce(sum(\"count\") FILTER (WHERE __tycho_gk), 0) AS BIGINT) AS t0, \
+             CAST(coalesce(sum(\"share\") FILTER (WHERE __tycho_gk), 0) AS DOUBLE) AS t1, \
+             CAST(CASE WHEN abs(sum(\"sum(mass_kg)\") FILTER (WHERE __tycho_gk)) < 1e15 \
+             THEN CAST(format('{:.15g}', fsum(\"sum(mass_kg)\") FILTER (WHERE __tycho_gk)) AS DOUBLE) \
+             ELSE sum(\"sum(mass_kg)\") FILTER (WHERE __tycho_gk) END AS DOUBLE) AS t2, \
+             CAST(sum(\"sum(price)\") FILTER (WHERE __tycho_gk) AS DECIMAL(38,2)) AS t3, \
+             CAST(coalesce(sum(\"count(owner)\") FILTER (WHERE __tycho_gk), 0) AS BIGINT) AS t4, \
+             CAST(min(\"min(launch_date)\") FILTER (WHERE __tycho_gk) AS DATE) AS t5, \
+             CAST(max(\"max(price)\") FILTER (WHERE __tycho_gk) AS DECIMAL(10,2)) AS t6, \
+             CAST(NULL AS BIGINT) AS t7, CAST(NULL AS DOUBLE) AS t8, \
+             CAST(coalesce(sum(\"distinct(vehicle)\") FILTER (WHERE __tycho_gk), 0) AS BIGINT) AS total_distinct \
+             FROM (SELECT *, CASE WHEN (\"count\" > 1) THEN true ELSE false END AS __tycho_go, \
+             CASE WHEN (\"count\" > 1) AND (\"orbit\" IS NOT NULL) THEN true ELSE false END AS __tycho_gk FROM t)"
+        );
+        // With no filter, nothing is flagged and the table is read as it is.
+        let plain = grouping
+            .folded_totals_sql("t", &source, &Filters::new(), &Filters::new())
+            .unwrap();
+        assert!(
+            !plain.contains("__tycho_g") && plain.ends_with(" AS total_distinct FROM t"),
+            "{plain}"
+        );
+        // From the rows, a column a column of its table past its keys.
+        assert_eq!(
+            grouping.totals_sql(scan(), &source, None).unwrap(),
+            "SELECT CAST(count(*) AS BIGINT) AS t0, \
+             CAST(CAST(count(*) AS DOUBLE) * 100 / nullif(count(*), 0) AS DOUBLE) AS t1, \
+             CAST(CASE WHEN abs(sum(nullif(c0, 'nan'::DOUBLE))) < 1e15 \
+             THEN CAST(format('{:.15g}', fsum(nullif(c0, 'nan'::DOUBLE))) AS DOUBLE) \
+             ELSE sum(nullif(c0, 'nan'::DOUBLE)) END AS DOUBLE) AS t2, \
+             CAST(sum(c1) AS DECIMAL(38,2)) AS t3, CAST(count(c2) AS BIGINT) AS t4, \
+             CAST(min(c3) AS DATE) AS t5, CAST(max(c1) AS DECIMAL(10,2)) AS t6, \
+             CAST(count(DISTINCT c4) AS BIGINT) AS t7, \
+             CAST(median(nullif(c0, 'nan'::DOUBLE)) AS DOUBLE) AS t8 \
+             FROM (SELECT c0, c1, c2, c3, c4 FROM (SELECT \"mass_kg\" AS c0, \"price\" AS c1, \
+             \"owner\" AS c2, \"launch_date\" AS c3, \"vehicle\" AS c4, true AS k \
+             FROM (SELECT * FROM gcat)))"
+        );
+        // One that reads no column of its own reads its key's: a scan reads
+        // one at least.
+        let bare = Grouping::new(vec![Key::column("orbit")], Vec::new(), Vec::new());
+        assert!(bare.totals_sql(scan(), &source, None).unwrap().ends_with(
+            "FROM (SELECT c0 FROM (SELECT \"orbit\" AS c0, true AS k FROM (SELECT * FROM gcat)))"
+        ));
+        // A pivot's, folded and from the rows, by its value: a count's cell
+        // with no rows is 0, a sum's NULL, and a distinct count's groups'
+        // are added up.
+        let of = |value: Summary| {
+            let mut cells = pivot(
+                vec![Key::column("country")],
+                Across::carried("orbit", None, vec![Value::Text("LEO".into())]).unwrap(),
+            );
+            cells.summaries = vec![value];
+            (
+                cells
+                    .folded_totals_sql("t", &source, &Filters::new(), &Filters::new())
+                    .unwrap(),
+                cells.totals_sql(scan(), &source, None).unwrap(),
+            )
+        };
+        let none = "CAST(0 AS BIGINT) AS total_distinct";
+        for value in [Summary::Count, Summary::CountOf("owner".into())] {
+            let cell = if value == Summary::Count { "n" } else { "v" };
+            let (folded, rows) = of(value);
+            assert!(
+                folded.contains("CAST(coalesce(sum(\"c0\"), 0) AS BIGINT) AS t1")
+                    && folded.contains(none),
+                "{folded}"
+            );
+            assert!(
+                rows.starts_with(&format!(
+                    "SELECT CAST(coalesce(sum(n), 0) AS BIGINT) AS t0, \
+                     CAST(coalesce(any_value({cell}) FILTER (WHERE j = 0), 0) AS BIGINT) AS t1, \
+                     CAST(coalesce(any_value({cell}) FILTER (WHERE j = 1), 0) AS BIGINT) AS t2, \
+                     CAST(coalesce(any_value({cell}) FILTER (WHERE j = 2), 0) AS BIGINT) AS t3 FROM"
+                )),
+                "{rows}"
+            );
+        }
+        let (folded, rows) = of(Summary::Sum("mass_kg".into()));
+        assert!(
+            folded.contains("fsum(\"c0\")) AS DOUBLE) ELSE sum(\"c0\") END AS DOUBLE) AS t1")
+                && folded.contains(none),
+            "{folded}"
+        );
+        assert!(
+            rows.contains("CAST(any_value(v) FILTER (WHERE j = 0) AS DOUBLE) AS t1"),
+            "{rows}"
+        );
+        let (folded, _) = of(Summary::Distinct("owner".into()));
+        assert!(
+            folded.contains("CAST(NULL AS BIGINT) AS t1")
+                && folded.contains(
+                    "CAST(coalesce(sum(\"c0\"), 0) + coalesce(sum(\"c1\"), 0) \
+                     + coalesce(sum(\"c2\"), 0) AS BIGINT) AS total_distinct"
+                ),
+            "{folded}"
+        );
+    }
+
+    #[test]
+    fn the_totals_answers_are_read_from_arrow() {
+        let one = |value: i64| ints(&[Some(value)]);
+        // After three columns of another read's, as the stored check's six.
+        let folded = |null_of: i64, null_shown: i64| {
+            vec![
+                ("groups", one(900)),
+                ("n", one(901)),
+                ("most", one(902)),
+                ("total_of", one(122)),
+                ("total_shown", one(35)),
+                ("total_null_of", one(null_of)),
+                ("total_null_shown", one(null_shown)),
+                ("t0", one(71_431)),
+                ("t1", Arc::new(Float64Array::from(vec![62.5])) as ArrayRef),
+                ("t2", ints(&[None])),
+                ("total_distinct", one(417)),
+            ]
+        };
+        let folding = [true, true, false];
+        assert_eq!(
+            Folded::read(&result(folded(1, 0)), 3, &folding).unwrap(),
+            Folded {
+                of: 122,
+                shown: 35,
+                null_of: true,
+                null_shown: false,
+                values: vec![
+                    Some(CellValue::Text("71431".into())),
+                    Some(CellValue::Float(62.5)),
+                    None,
+                ],
+                distinct: 417,
+            }
+        );
+        let read = Folded::read(&result(folded(0, 1)), 3, &folding).unwrap();
+        assert_eq!((read.null_of, read.null_shown), (false, true));
+        // A column short is refused for what it is.
+        let mut short = folded(1, 0);
+        short.pop();
+        assert_eq!(
+            Folded::read(&result(short), 3, &folding).unwrap_err().0,
+            "totals read 2 columns for 3"
+        );
+        // The totals read from the rows: each as the table draws a cell.
+        assert_eq!(
+            totals_read(&result(vec![
+                ("t0", one(3)),
+                ("t1", Arc::new(Float32Array::from(vec![1.5])) as ArrayRef,),
+                ("t2", ints(&[None])),
+                (
+                    "t3",
+                    Arc::new(StringArray::from(vec![Some("LEO")])) as ArrayRef,
+                ),
+            ])),
+            [
+                CellValue::Text("3".into()),
+                CellValue::Float32(1.5),
+                CellValue::Null,
+                CellValue::Text("LEO".into()),
+            ]
+        );
+        // `duplicates`' own answer, and its totals.
+        let repeated = Repeated::read(&result(vec![("keys", one(87)), ("rows", one(190))]));
+        let repeated = repeated.unwrap();
+        assert_eq!((repeated.keys, repeated.rows), (87, 190));
+        let totals = Folded::repeated(repeated);
+        assert_eq!((totals.of, totals.shown), (87, 87));
+        assert_eq!(totals.values, [Some(CellValue::Text("190".into()))]);
+        // An infinite largest cell shades nothing; none at all is refused.
+        let stored = |cell: Option<f64>| {
+            Stored::read(&result(vec![
+                ("groups", one(1)),
+                ("n", one(2)),
+                ("keys", one(3)),
+                ("repeated", one(4)),
+                ("most", one(5)),
+                ("cell", Arc::new(Float64Array::from(vec![cell])) as ArrayRef),
+            ]))
+        };
+        let read = stored(Some(f64::INFINITY)).unwrap();
+        assert_eq!(read.cell, 0.0);
+        assert_eq!((read.repeated.keys, read.repeated.rows), (3, 4));
+        assert!(stored(None).is_err());
+    }
+
+    #[test]
+    fn a_summarys_type_is_duckdbs_own() {
+        let of = |summary: &str, data_type: &str| {
+            let source = [column("k", "VARCHAR"), column("x", data_type)];
+            let summary = Summary::read(&format!("{summary}(x)")).unwrap();
+            let grouping = Grouping::new(vec![Key::column("k")], vec![summary], Vec::new());
+            grouping.columns(&source).unwrap()[3].data_type.clone()
+        };
+        for (summary, data_type, made) in [
+            // Exact at the widest of its kind, but for an unsigned 128-bit
+            // number's.
+            ("sum", "BIGINT", "HUGEINT"),
+            ("sum", "UTINYINT", "HUGEINT"),
+            ("sum", "UHUGEINT", "DOUBLE"),
+            ("sum", "DECIMAL(10,2)", "DECIMAL(38,2)"),
+            ("sum", "FLOAT", "DOUBLE"),
+            ("avg", "DECIMAL(10,2)", "DOUBLE"),
+            ("avg", "BIGINT", "DOUBLE"),
+            // Of whole numbers a median falls between two; a decimal's or
+            // a time's is one of its own type.
+            ("median", "INTEGER", "DOUBLE"),
+            ("median", "DECIMAL(10,2)", "DECIMAL(10,2)"),
+            ("median", "DATE", "TIMESTAMP"),
+            ("median", "TIMESTAMP", "TIMESTAMP"),
+            ("min", "BIGINT", "BIGINT"),
+            ("count", "DOUBLE", "BIGINT"),
+            ("distinct", "DOUBLE", "BIGINT"),
+        ] {
+            assert_eq!(of(summary, data_type), made, "{summary} of {data_type}");
+        }
+    }
+
+    #[test]
+    fn a_count_of_a_column_counts_its_nans() {
+        // Every other summary leaves NaN out: `count(col)` is of what
+        // isn't null, and a NaN isn't.
+        let grouping = Grouping::new(
+            vec![Key::column("orbit")],
+            vec![
+                Summary::CountOf("mass_kg".into()),
+                Summary::Distinct("mass_kg".into()),
+                Summary::Max("mass_kg".into()),
+            ],
+            Vec::new(),
+        );
+        let sql = grouping
+            .sql(Scan::parquet("f.parquet", 10), &gcat())
+            .unwrap();
+        assert!(sql.contains(" count(c1) AS \"count(mass_kg)\""), "{sql}");
+        assert!(
+            sql.contains("count(DISTINCT nullif(c1, 'nan'::DOUBLE))"),
+            "{sql}"
+        );
+        assert!(sql.contains("max(nullif(c1, 'nan'::DOUBLE))"), "{sql}");
+    }
+
+    #[test]
+    fn a_value_has_a_column_where_its_literal_is_exact() {
+        for (data_type, value, has) in [
+            // A float's own digits are its value, however many.
+            ("DOUBLE", "0.30000000000000004", true),
+            ("DOUBLE", "nan", false),
+            // A whole number of 64 bits, signed or not; past them, or with
+            // a fraction, 15 digits.
+            ("BIGINT", "-1234567890123456789", true),
+            ("UBIGINT", "18446744073709551615", true),
+            ("HUGEINT", "18446744073709551616", false),
+            ("DECIMAL(18,3)", "123456789012.345", true),
+            ("DECIMAL(18,3)", "1234567890123.456", false),
+            // A time in years of four digits, or none at all, to the
+            // microsecond.
+            ("DATE", "9999-12-31", true),
+            ("DATE", "10000-01-01", false),
+            ("DATE", "0044-03-15 (BC)", false),
+            ("DATE", "infinity", true),
+            ("DATE", "-infinity", true),
+            ("TIMESTAMP", "2024-01-01 00:00:00.123456", true),
+            ("TIMESTAMP_NS", "2024-01-01 00:00:00.1234567", false),
+            ("VARCHAR", "10000-01-01", true),
+        ] {
+            assert_eq!(
+                exact(&column("x", data_type), value),
+                has,
+                "{value} of {data_type}"
+            );
+        }
+        // Only a `FLOAT`'s header is written as the single it is.
+        let value = Value::Number(serde_json::from_str("1.100000023841858").unwrap());
+        assert_eq!(label(&value, &[], false), "1.100000023841858");
+        assert_eq!(label(&value, &[], true), "1.1");
+    }
+
+    #[test]
+    fn a_spreads_values_are_read_as_the_text_they_are_told_by() {
+        let mut source = gcat();
+        source.push(column("zoned", "TIMESTAMP WITH TIME ZONE"));
+        let text = |across: Across| {
+            let sql = pivot(vec![Key::column("country")], across)
+                .across_values_sql(Scan::parquet("f.parquet", 10), &source)
+                .unwrap();
+            let (_, after) = sql.split_once("SELECT * FROM (SELECT left(").unwrap();
+            after.split_once(", 1001)").unwrap().0.to_owned()
+        };
+        // A period's date as a date, but a weekday's or an hour's number;
+        // a zoned time in UTC, and any other as DuckDB writes it.
+        assert_eq!(
+            text(Across::new("launch_time", Some(Period::Day))),
+            "CAST(CAST(s AS DATE) AS VARCHAR)"
+        );
+        assert_eq!(
+            text(Across::new("launch_time", Some(Period::Hour))),
+            "CAST(s AS VARCHAR)"
+        );
+        assert_eq!(
+            text(Across::new("zoned", None)),
+            "CAST(CAST(s AS TIMESTAMP) AS VARCHAR)"
+        );
+        assert_eq!(text(Across::new("launch_time", None)), "CAST(s AS VARCHAR)");
+    }
+
+    #[test]
+    fn a_pivot_with_every_value_shown_has_no_other() {
+        let source = [column("k", "VARCHAR"), column("x", "DOUBLE")];
+        let mut whole = pivot(vec![Key::column("k")], Across::new("x", None));
+        whole
+            .across
+            .as_mut()
+            .unwrap()
+            .take(&read(&[("0.30000000000000004", 9)], 0, 1), &source[1]);
+        assert_eq!(whole.shown().len(), 3);
+        assert_eq!(whole.columns(&source).unwrap().len(), 3);
+        // A double's header is its own digits, never a single's.
+        assert_eq!(
+            whole.labels(&source).unwrap(),
+            ["k", "count", "0.30000000000000004"]
+        );
+        // As many values as a pivot takes are taken.
+        let values = (0..ACROSS_CAP).map(|at| Value::Number(at.into()));
+        let full = pivot(
+            vec![Key::column("k")],
+            Across::carried("x", None, values.collect()).unwrap(),
+        );
+        assert_eq!(full.columns(&source).unwrap().len(), 2 + ACROSS_CAP + 2);
+    }
+
+    #[test]
+    fn a_name_met_twice_before_takes_the_next_number() {
+        let source = [column("count", "BIGINT"), column("count 2", "BIGINT")];
+        let grouping = Grouping::new(
+            vec![Key::column("count"), Key::column("count 2")],
+            Vec::new(),
+            Vec::new(),
+        );
+        assert_eq!(grouping.count_column(&source).unwrap(), "count 3");
+    }
+
+    #[test]
+    fn a_whole_number_is_compared_by_its_digits_up_to_1e38() {
+        let as_text = |json: &str| {
+            let value = Value::Number(serde_json::from_str(json).unwrap());
+            compared_as(&column("x", "DOUBLE"), &value)
+        };
+        assert_eq!(as_text("1e19"), "10000000000000000000");
+        assert_eq!(as_text("-2.5e0"), "-2.5");
+        // From there on, as it's written.
+        assert_eq!(as_text("1e38"), "1e38");
+        assert_eq!(as_text("-1e38"), "-1e38");
+    }
+
+    #[test]
+    fn thousands_are_set_apart_from_the_right() {
+        for (text, apart) in [
+            ("12", "12"),
+            ("123", "123"),
+            ("1234", "1,234"),
+            ("123456", "123,456"),
+            ("-123456.789", "-123,456.789"),
+        ] {
+            assert_eq!(thousands(text), apart);
+        }
     }
 }

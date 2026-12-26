@@ -70,7 +70,7 @@ What's next for Tycho: milestone status, the next milestone's "done when" checks
 | M40 | Export as JSONL: a view written as JSONL, beside CSV and Parquet, every value in its own digits | Done 2026-12-22 |
 | M41 | Compressed JSONL and CSV files: a `.jsonl.gz` or a `.csv.gz` opened as the file inside it is, a chunk at a time | Done 2026-12-23 |
 | M42 | The sweep by hand, and a messy file: the whole app used as its people would, over odd values among others, by Claude and then by the owner, and what it found fixed | Done 2026-12-25 |
-| M43 | Mutation testing, a module a session: small changes made to the modules a fault would cost most in, each noticed by a test or named as changing nothing | Open, 2026-12-25: Parts A to E done, Part F next |
+| M43 | Mutation testing, a module a session: small changes made to the modules a fault would cost most in, each noticed by a test or named as changing nothing | Open, 2026-12-25: Parts A to F done, Part G next |
 | Later | The roadmap below, in order | Each item becomes a milestone when it's opened |
 
 **Closing a milestone:** every "done when" check passes; new decisions are in `docs/DECISIONS.md`; a `docs/LESSONS.md` entry is written; and the milestone's spec and evidence move from here to the end of `docs/milestones.md`, leaving one row above. Tycho records no measurements (root `docs/DECISIONS.md`, "Measurement protocol", 2026-11-17); what it still checks is in M11.
@@ -91,7 +91,7 @@ What's next for Tycho: milestone status, the next milestone's "done when" checks
 
 ### M43: Mutation testing, a module a session
 
-Opened 2026-12-25 from the roadmap's head. Planned in seven parts, ten sessions to start with: a module a session, the groupings in two, four modules written since the list was made in two, and the close. A part whose survivors are too many for its session takes a second, named in its header. Each session's run is one heavy job, and nothing else builds the workspace or commits from its checkout meanwhile ("Bugs", below, on the shared machine).
+Opened 2026-12-25 from the roadmap's head. Planned in seven parts, ten sessions to start with: a module a session, the groupings in two (they took one), four modules written since the list was made in two, and the close. A part whose survivors are too many for its session takes a second, named in its header. Each session's run is one heavy job, and nothing else builds the workspace or commits from its checkout meanwhile ("Bugs", below, on the shared machine).
 
 **What it is:** `cargo mutants` changes a module one small edit at a time (a comparison turned, a function's answer replaced) and runs the tests. A change no test notices is a gap: a test is written for it, or it's named as one that can't alter what the module does. Proposed by the owner, 2026-12-14, a module a session in place of one long run, so the fixes land beside what found them (`docs/DECISIONS.md`, "Perf tooling and budgets", 2026-12-14; after the sweep, "Scope", 2026-12-23).
 
@@ -116,7 +116,7 @@ Opened 2026-12-25 from the roadmap's head. Planned in seven parts, ten sessions 
 - **It starts from a clean tree,** and ends with a search of the module for `changed by cargo-mutants`.
 - **A mutant's name holds its line and column,** so a fault's fix makes every mutant below it a new one. After such a fix the first pass is run again from the start, into an empty folder, and asks about a code review first if it will pass 20 minutes; on code already reviewed it starts without asking (root `CLAUDE.md`, "Working agreements").
 
-**What the passes should take,** from Parts A to E: the first, copies included, took 36 minutes for B's 477 (4.5 s a mutant, three at a time), 29 for E's 390, 17 for C's 207, and 13 for D's 131: about 45 for F, and 40 for G's four, more where a module's own tests are slow. The tests are written while it runs. The module's own tests over what lived, about 10 s each (8 minutes for B's 50, 5 for E's 45); then the whole suite, about 19 s each over the few left.
+**What the passes should take,** from Parts A to F: the first, copies included, took 43 minutes for F's 618, 36 for B's 477 (4.5 s a mutant, three at a time), 29 for E's 390, 17 for C's 207, and 13 for D's 131: about 40 for G's four, more where a module's own tests are slow. The tests are written while it runs. The module's own tests over what lived, about 10 s each (15 minutes for F's 138, 8 for B's 50, 5 for E's 45); then the whole suite, about 19 s each over the few left.
 
 **Every part is done when,** for its module:
 
@@ -164,9 +164,13 @@ Opened 2026-12-25 from the roadmap's head. Planned in seven parts, ten sessions 
   - *Equivalent,* 2: at `time_literal` 1079 and 1080, a `TIMESTAMP_NS`'s first and last moment, already written as what replaces it. Their reasons are in `.cargo/mutants.toml`, each pattern seen to drop one mutant.
   - *Caught only outside `cargo test`:* none, so `values-check` wasn't run: what lived in SQL is text a case can hold. *Faults:* none; `filter.rs`' code is unchanged.
 
-### Part F: the groupings (two sessions: F1, and F2 for half of what lived; then the rest of F2, F3, and F4)
+### Part F: the groupings (one session: F1 to F4)
 
-- [ ] **F1 to F4,** over `group.rs`, its own tests `group`, its SQL as Part E's. Both passes run whole in the first session, and what lived is listed here and divided between the two. Not by `--shard`: the tool cuts a shard from the list after what is excluded and already caught, so the halves move between passes.
+- [x] **F1 to F4,** over `group.rs`, its own tests `group` (which match other modules' tests of groups too, 90 before the new ones). **Passed 2026-12-25,** in one session of the two planned: what lived was answered whole in the first. *Run:* 618 mutants, 580 caught, one of them by the timeout, 36 that don't compile, 2 left alive, both equivalent. Pass 1 caught 444 and 138 lived; the new tests caught 92 of those in the pass run again over the module's own tests, the whole suite 39 more, and the last 5 gaps were closed after it. The timeout is `unique` 2594, `n += 1` as `n *= 1`: a third column of one name never finds a free number, so the loop never ends.
+  - *Killed,* by 13 new cases in `group.rs`' own tests and lines in three others (two of them `command/plan.rs`'), 97 mutants: the calendar under a period's label and a pivot value's start (a day at a time over 800 years, texts one character off a date, a week in the year beside its date's); a summary's type, and `count(col)` counting NaN; which values can have a pivot's column, and what they're read and compared as; a pivot with every value shown, or as many as it takes; the totals' SQL whole, folded and from the rows, and its answers read (`Folded::read`, `totals_read`); an infinite largest cell; a third column of one name; `duplicates_sql` with no share; `123456` as `123,456`; and a cell with no rows, or a group's, given no foot.
+  - *Killed by the whole suite,* 39 that lived in the module's own tests: the cell's menu, by `command/plan.rs`' tests, and a pivot's name and chip, by the plan's and the frame's.
+  - *Equivalent,* 2: at `Period::label` 231 and 234, a week-year of 1 from a BC date, and one of 0 from another year's: no week crosses there, which `a_week_is_drawn_by_its_own_year` holds. Their reasons are in `.cargo/mutants.toml`, each pattern seen to drop one mutant.
+  - *Caught only outside `cargo test`:* none, so `group-check` and `values-check` weren't run: what lived in SQL is text a case can hold. *Faults:* none; `group.rs`' code is unchanged.
 
 ### Part G: a view written down, and the close (three sessions: G1 to G4 for the link's two modules, then for the kept views' two, then G5 and the close)
 

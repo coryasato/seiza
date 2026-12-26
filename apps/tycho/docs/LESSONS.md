@@ -2616,3 +2616,14 @@ Results: no results note (Tycho records no measurements); the counts are in the 
 - **A test compared the module with itself.** Whether `0.0` and `-0.0` are one filter was asserted as `==` agreeing with `fixed_cmp`, which `==` is made of, so it held whatever either said.
 
 Results: no results note (Tycho records no measurements); the counts are in the plan's E1 to E4.
+
+## M43 part F: the groupings' mutants (2026-12-25)
+
+**Surprises:**
+- **What lived was beside the SQL again.** A quarter of the 138 were in the date arithmetic under a period's label, which a dozen dates held. One walk of the calendar, a day at a time and counted by its own rule (a Monday every seven, a week the first of its year by where its Monday falls), closed nearly all of it, where picked dates would have taken one a mutant.
+- **The totals' answers were read by no test.** `Folded::read` and `totals_read` are called only by the workbench, which `cargo test` doesn't run: 28 changes to them lived, most to which column is which.
+- **A new test had the fault it was written for.** The first case of `Folded::read` started at column 2, where `+ 2` and `* 2` are one number, so the pass run again found it. A test of places starts where the sums differ.
+- **A mutant reckoned equivalent wasn't.** `compared_as` at exactly 1e38 looked like two spellings only ever compared with themselves, until a value carried as text was followed through: a claim of "changes nothing" is checked against every caller before it's written.
+- **The two sessions planned were one.** The mutants' count set the plan, and what a session costs is what lived in kinds, not in number: 138 came to 13 cases.
+
+Results: no results note (Tycho records no measurements); the counts are in the plan's F1 to F4.

@@ -3797,11 +3797,14 @@ mod tests {
                 "{column:?}"
             );
         }
-        // A cut value past the keys (a spread cell's) doesn't stop them.
-        let mut row = pivot_row(&pivot, "mww", "2176", Some("1964"));
-        row.fields[2].cut = true;
-        let rows = CellRows::of(&row, &grouping, None, Some("place")).unwrap();
-        assert_eq!(rows.line.as_deref(), Some("rows mww"));
+        // A cut value past the keys (the count's, a spread cell's) doesn't
+        // stop them.
+        for past in [1, 2] {
+            let mut row = pivot_row(&pivot, "mww", "2176", Some("1964"));
+            row.fields[past].cut = true;
+            let rows = CellRows::of(&row, &grouping, None, Some("place")).unwrap();
+            assert_eq!(rows.line.as_deref(), Some("rows mww"), "{past}");
+        }
     }
 
     #[test]
@@ -3829,7 +3832,9 @@ mod tests {
         let row = pivot_row(&pivot, "mww", "2176", Some("1964"));
         // A key's cell and the count's: the row's group, as a grouping's.
         for column in [None, Some(0), Some(1)] {
-            let rows = CellRows::of(&row, &grouping, column, Some("place")).unwrap();
+            let mut rows = CellRows::of(&row, &grouping, column, Some("place")).unwrap();
+            // Its item's words say what opens: no foot.
+            rows.opens("x", false);
             assert_eq!(rows.line.as_deref(), Some("rows mww"));
             assert_eq!(rows.label.as_deref(), Some("Show 2,176 rows"));
             assert_eq!((rows.head, rows.foot), (None, None));
@@ -3935,8 +3940,9 @@ mod tests {
         );
         for empty in [None, Some("0")] {
             let row = pivot_row(&pivot, "mww", "9", empty);
-            let rows = CellRows::of(&row, &grouping, Some(2), None).unwrap();
-            assert_eq!((rows.line, rows.label), (None, None));
+            let mut rows = CellRows::of(&row, &grouping, Some(2), None).unwrap();
+            rows.opens("x", false);
+            assert_eq!((rows.line, rows.label, rows.foot), (None, None, None));
             assert_eq!(
                 rows.head.as_deref(),
                 Some("magType = mww · place = Low Earth")

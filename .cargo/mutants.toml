@@ -19,6 +19,13 @@ exclude_re = [
     # is already written as the constant it would be held at.
     'filter\.rs:1079:32: replace < with <= in time_literal$',
     'filter\.rs:1080:32: replace > with >= in time_literal$',
+    # No week crosses between 1 BC and AD 1, which begins on a Monday: a BC
+    # date's week-year is never 1.
+    'group\.rs:231:48: replace < with <= in Period::label$',
+    # Nor is another year's date in a week of 1 BC's, the year 0: 2 BC ends
+    # on a Friday, in its own last week. A week-year of 0 is its date's own
+    # year, written as the date's is.
+    'group\.rs:234:45: replace < with <= in Period::label$',
     # A view whose task failed holds no pending entry (`Machine::plan`
     # settles them all), so a search of none finds none whatever it asks.
     'rows\.rs:1514:62: replace == with != in Machine::reread$',
