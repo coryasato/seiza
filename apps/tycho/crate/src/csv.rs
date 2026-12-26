@@ -17,7 +17,7 @@ use seiza_duckdb::sql::{ColumnInfo, column, string_literal, text};
 
 use crate::chunked::{
     ChunkEnd, Created, Ended, Ending, First, Host, Made, Making, Scan, Sizer, WINDOW, Widening,
-    created_rows, schema_sql,
+    checkpoint, created_rows, schema_sql,
 };
 use crate::read::{Corrections, Opening, Reading};
 
@@ -343,6 +343,16 @@ fn quoted_line(message: &str) -> Option<(&str, Option<&str>)> {
     })
 }
 
+/// A `quoted` tail whose reason isn't one of [`REASONS`] in two: the line,
+/// and what stands where DuckDB writes its reason, the last line before its
+/// advice. That may still be the file's own text, so it's only ever said
+/// quoted. None where there's no advice to tell it by.
+fn unknown_reason(quoted: &str) -> Option<(&str, &str)> {
+    let before = quoted[..quoted.rfind("\nPossible ")?].trim_end();
+    let at = before.rfind('\n')?;
+    Some((before[..at].trim(), before[at..].trim()))
+}
+
 /// DuckDB's CSV error, cut to what a visitor can use, whichever chunk it
 /// refused. Its first line gives a line number within the chunk, which
 /// means nothing to them (a sniff's is 1 wherever the line is); the
@@ -359,6 +369,13 @@ pub fn error_summary(message: &str) -> String {
         // The file's own text, as a reply says it: in double quotes, cut,
         // with what would reorder or hide the sentence around it (controls,
         // the bidirectional marks) written as escapes.
+        if let (None, Some((line, reason))) = (reason, unknown_reason(line)) {
+            return format!(
+                "DuckDB couldn't read the line {}: {}",
+                crate::command::said(line),
+                crate::command::said(reason)
+            );
+        }
         let line = crate::command::said(line);
         return match reason {
             Some(reason) if reason.starts_with(INVALID_UNICODE) => NOT_UTF8.into(),
@@ -829,6 +846,13 @@ async fn first_chunk<H: Host>(
     ))
 }
 
+/// A CSV's load checkpoints its tables after every this many chunks. On 1 GB
+/// of long text the slowest chunk is then 0.4 s, where none stalled one for
+/// 4.9 s; after every chunk, the load took a quarter longer again for
+/// little less, and after every 16, a chunk took over 1 s
+/// (`docs/DECISIONS.md`, "Files and CSV", 2026-12-25).
+const CHECKPOINT_EVERY: u64 = 4;
+
 impl crate::chunked::Reader for Reader {
     type Scan = RecordScan;
 
@@ -894,12 +918,16 @@ impl crate::chunked::Reader for Reader {
     }
 
     /// A first chunk of lines that became no rows: a quote that never
-    /// closes, not a header alone.
+    /// closes, not a header alone. And every [`CHECKPOINT_EVERY`]th chunk,
+    /// a checkpoint, whose answer never ends the load.
     async fn after<H: Host>(&mut self, host: &H, made: Made) -> Result<(), EngineError> {
         if made.index == 0 && made.rows == 0 {
             let head = made.end.min(made.start + WINDOW);
             let bytes = host.read(made.start, head).await?;
             first_chunk_rows(&bytes, &self.reading.dialect).map_err(EngineError::Engine)?;
+        }
+        if (made.index + 1).is_multiple_of(CHECKPOINT_EVERY) {
+            checkpoint(|sql| async move { host.query(sql).await.map(drop) }).await;
         }
         Ok(())
     }
@@ -1251,10 +1279,23 @@ mod tests {
             error("1,\"a\n2,b\n", "\nValue with unterminated quote found.\n"),
             "Value with unterminated quote found, in the line \"1,\"\"a\\u000a2,b\""
         );
-        // A reason not known here: the file's lines still aren't it.
+        // A reason not known here is kept, however long the line, but
+        // quoted: nothing tells it from the file's own text.
         assert_eq!(
             error("1,\"a\nb\"", "Something new."),
-            "DuckDB couldn't read the line \"1,\"\"a\\u000ab\"\"\\u000aSomething new.\\u000aPossible fixes:\\u000a* Enable null padding…\""
+            "DuckDB couldn't read the line \"1,\"\"a\\u000ab\"\"\": \"Something new.\""
+        );
+        assert_eq!(
+            error(&"x".repeat(80), "Something new.\n"),
+            format!(
+                "DuckDB couldn't read the line \"{}…\": \"Something new.\"",
+                "x".repeat(60)
+            )
+        );
+        // With no advice after it, nothing says where it is.
+        assert_eq!(
+            error_summary("Invalid Input Error: CSV Error on Line: 2\nOriginal Line: 1,x\nNew."),
+            "DuckDB couldn't read the line \"1,x\\u000aNew.\""
         );
     }
 
@@ -1380,6 +1421,47 @@ mod tests {
             first_chunk_rows(b"\"note,id\rCeres,1\r", &classic),
             Err(NO_ROWS_READ.into())
         );
+    }
+
+    /// Long text stalls a chunk for seconds with none; whatever a
+    /// checkpoint answers, the load goes on.
+    #[test]
+    fn every_fourth_chunk_is_followed_by_a_checkpoint() {
+        use crate::chunked::{CHECKPOINT_SQL, CHECKPOINT_TRIES, Reader as _};
+
+        for (refused, tries) in [(false, 1), (true, CHECKPOINT_TRIES)] {
+            let fake = Fake::new(
+                b"".to_vec(),
+                Box::new(move |_| match refused {
+                    true => Err(EngineError::Engine(
+                        "Cannot CHECKPOINT: there are other write transactions active".into(),
+                    )),
+                    false => Ok(crate::chunked::testing::nothing()),
+                }),
+            );
+            let mut reader = Reader {
+                reading: Reading::new(Corrections::default(), Dialect::default(), Vec::new()),
+                opening: Opening::default(),
+                columns: Vec::new(),
+            };
+            let mut followed = Vec::new();
+            for index in 0..9 {
+                let before = fake.sent.borrow().len();
+                let made = Made {
+                    index,
+                    start: 0.0,
+                    end: 1.0,
+                    rows: 1,
+                };
+                now(reader.after(&&fake, made)).unwrap();
+                let sent = fake.sent.borrow()[before..].to_vec();
+                if !sent.is_empty() {
+                    assert_eq!(sent, vec![CHECKPOINT_SQL; tries]);
+                    followed.push(index);
+                }
+            }
+            assert_eq!(followed, [3, 7]);
+        }
     }
 
     #[test]

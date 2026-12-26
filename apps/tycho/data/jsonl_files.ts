@@ -1,7 +1,7 @@
 // Builds the large JSON Lines test files, for a JSON Lines file's limits
 // (`perf/jsonl-limits.ts`): DuckDB's memory a byte of file, the time to the
 // first rows and the last, a chunk's time. Generated on native DuckDB into
-// `drop/` (gitignored, about 3.5 GB): the same bytes from the same DuckDB
+// `drop/` (gitignored, about 4.5 GB): the same bytes from the same DuckDB
 // and the same asteroid files.
 //
 // Three shapes, each at 100 MB and at 1 GB of JSON Lines (and at 4 GB only
@@ -17,7 +17,9 @@
 //   against a CSV's of the same rows.
 // - `text`: an evaluation log's long text: an id, a model, a prompt and a
 //   reply of 40 to 440 words each from a vocabulary of 5,000 made-up words
-//   (the common ones far more often), a score, a latency, and a time.
+//   (the common ones far more often), a score, a latency, and a time; and
+//   the same rows as a CSV beside each (`text-<size>.csv`), for how DuckDB
+//   compacts a CSV's long text as it loads.
 // - `embeddings`: an id, a label, and a list of 768 floats, seven decimals
 //   (`nested_files.ts`' embeddings, more rows).
 //
@@ -103,7 +105,7 @@ for (const [shape, { select, source, needs }] of Object.entries(SHAPES)) {
       console.log(`${name}: ${rows.toLocaleString('en-US')} rows, ${(bytes / 1e6).toFixed(1)} MB, ${((Date.now() - started) / 1000).toFixed(1)} s`);
     };
     await wrote(name, 'JSON Lines');
-    if (shape === 'flat') {
+    if (shape !== 'embeddings') {
       const twin = name.replace('.jsonl', '.csv');
       await db.run(`COPY (${select(size, asked)}) TO '${sql(join(dataDir, twin))}' (FORMAT csv, HEADER)`);
       await wrote(twin, 'CSV');

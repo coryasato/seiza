@@ -361,8 +361,7 @@ impl Workbench {
             });
             self.exports.downloads.insert(name.clone());
             // The words the bar said before the press, its name now known.
-            let before = export::file_name(&file, &named, &Dated::Later, run.format);
-            run.words = run.words.replacen(&before, &name, 1);
+            run.words = export::words_named(&run.words, &file, &named, &name, run.format);
             name
         };
         let press = Press {

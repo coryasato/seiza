@@ -93,9 +93,9 @@ nested-files *args: data-deps
     node {{app_dir}}/data/nested_files.ts {{args}}
 
 # The large JSON Lines test files (data/jsonl_files.ts), generated on native
-# DuckDB into data/drop/ (gitignored, about 3.5 GB, in about a minute): flat
-# (the asteroid rows, and the same rows as a CSV beside each), text (long
-# prompts and replies), and embeddings (768 floats), each at 100 MB and 1 GB;
+# DuckDB into data/drop/ (gitignored, about 4.5 GB, in about a minute): flat
+# (the asteroid rows) and text (long prompts and replies), each with the same
+# rows as a CSV beside it, and embeddings (768 floats), each at 100 MB and 1 GB;
 # text-4g only when named. Needs the asteroid files (`just tycho drop-files
 # fixtures/asteroids.csv x6.csv`). Pass name parts to build only those.
 jsonl-files *args: data-deps

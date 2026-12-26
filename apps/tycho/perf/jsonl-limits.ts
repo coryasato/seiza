@@ -36,8 +36,9 @@
 //   then the tables dropped and the memory read again. It stops where the
 //   crate's load would, at `chunked::MEMORY_BUDGET`, and says how much of the
 //   file it had read. `--checkpoint n` sends `CHECKPOINT tycho_csv` after
-//   every `n`th chunk (the crate's load sends none; DuckDB compacts the
-//   tables on a schedule of its own, and this asks whether a load can).
+//   every `n`th chunk (the crate's load of a JSON Lines file sends one
+//   after every chunk, a CSV's after every fourth, `csv::CHECKPOINT_EVERY`;
+//   DuckDB compacts the tables on a schedule of its own).
 // - `keys`: the whole file registered once and read for its keys before any
 //   chunk: DuckDB's sniff of every line (`sample_size = -1`), every key by
 //   `json_keys` over `read_ndjson_objects`, and the file's bytes read in the

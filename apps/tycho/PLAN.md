@@ -88,7 +88,7 @@ What's next for Tycho: milestone status, the next milestone's "done when" checks
 
 ## Active milestone
 
-None. Next is the session of "Bugs" below, A; then the roadmap's head, "Mutation testing, a module a session", which opens once it is on master.
+None. Next is the roadmap's head, "Mutation testing, a module a session", the ledger first.
 
 ---
 
@@ -187,32 +187,14 @@ Built locally; production stays as deployed until its last item. The order is de
 
 Found outside a milestone's diff, or asked and now to be settled, and left for a session of their own: each is confirmed, fixed or decided, and checked there, then leaves this list (its fix in `docs/LESSONS.md` if it surprised, its decision in `docs/DECISIONS.md`). Grouped by session; a new one joins the group it fits, or its own by its importance.
 
-**Session A comes before the mutation testing** (sorted with "Open questions" 2026-12-25; `docs/DECISIONS.md`, "Scope"). None changes a module it covers: a session that finds it must says so here, and that module's mutation session waits for it.
-
-**The order,** the owner starting each session by hand:
-
-| Step | Session | Where | Waits for |
-|---|---|---|---|
-| 1 | A. Opening a CSV: its timing (A2; its fix is done) | the fix's worktree | The machine quiet |
-| 2 | Mutation testing, the ledger first | master | A merged |
-
 **The machine is shared with another project,** so:
-- Two Tycho sessions at once at most, and one worktree.
+- Two Tycho sessions at once at most.
 - One heavy job at a time across both: a release build, a check in three browsers, or a timing. Look before starting one (`ps`), and build with `CARGO_BUILD_JOBS=4 nice -n 10`.
-- The worktree has its own `target/` (`.claude/rules/perf-harness.md`) and its own preview port (4273; master's is 4173). The first build there is a full one.
 - A check that fails while the other session works is run again alone before it's read as a fault.
-- Session B (export, done 2026-12-25) was on master and shares no code file with A. Both write in this file, `README.md`, and `docs/`: A's worktree is rebased on B's commit.
 
 ### In no session yet
 
 - **`just tycho jsonl`'s "DuckDB stopped after the load: back by itself" waits out its 5 minutes when the machine is loaded** (found 2026-12-25: once in Chromium at a load average near 40, 0 of 3 alone). Likely, not traced: a file whose first open took over 3 s is a slow one, which waits for the offer's press (`recovery::SLOW_OPEN_MS`), and the step presses nothing (`perf/jsonl.ts`, `views`). Proposed: the step reads which of the two it was given, and presses the offer where it's drawn.
-
-### Session A. Opening a CSV
-
-Files: `crate/src/csv.rs`, `crate/src/chunked.rs`.
-
-- **A2, on a quiet machine.** **A CSV's load and DuckDB's compaction.** A JSON Lines load sends `CHECKPOINT` after every chunk, because on long text DuckDB's own compaction was one chunk of 5 s (`docs/DECISIONS.md`, "Files and CSV", 2026-12-20). A CSV's load sends none: whether a CSV of long text stalls the same way, and what a checkpoint a chunk costs its load, isn't measured (`just tycho jsonl-limits --files flat-1g.csv --checkpoint 1` is the start; a CSV of long text is to write). **Read again at JSON Lines' close (2026-12-21, the app's own load, the release build in Chromium, the panel's "File chunks"):** with a checkpoint after every chunk, the slowest chunk was 387 ms on 1 GB of long text, 358 on 1 GB of flat keys, 441 on 1 GB of embeddings, and 350 to 386 on 4 GB of long text up to the budget's stop, against the stand-in's 142, 40, and 33 ms; no chunk stalled as the 5 s one did. The app's load reads each chunk's keys as well as its rows and guards its columns, so its whole load ran 35 s for long text and 49 s for flat keys, where the stand-in's took 10 and 9. So a checkpoint a chunk holds the stall away in the app as it did in the stand-in, and what it would cost a CSV is still unmeasured.
-  **To do:** a 1 GB CSV of long text written (`data/jsonl_files.ts` makes the JSON Lines one), loaded in the app with and without a checkpoint a chunk, its slowest chunk and its whole load read, and `flat-1g.csv` beside it. If no chunk stalls, that is the answer and nothing is built; if one does, a CSV's load takes the checkpoint where it pays.
 
 ## Open questions
 

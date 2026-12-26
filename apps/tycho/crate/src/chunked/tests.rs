@@ -6,7 +6,9 @@ use std::sync::Arc;
 use arrow::array::Int64Array;
 
 use super::*;
+use crate::chunked::testing::now;
 use crate::read::testing::result;
+
 #[test]
 fn a_late_column_is_read_once_shown_and_null_in_the_tables_before_it() {
     // A JSON Lines file: `error` first appears in the second chunk and
@@ -484,4 +486,40 @@ fn a_samples_windows_are_read_from_their_chunks() {
     ] {
         assert!(sql.contains(range), "{range}: {sql}");
     }
+}
+
+#[test]
+fn a_checkpoint_refused_is_tried_again_and_the_load_goes_on_if_it_stays_refused() {
+    const REFUSED: &str =
+        "TransactionContext Error: Cannot CHECKPOINT: there are other write transactions active";
+    let run = |answers: Vec<Result<(), EngineError>>| {
+        let mut answers = answers.into_iter();
+        let mut sent = Vec::new();
+        let taken = now(checkpoint(|sql| {
+            sent.push(sql);
+            std::future::ready(answers.next().unwrap())
+        }));
+        (taken, sent.len())
+    };
+    assert_eq!(run(vec![Ok(())]), (true, 1));
+    assert_eq!(
+        run(vec![Err(EngineError::Engine(REFUSED.into())), Ok(())]),
+        (true, 2)
+    );
+    // Refused every time: given up after three, and the load goes on.
+    assert_eq!(
+        run(vec![
+            Err(EngineError::Engine(REFUSED.into())),
+            Err(EngineError::Engine(REFUSED.into())),
+            Err(EngineError::Engine(REFUSED.into())),
+        ]),
+        (false, CHECKPOINT_TRIES)
+    );
+    // Any other answer is the last.
+    assert_eq!(run(vec![Err(EngineError::Cancelled)]), (false, 1));
+    assert_eq!(
+        run(vec![Err(EngineError::Engine("Out of Memory Error".into()))]),
+        (false, 1)
+    );
+    assert_eq!(CHECKPOINT_SQL, "CHECKPOINT tycho_csv");
 }

@@ -895,6 +895,18 @@ async function place(page: Page, name: string) {
     cell: (row: number) => ({ x: l.left + c.x + Math.min(30, c.width / 2), y: l.top + l.rowHeight * (row + 0.5) }),
   };
 }
+/** Where `aim` says to press, once it says the same two frames apart and
+ *  that point is the canvas: just after a file opens, the toolbar's row
+ *  moves the canvas down, and a place read before then is the toolbar. */
+async function settled(page: Page, aim: () => Promise<{ x: number; y: number }>): Promise<{ x: number; y: number }> {
+  for (const end = Date.now() + STEP; Date.now() < end; ) {
+    const at = await aim();
+    await frames(page);
+    const again = await aim();
+    if (at.x === again.x && at.y === again.y && (await page.evaluate(([x, y]) => document.elementFromPoint(x!, y!)?.tagName === 'CANVAS', [at.x, at.y]))) return at;
+  }
+  throw new Error('the place to press never settled on the canvas');
+}
 /** A press at `at`, once that point is the canvas and the pointer has
  *  rested two frames there (`.claude/rules/perf-harness.md`). */
 async function pressAt(page: Page, at: { x: number; y: number }, options: { button?: 'right'; shift?: boolean } = {}): Promise<void> {
@@ -1072,8 +1084,8 @@ async function late(page: Page, check: Check): Promise<void> {
   await slow(page, 5000);
   await open(page, path, { wait: false, way: 'drop' });
   await waitProbe(page, "w.ingest === 'loading' && w.rows > 0", TIMEOUT);
-  await pressAt(page, (await place(page, 'label')).header);
-  await pressAt(page, (await place(page, 'n')).header, { shift: true });
+  await pressAt(page, await settled(page, async () => (await place(page, 'label')).header));
+  await pressAt(page, await settled(page, async () => (await place(page, 'n')).header), { shift: true });
   const range = await until(page, table, (t) => JSON.stringify(t?.selection ?? null).includes('columns'));
   const rangeBefore = JSON.stringify(range?.selection ?? null);
   const stillLoading = (await probe(page)).ingest === 'loading';

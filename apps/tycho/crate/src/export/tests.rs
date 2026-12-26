@@ -953,6 +953,34 @@ fn a_downloads_name_ends_in_its_time_and_is_never_given_twice() {
     }
 }
 
+/// The room is read as the first export is pressed: until then the bar
+/// takes a browser with a save dialog to have storage, and names no time.
+#[test]
+fn the_words_before_the_press_take_the_downloads_name() {
+    for file in ["gcat.parquet".to_owned(), "a".repeat(200)] {
+        let name = download_name(&file, "All rows", "2026-01-05-090307", Format::Csv, |_| {
+            false
+        });
+        for dated in [Dated::Later, Dated::No] {
+            let before = file_name(&file, "All rows", &dated, Format::Csv);
+            assert_eq!(
+                words_named(
+                    &format!("Saves {before} · 21 MB"),
+                    &file,
+                    "All rows",
+                    &name,
+                    Format::Csv
+                ),
+                format!("Saves {name} · 21 MB")
+            );
+        }
+        assert_eq!(
+            words_named("Saves it", &file, "All rows", &name, Format::Csv),
+            "Saves it"
+        );
+    }
+}
+
 #[test]
 fn a_jsonl_file_whose_keys_differ_only_by_case_is_said_not_to_open_again() {
     let across = |values: &[&str]| {

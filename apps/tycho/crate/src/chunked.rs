@@ -933,13 +933,44 @@ pub trait Reader {
         chunk: Making<'_>,
     ) -> impl Future<Output = Result<Created, EngineError>>;
 
-    /// After a chunk is in: a CSV's first chunk of no rows checked, a JSON
-    /// Lines file's tables checkpointed.
+    /// After a chunk is in: a CSV's first chunk of no rows checked, and the
+    /// tables checkpointed as often as the format asks ([`checkpoint`]).
     fn after<H: Host>(
         &mut self,
         host: &H,
         made: Made,
     ) -> impl Future<Output = Result<(), EngineError>>;
+}
+
+/// Compacts the chunk tables, sent as a load goes: DuckDB compacts them when
+/// it chooses, and on long text that was one chunk of 5 s, in either format.
+/// How often is the format's ([`Reader::after`]): a JSON Lines file's after
+/// every chunk, a CSV's after every few (`docs/DECISIONS.md`, "Files and
+/// CSV", 2026-12-20 and 2026-12-25).
+pub const CHECKPOINT_SQL: &str = "CHECKPOINT tycho_csv";
+
+/// How many times [`checkpoint`] sends it while a write in flight refuses
+/// it, as a view's build does (`crate::view_rows::checkpoint`).
+pub const CHECKPOINT_TRIES: usize = 3;
+
+/// Sends [`CHECKPOINT_SQL`] through `send` until it's taken, tried again
+/// while a write in flight refuses it (another view's `DROP`), at most
+/// [`CHECKPOINT_TRIES`] times. Whatever its answer, the load goes on: the
+/// next chunk's checkpoint writes what this one couldn't. Says whether it
+/// was taken.
+pub async fn checkpoint<F, A>(mut send: F) -> bool
+where
+    F: FnMut(&'static str) -> A,
+    A: Future<Output = Result<(), EngineError>>,
+{
+    for _ in 0..CHECKPOINT_TRIES {
+        match send(CHECKPOINT_SQL).await {
+            Ok(()) => return true,
+            Err(EngineError::Engine(message)) if message.contains("other write transactions") => {}
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 /// Where the first chunk is, found and registered by the format's start.

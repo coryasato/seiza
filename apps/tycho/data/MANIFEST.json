@@ -753,5 +753,19 @@
     "sha256": "be15837b88539180229e40b28f018441d79ead2449a8e2f0c9807e69e4768eff",
     "source": "generated: 6,000 rows of 26 columns of odd values; what each must show is in messy-expected.ts",
     "writer": "DuckDB v1.4.5, ZSTD, ROW_GROUP_SIZE 2048, no dictionaries"
+  },
+  "drop/text-1g.csv": {
+    "rows": 314011,
+    "bytes": 979565077,
+    "sha256": "f0ac2c617f0220fa1bd117eae4fe9d190538a3b81e219b16ba5ec5be5dbcffe6",
+    "source": "generated: an id, a model, a prompt and a reply of 40 to 440 words each from 5,000 made-up words, a score, a latency, a time; 314,011 rows",
+    "writer": "DuckDB v1.4.5, CSV"
+  },
+  "drop/text-100m.csv": {
+    "rows": 31401,
+    "bytes": 98164581,
+    "sha256": "e1d7954fe6d0742429d2bd5fbbbbb1d3251a318c86a7088fb0e1148f11bcf6e1",
+    "source": "generated: an id, a model, a prompt and a reply of 40 to 440 words each from 5,000 made-up words, a score, a latency, a time; 31,401 rows",
+    "writer": "DuckDB v1.4.5, CSV"
   }
 }

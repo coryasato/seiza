@@ -255,6 +255,20 @@ pub fn download_name(
     name
 }
 
+/// `words`, said before the press, with the download's `name` in the place
+/// of the one they gave: dated by [`WHEN`], or not dated at all where the
+/// room wasn't read yet and a save dialog was expected.
+pub fn words_named(words: &str, file: &str, view: &str, name: &str, format: Format) -> String {
+    [Dated::Later, Dated::No]
+        .iter()
+        .map(|dated| file_name(file, view, dated, format))
+        .find(|before| words.contains(before.as_str()))
+        .map_or_else(
+            || words.to_owned(),
+            |before| words.replacen(&before, name, 1),
+        )
+}
+
 /// The file's name: the stem of the file's name and the view's name, in
 /// lower case, what a file name can't hold (a path's separators, a
 /// reserved character, a control, a space) made `-`, runs of `-`

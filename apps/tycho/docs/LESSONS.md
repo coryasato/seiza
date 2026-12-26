@@ -2557,3 +2557,12 @@ Results: no results note (Tycho records no measurements).
 - **DuckDB quotes no line where the first one is at fault.** A byte that isn't UTF-8 in the header puts its reason where the quoted line would be, and the rewritten summary dropped it, with the way on. The check's Latin-1 file had its byte in a row; the code review found it.
 
 Results: no results note (Tycho records no measurements).
+
+## Bugs, session A: a CSV's load and DuckDB's compaction (2026-12-25)
+
+**Surprises:**
+- **The stall is the text's, not the format's.** A CSV of long text stalled at the same place as a JSON Lines file of the same rows (chunks 80 to 83 of about 122), for the same 5 s. The CSVs loaded until now were all short columns, which DuckDB compacts every few chunks unasked.
+- **The panel's "File chunks" leaves the checkpoints out.** Its slowest chunk is the `CREATE` alone, so it read 235 ms where the longest wait was 396: a checkpoint's cost is read from the queries sent, or from the row count's gaps.
+- **A check failed beside the change and had nothing to do with it.** `just tycho jsonl`'s `late` in WebKit pressed a header aimed before the toolbar's row had moved the canvas down 31 px, and waited out its limit over the toolbar (1 of 3 alone, every run beside another). It now reads the place again until it holds still.
+
+Results: no results note (Tycho records no measurements).

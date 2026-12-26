@@ -35,7 +35,7 @@ use seiza_duckdb::sql::{ColumnInfo, column, quote_identifier, same_name, string_
 
 use crate::chunked::{
     ChunkEnd, Created, Ended, Ending, First, Host, Made, Making, OwnNames, Scan, Sizer, WINDOW,
-    Widening, schema_sql,
+    Widening, checkpoint, schema_sql,
 };
 use crate::command::said;
 
@@ -1441,35 +1441,6 @@ pub fn first_chunk_start(head: &[u8]) -> u64 {
 
 /// How far back from the size aimed at the scanner reads for a line end.
 pub const BACK: u64 = 64 << 10;
-
-/// Sent after every chunk: DuckDB compacts the tables when it chooses, and
-/// on long text that was one chunk of 5 s; with it the longest is 142 ms
-/// (`docs/DECISIONS.md`, "Files and CSV", 2026-12-20).
-pub const CHECKPOINT_SQL: &str = "CHECKPOINT tycho_csv";
-
-/// How many times [`checkpoint`] sends it while a write in flight refuses
-/// it, as a view's build does (`crate::view_rows::checkpoint`).
-pub const CHECKPOINT_TRIES: usize = 3;
-
-/// Sends [`CHECKPOINT_SQL`] through `send` until it's taken, tried again
-/// while a write in flight refuses it (another view's `DROP`), at most
-/// [`CHECKPOINT_TRIES`] times. Whatever its answer, the load goes on: the
-/// next chunk's checkpoint writes what this one couldn't. Says whether it
-/// was taken.
-pub async fn checkpoint<F, A>(mut send: F) -> bool
-where
-    F: FnMut(&'static str) -> A,
-    A: Future<Output = Result<(), EngineError>>,
-{
-    for _ in 0..CHECKPOINT_TRIES {
-        match send(CHECKPOINT_SQL).await {
-            Ok(()) => return true,
-            Err(EngineError::Engine(message)) if message.contains("other write transactions") => {}
-            Err(_) => return false,
-        }
-    }
-    false
-}
 
 /// Finds where a JSON Lines file's chunks end: at the last line end in
 /// the [`BACK`] bytes before the size aimed at; past it, where the line it

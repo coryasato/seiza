@@ -1,9 +1,6 @@
-use std::pin::pin;
 use std::sync::Arc;
-use std::task::{Context, Poll, Waker};
 
 use arrow::array::{ArrayRef, Int64Array};
-use seiza_duckdb::EngineError;
 use seiza_duckdb::sql::ColumnInfo;
 
 use super::*;
@@ -826,51 +823,6 @@ fn a_chunk_ends_at_the_last_line_end_before_its_aim() {
     assert_eq!(first_chunk_start(b"{\"a\":1}"), 0);
 }
 
-/// Polls `future` once: each answer here is ready at once.
-fn now<F: Future>(future: F) -> F::Output {
-    let mut context = Context::from_waker(Waker::noop());
-    match pin!(future).poll(&mut context) {
-        Poll::Ready(output) => output,
-        Poll::Pending => panic!("not ready"),
-    }
-}
-
-#[test]
-fn a_checkpoint_refused_is_tried_again_and_the_load_goes_on_if_it_stays_refused() {
-    const REFUSED: &str =
-        "TransactionContext Error: Cannot CHECKPOINT: there are other write transactions active";
-    let run = |answers: Vec<Result<(), EngineError>>| {
-        let mut answers = answers.into_iter();
-        let mut sent = Vec::new();
-        let taken = now(checkpoint(|sql| {
-            sent.push(sql);
-            std::future::ready(answers.next().unwrap())
-        }));
-        (taken, sent.len())
-    };
-    assert_eq!(run(vec![Ok(())]), (true, 1));
-    assert_eq!(
-        run(vec![Err(EngineError::Engine(REFUSED.into())), Ok(())]),
-        (true, 2)
-    );
-    // Refused every time: given up after three, and the load goes on.
-    assert_eq!(
-        run(vec![
-            Err(EngineError::Engine(REFUSED.into())),
-            Err(EngineError::Engine(REFUSED.into())),
-            Err(EngineError::Engine(REFUSED.into())),
-        ]),
-        (false, CHECKPOINT_TRIES)
-    );
-    // Any other answer is the last.
-    assert_eq!(run(vec![Err(EngineError::Cancelled)]), (false, 1));
-    assert_eq!(
-        run(vec![Err(EngineError::Engine("Out of Memory Error".into()))]),
-        (false, 1)
-    );
-    assert_eq!(CHECKPOINT_SQL, "CHECKPOINT tycho_csv");
-}
-
 #[test]
 fn the_reading_says_what_was_nested_timed_late_and_widened() {
     let mut reading = Reading::new(vec![
@@ -1036,7 +988,8 @@ mod loaded {
     use super::column;
     use crate::chunked::testing::{Fake, created, ints, memory, nothing, now};
     use crate::chunked::{
-        ChunkEnd, Chunks, Early, Ingest, MEMORY_BUDGET, MEMORY_SQL, OwnNames, Scan, Sizer,
+        CHECKPOINT_SQL, ChunkEnd, Chunks, Early, Ingest, MEMORY_BUDGET, MEMORY_SQL, OwnNames, Scan,
+        Sizer,
     };
     use crate::read::testing::{result, strings};
 
