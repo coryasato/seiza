@@ -87,7 +87,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { gzipSync } from 'node:zlib';
-import { chromium, firefox, webkit, type BrowserContext, type BrowserType, type Page } from '@playwright/test';
+import { chromium, firefox, webkit, type BrowserContext, type BrowserType, type ConsoleMessage, type Page } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
 import { EXPECTED, LONG_NAME, type Shown } from '../data/messy-expected.ts';
 import { Digits, parsed } from '../data/jsonl-lines.ts';
@@ -340,6 +340,18 @@ async function until<T>(page: Page, get: () => Promise<T>, ok: (value: T) => boo
   }
   return value;
 }
+
+/** The pages being left (`leave`). */
+const leaving = new WeakSet<Page>();
+/** Leaves the page for a blank one. WebKit says a range DuckDB was still
+ *  reading failed as its page goes: that line is the leaving's (`cutOff`), and
+ *  any other, or the same at any other time, is the page's. */
+async function leave(page: Page): Promise<void> {
+  leaving.add(page);
+  await page.goto('about:blank');
+  leaving.delete(page);
+}
+const cutOff = (message: ConsoleMessage) => leaving.has(message.page()!) && /^FAIL WITH: Error: Range request for .* failed with error: NetworkError/.test(message.text());
 
 /** Waits until the page has nothing under way, read three times running: a
  *  press's work can begin a frame or two after it. */
@@ -2373,13 +2385,13 @@ async function hubJob({ page, file, diff, note }: Visit): Promise<void> {
   await Promise.all([page.waitForURL((to) => to.hash.length > 1, { timeout: TIMEOUT }), allow.click()]);
   await until(page, () => page.locator('footer [data-where-from]:visible').first().innerText({ timeout: 500 }).catch(() => ''), (text) => /Read from/.test(text), TIMEOUT);
   note('allowed, and open', `${await whereFrom(page)}; ${await countOf(page)}`);
-  // The page with its probes, the switch still on. Left once what it reads
-  // is in: WebKit says a read cut off by leaving failed.
+  // The page with its probes, the switch still on. Left once its count of
+  // what's read rests, though a long range can still be out then (`leave`).
   let last = '';
   await until(page, async () => [last, (last = await whereFrom(page))], ([before, now]) => before === now && now !== '' && !/· (\d+(\.\d)?) kB · /.test(now!), STEP);
   // wait: fixed, no read begun in this span after the last
   await page.waitForTimeout(2000);
-  await page.goto('about:blank');
+  await leave(page);
   await page.goto(url.href);
   const started = Date.now();
   await type(PATHS[file]);
@@ -2997,7 +3009,7 @@ async function visit(job: string, file: File, name: string, part: number, parts:
   const browser = kept ? null : await ENGINES[name]!.launch(name === 'chromium' ? { channel: 'chromium' } : {});
   const visitor = async (context: BrowserContext) => {
     context.on('weberror', (error) => diff('a page error', error.error().message));
-    context.on('console', (message) => message.type() === 'error' && diff('a console error', message.text().slice(0, 300)));
+    context.on('console', (message) => message.type() === 'error' && !cutOff(message) && diff('a console error', message.text().slice(0, 300)));
     await context.addInitScript(heard);
     context.setDefaultTimeout(STEP);
     return context;

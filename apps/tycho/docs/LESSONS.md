@@ -2693,5 +2693,6 @@ Results: no results note (Tycho records no measurements); the counts are in `doc
 - **A hand doesn't get in between:** opened with no delay, 6 of 20 stuck in WebKit; at 100, 200, 400, and 800 ms, none of 80, and none of 10 at 100 ms in the slowed Chromium. So the check waits for the row's focus, and the page is unchanged.
 - **Production already holds the new build's bundles.** Version 1 runs the same DuckDB-Wasm, so the two files in R2 match this build's byte for byte.
 - **The tag that "builds the deployed app" doesn't build what is deployed.** It marks version 1's last commit, a week after its last deploy, with 30 commits to the build's sources between. `wrangler`'s list of versions, with their dates, showed it; no document did.
+- **A one-off met twice wasn't one.** The last whole sweep's one difference, a range request to huggingface.co failing in WebKit, was set aside when three runs of its job alone didn't meet it. This sweep met it again, and six runs alone didn't. Three at once met it every time: with the network shared, a 17 MB range outlasts the check's two seconds of quiet, so the check left its page mid-read, and WebKit says a read cut off that way failed. A failure met only in the whole run is tried again under the whole run's load.
 
 Results: no results note (Tycho records no measurements).
