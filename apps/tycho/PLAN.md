@@ -70,6 +70,7 @@ What's next for Tycho: milestone status, the next milestone's "done when" checks
 | M40 | Export as JSONL: a view written as JSONL, beside CSV and Parquet, every value in its own digits | Done 2026-12-22 |
 | M41 | Compressed JSONL and CSV files: a `.jsonl.gz` or a `.csv.gz` opened as the file inside it is, a chunk at a time | Done 2026-12-23 |
 | M42 | The sweep by hand, and a messy file: the whole app used as its people would, over odd values among others, by Claude and then by the owner, and what it found fixed | Done 2026-12-25 |
+| M43 | Mutation testing, a module a session: small changes made to the modules a fault would cost most in, each noticed by a test or named as changing nothing | Open, 2026-12-25: Part A next |
 | Later | The roadmap below, in order | Each item becomes a milestone when it's opened |
 
 **Closing a milestone:** every "done when" check passes; new decisions are in `docs/DECISIONS.md`; a `docs/LESSONS.md` entry is written; and the milestone's spec and evidence move from here to the end of `docs/milestones.md`, leaving one row above. Tycho records no measurements (root `docs/DECISIONS.md`, "Measurement protocol", 2026-11-17); what it still checks is in M11.
@@ -88,7 +89,81 @@ What's next for Tycho: milestone status, the next milestone's "done when" checks
 
 ## Active milestone
 
-None. Next is the roadmap's head, "Mutation testing, a module a session", the ledger first.
+### M43: Mutation testing, a module a session
+
+Opened 2026-12-25 from the roadmap's head. Planned in seven parts, ten sessions to start with: a module a session, the groupings in two, four modules written since the list was made in two, and the close. A part whose survivors are too many for its session takes a second, named in its header. Each session's run is one heavy job, and nothing else builds the workspace or commits from its checkout meanwhile ("Bugs", below, on the shared machine).
+
+**What it is:** `cargo mutants` changes a module one small edit at a time (a comparison turned, a function's answer replaced) and runs the tests. A change no test notices is a gap: a test is written for it, or it's named as one that can't alter what the module does. Proposed by the owner, 2026-12-14, a module a session in place of one long run, so the fixes land beside what found them (`docs/DECISIONS.md`, "Perf tooling and budgets", 2026-12-14; after the sweep, "Scope", 2026-12-23).
+
+**The modules, in this order** (mutants as `--list` counts them, 2026-12-25):
+
+| Part | Module (`crate/src/`) | Mutants | What a survivor could mean |
+|---|---|---|---|
+| A | `consent.rs`, the ledger | 143 | A remote read past the line with nothing asked |
+| B | `rows.rs`, a view's rows | 477 | Rows that aren't the view's, or a wait that never ends |
+| C | `export/machine.rs`, an export's life | 207 | An export settled twice, or never |
+| D | `fetch.rs`, a remote read's figures | 131 | A figure Tycho shows wrong unseen |
+| E | `filter.rs` | 390 | A filter that keeps the wrong rows |
+| F | `group.rs` | 618 | A wrong total, or a group's rows that aren't its own |
+| G | `written.rs`, and in `written/`, `address.rs`, `merge.rs`, and `entry.rs` | 166, 67, 158, and 121 | A link's view taken in unchecked; a kept view lost between two tabs, or at the caps |
+
+`recovery.rs` was run whole on 2026-12-14 (42, none lived) and hasn't changed since. Part G was added by the owner at the opening (`docs/DECISIONS.md`, "Scope", 2026-12-25).
+
+**How a session runs,** in two passes, since a module's own tests catch most of its mutants and take 0.2 to 7 s where the whole suite takes 12. Until Part A's A5 this stands in place of `perf/CLAUDE.md`'s command:
+
+1. *The module's own tests:* `CARGO_BUILD_JOBS=4 nice -n 10 cargo mutants -p tycho -f apps/tycho/crate/src/<module>.rs --in-place -o target/mutants/<module> -- --lib -- <its tests' path>`. The baseline must say it ran tests: a path that matches none passes, and every mutant "lives".
+2. *What lived, against the whole suite:* the same command with `--iterate` and no path after `--lib`. It skips what was caught and what didn't compile, by the lists under `-o`, so the survivors and the timeouts alone run again, every model test among them.
+3. *After the new tests,* the second pass again: each mutant a test was written for is caught, which is the proof that the test fails with it.
+
+- **The results stay in `target/mutants/`** (gitignored), one folder a module, so a stopped run or a part's second session goes on from them with `--iterate`. A run of anything else (one mutant tried alone) takes another `-o`: a run without `--iterate` drops the caught list.
+- **It starts from a clean tree.** Once the session has written tests or a fix, a run stopped mid-mutant is undone by taking out the mutant alone (its diff is in `mutants.out/diff/`), never by restoring the file from git, which would drop them too. A search of the module for `changed by cargo-mutants` ends every session.
+- **A mutant's name holds its line and column,** so a fault's fix makes every mutant below it a new one. After such a fix the first pass is run again from the start, into an empty folder, and asks about a code review first if it will pass 20 minutes; on code already reviewed it starts without asking (root `CLAUDE.md`, "Working agreements").
+
+**What the first pass should take, reckoned and not yet tried:** a rebuild after a change is 6 s (2026-12-25, an M1, niced, 4 jobs), so with each module's own tests about 30 minutes for A, 80 for B, 25 for C, 15 for D, 40 for E, 65 for F, and 90 for G's four, before the tool's own work. The second pass adds about 18 s a survivor, twice: near 16 minutes each time for B, if as many live as on 2026-12-14. Part A's run says how far off these are.
+
+**Every part is done when,** for its module:
+
+- *1, run:* every mutant has an outcome, with the counts written here (caught, lived, timed out, doesn't compile). One that times out in both passes is read: where the mutant itself never ends, the tests have noticed it, and it's counted here as caught by the timeout; otherwise it lived.
+- *2, answered:* each that lived in the second pass is one of three:
+  - *killed* by a new test, seen caught in the pass run again, the tests passing without it;
+  - *equivalent,* a change that can't alter what the module does;
+  - *caught outside `cargo test`,* by a check that needs native DuckDB (`values-check`, `group-check`, `summary-check`, `read-check`, `export-check`, `figure-check`), and only where its case can't be moved into `cargo test`, which is done wherever it needs neither a sample file nor native DuckDB. Three of a module's (all, where it has fewer) are tried: the mutant applied, the check run, and it fails, or the claim is a gap. Each is written here with its check.
+- *The last two go in `.cargo/mutants.toml`'s `exclude_re`* (made by the first session that needs it), so the next run skips them: one pattern a mutant, a comment above it with the reason or the check. A pattern names the file, the function, and the change, and the line and column too where another mutant of that function reads the same (235 of `rows.rs`' 477 share a name with another). Each is checked as it's added: `--list` shows exactly one mutant fewer. A line that has moved since brings its mutant back as one that lived, to be read again.
+- *3, a fault is a fault:* where a survivor shows the module itself is wrong, it's fixed here with its test, or put to the owner if the fix changes what a visitor sees.
+- *4, closed:* the pass run again lists none that lived; `just tycho lint` and `cargo test -p tycho` pass; a `docs/LESSONS.md` entry is written.
+
+**Not in it:** the rest of the crate, which G5's proposal would hold from here on; the page's TypeScript and the engine; the workbench's files, whose behavior the browser checks hold.
+
+### Part A: the ledger (one session: A1 to A5)
+
+- [ ] **A1 to A4,** as above, over `consent.rs`, its own tests `consent`: the only part whose first pass runs the ledger's model.
+- [ ] **A5. The two passes proven, and written down.** The second pass's list is the first's survivors and timeouts and nothing else, read from the tool's own output; then `perf/CLAUDE.md`, "Mutation testing, by hand", takes the two passes in place of its one command, whose `--skip consent::model` no longer saves much (12.1 s with the model, 11.5 without: other tests have grown), the measured time a mutant, how a pattern singles one out, and how a stopped run is undone and gone on with.
+
+### Part B: a view's rows (one session: B1 to B4)
+
+- [ ] **B1 to B4,** over `rows.rs`, its own tests `rows::`. Of the 119 run on 2026-12-14, 13 lived: `view` building a machine without its `parked`, `making` as always true or false, `counting`'s `||`, and `sort_waits` and `counted` replaced whole or their comparisons turned. The module has changed since, so all 477 run, and what became of each of these is written here.
+
+### Part C: the export's machine (one session: C1 to C4)
+
+- [ ] **C1 to C4,** over `export/machine.rs`, its own tests `export::machine`.
+
+### Part D: the figures (one session: D1 to D4)
+
+- [ ] **D1 to D4,** over `fetch.rs`, its own tests `fetch`; the check outside `cargo test` is `just tycho figure-check`.
+
+### Part E: the filters (one session: E1 to E4)
+
+- [ ] **E1 to E4,** over `filter.rs`, its own tests `filter`. Its survivors in SQL are the likeliest to be caught outside `cargo test` (check 2).
+
+### Part F: the groupings (two sessions: F1, and F2 for half of what lived; then the rest of F2, F3, and F4)
+
+- [ ] **F1 to F4,** over `group.rs`, its own tests `group`, its SQL as Part E's. Both passes run whole in the first session, and what lived is listed here and divided between the two. Not by `--shard`: the tool cuts a shard from the list after what is excluded and already caught, so the halves move between passes.
+
+### Part G: a view written down, and the close (three sessions: G1 to G4 for the link's two modules, then for the kept views' two, then G5 and the close)
+
+- [ ] **G1 to G4 over what reads a link,** a run each: `written.rs`, its own tests `written::tests` and `written::model`, and `written/address.rs`, its own `written::address`.
+- [ ] **G1 to G4 over what is kept on the device,** a run each: `written/merge.rs`, its own tests `written::merge`, and `written/entry.rs`, its own `written::entry`.
+- [ ] **G5. What holds new code from here on, decided by the owner** from what these runs cost. Proposed: `cargo mutants --in-diff` over a milestone's diff (`git diff <its first commit>^ > <scratch>.diff`) in every milestone's closing checks, a change to the `milestone` skill. It holds only the lines a milestone changes, so with it comes the list of modules written since 2026-12-14 that no run has covered (`written/link.rs` and `written/keep.rs`; the JSON Lines and gzip readers, the chunked load, nested values, the export's newer files, `trust.rs`, `instructions.rs`, and `view_rows.rs`, moved in from the engine), for the owner to leave or to place on the roadmap.
 
 ---
 
@@ -100,12 +175,7 @@ Each item becomes a milestone when it's opened. Each links to its section of [th
 
 Built locally; production stays as deployed until its last item. The order is decided in `docs/DECISIONS.md`, "Scope", 2026-11-25, 2026-11-27 for the items added since, and 2026-12-23 for the sweep before the mutation testing.
 
-1. **Mutation testing, a module a session:** each mutant `cargo mutants` makes of a module that changes what it does is killed by a test, or named as one that can't. Proposed by the owner, 2026-12-14, in place of one long run before the deploy: a run's survivors are its session's work, so the fixes land beside what found them. How a run is made, one job, niced, in place, is `perf/CLAUDE.md`, "Mutation testing, by hand".
-   - **The modules, one session each, in this order** (mutants as `--list` counts them, 2026-12-14): the ledger, `consent.rs` (135: a survivor there could mean a read past the line with nothing asked; the only session that runs the ledger's model, 9 s of the suite's 10); `rows.rs` (481, 362 not yet run; 13 lived of the first 119: `view` building a machine without its `parked`, `making` as always true or false, `counting`'s `||`, `sort_waits` and `counted` replaced whole or their comparisons turned); the export's machine, `export/machine.rs` (194); the figures, `fetch.rs` (131: a survivor means a figure Tycho shows could be wrong unseen); `filter.rs` (281); and `group.rs` (572, in two shards, `--shard 1/2` and `2/2`). `recovery.rs` was run whole on 2026-12-14 and none lived. Nothing else is in it: the rest of the crate is held by the diff mode below from here on.
-   - **A session's "done when":** every mutant that lived is killed by a new test (failing with the mutant, passing without it), or named as equivalent, a change that can't alter what the module does, in `.cargo/mutants.toml`'s `exclude_re`, one pattern a mutant with its reason in a comment above it, so the next run skips it rather than reading it again.
-   - **A survivor in a SQL builder (`filter.rs`, `group.rs`) may be caught elsewhere,** by a check `cargo test` doesn't run (`group-check`, `summary-check`, `read-check`, `export-check`: the crate's ignored tests piped through native DuckDB). Each named so says which check catches it, and a few in each module are tried: the mutant applied, the check run, and it fails, or the claim is a gap. Where a case is cheap to move into `cargo test` (no sample file, no native DuckDB), it's moved instead, so every run sees it.
-   - **After it, proposed:** `cargo mutants --in-diff` over a milestone's diff (`git diff <its first commit>^ > <scratch>.diff`) in every milestone's closing checks, a run of minutes, so new code is held where this milestone leaves the old; a change to the `milestone` skill, decided once this milestone's sessions show what a run costs.
-2. **Ship the rebuild.** The new Tycho replaces the deployed one: the deploy; Gaia and the asteroids out of production's R2, which then holds DuckDB-Wasm's two wasm bundles alone; the zone's WAF rules and rate limit looked at again against the new build's requests, right after, and the switch's endpoints, a `POST` each on `/remote/on` and `/remote/off`, and the instructions' two files, a `GET` each on `/llms.txt` and `/llms-actions.json`, joining the zone's path and method allowlist while the page's marked copy (`/index.remote.html`) stays out of it (the rules' text in the gitignored `docs/private/zone.md`); and `README.md` and the root README's row as a visitor finds the app; and, against the deployed build, an export saved on a phone (iOS Safari, Android Chrome), moved here from M27's F2 (the owner, 2026-12-09), and on the same phones the sample sorted, grouped, and pivoted, then a larger CSV opened, whether the tab is ended under DuckDB's budget ("Open questions", "DuckDB's memory budget"); and, from the deployed page in Chrome, Firefox, and Safari, an `http://` address and an address on the visitor's own network pasted as a file's URL, whether each browser asks, refuses, or reads, which M28's A1 couldn't run locally; from Trust, the policy's header read in production, and the zone's settings that rewrite a page checked off (`docs/hosting.md`, "What a zone setting must not do to the page"), and, by hand in Chrome, Firefox, and Safari against production: a file dropped with the machine's network off, and whether Safari asks for DuckDB's wasm again on a second visit (the zone's settings' text in the gitignored `docs/private/zone.md`; the checks by hand moved here from Trust's close, `docs/DECISIONS.md`, "Scope", 2026-12-17; those the local build can answer are the sweep's, M42's D3). From "Views kept on the device": a link's form is read by every later build from the deploy on (its version, `crate/src/written.rs`), and a link made locally names the local origin, so none made before the deploy is promised to open. And by hand against the deployed build, in Chrome, Firefox, and Safari, the checks moved here from that milestone's close: a view's link sent through a mail client and a chat app and followed; links of about 500, 2,000, 4,000, and 8,000 characters pasted through a mail client, two chat apps, and a document and followed (which may raise the 2,000, `written/address.rs`' `LINK_MOST`); and Safari's forgetting read against the keep row's note. Nothing of Kirkwood runs on Tycho's hostname: the zone's redirect for its old path answers before Tycho's rules and Worker. *The owner confirms every deletion in production and the deploy.* *(`docs/DECISIONS.md`, "Hosting", 2026-11-23.)*
+1. **Ship the rebuild.** The new Tycho replaces the deployed one: the deploy; Gaia and the asteroids out of production's R2, which then holds DuckDB-Wasm's two wasm bundles alone; the zone's WAF rules and rate limit looked at again against the new build's requests, right after, and the switch's endpoints, a `POST` each on `/remote/on` and `/remote/off`, and the instructions' two files, a `GET` each on `/llms.txt` and `/llms-actions.json`, joining the zone's path and method allowlist while the page's marked copy (`/index.remote.html`) stays out of it (the rules' text in the gitignored `docs/private/zone.md`); and `README.md` and the root README's row as a visitor finds the app; and, against the deployed build, an export saved on a phone (iOS Safari, Android Chrome), moved here from M27's F2 (the owner, 2026-12-09), and on the same phones the sample sorted, grouped, and pivoted, then a larger CSV opened, whether the tab is ended under DuckDB's budget ("Open questions", "DuckDB's memory budget"); and, from the deployed page in Chrome, Firefox, and Safari, an `http://` address and an address on the visitor's own network pasted as a file's URL, whether each browser asks, refuses, or reads, which M28's A1 couldn't run locally; from Trust, the policy's header read in production, and the zone's settings that rewrite a page checked off (`docs/hosting.md`, "What a zone setting must not do to the page"), and, by hand in Chrome, Firefox, and Safari against production: a file dropped with the machine's network off, and whether Safari asks for DuckDB's wasm again on a second visit (the zone's settings' text in the gitignored `docs/private/zone.md`; the checks by hand moved here from Trust's close, `docs/DECISIONS.md`, "Scope", 2026-12-17; those the local build can answer are the sweep's, M42's D3). From "Views kept on the device": a link's form is read by every later build from the deploy on (its version, `crate/src/written.rs`), and a link made locally names the local origin, so none made before the deploy is promised to open. And by hand against the deployed build, in Chrome, Firefox, and Safari, the checks moved here from that milestone's close: a view's link sent through a mail client and a chat app and followed; links of about 500, 2,000, 4,000, and 8,000 characters pasted through a mail client, two chat apps, and a document and followed (which may raise the 2,000, `written/address.rs`' `LINK_MOST`); and Safari's forgetting read against the keep row's note. Nothing of Kirkwood runs on Tycho's hostname: the zone's redirect for its old path answers before Tycho's rules and Worker. *The owner confirms every deletion in production and the deploy.* *(`docs/DECISIONS.md`, "Hosting", 2026-11-23.)*
 
 ### After the first release
 
