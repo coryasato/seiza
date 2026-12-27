@@ -54,11 +54,11 @@ The observatory stood still while Tycho was rebuilt. It catches up **right after
 |---|---|
 | gpui-kit 1.0.0, GPUI, TanStack Virtual, Chromium | "The dependency upgrade's runs", below |
 | The engine split into a core and plugins, and what `shared-web/` changed since | "The engine split's catch-up", below |
-| DuckDB, if it is upgraded | "The DuckDB upgrade", below |
+| DuckDB 2.0, and Tycho's memory session if it changes the engine's core | "The DuckDB upgrade", below |
 
-**Whether DuckDB is in it** is decided by the engine's M1 ([its PLAN](../../engines/duckdb/PLAN.md)), before Excel opens: the re-measure runs on whichever version is then in the tree.
+**DuckDB is in it:** the engine's M2 takes the upgrade ([its PLAN](../../engines/duckdb/PLAN.md)), and Tycho's memory session and Excel files come before the re-measure. **Nothing here is deployed on the new DuckDB** until "The DuckDB upgrade", below, is ticked.
 
-**These don't wait:** each finds or fixes a fault that isn't DuckDB's, so the re-measure has less to trip on. If DuckDB is upgraded, the last three are run once more after it.
+**These don't wait:** each finds or fixes a fault that isn't DuckDB's, so the re-measure has less to trip on. The last three are run once more after the DuckDB upgrade.
 
 - [ ] `just observatory lint`, and `just observatory bytes` against the drift note, so any file no line explains is found now.
 - [ ] `just observatory tanstack-parity` passing twice running ("The dependency upgrade's runs").
@@ -69,12 +69,12 @@ The observatory stood still while Tycho was rebuilt. It catches up **right after
 
 ## The DuckDB upgrade
 
-Only if the engine's M1 decides to take it; made exact then. Both contenders load the engine's core, so it reaches both sides alike.
+DuckDB-Wasm 1.32.0 → 1.33.1-dev136.0, on DuckDB 2.0.1 (root `docs/DECISIONS.md`, "Toolchain and build", 2026-12-27). Both contenders load the engine's core, so it reaches both sides alike. The engine's M2 leaves both building and linting on it, with a line in the drift note; the rest is here.
 
-- [ ] **The bundles' names,** where this app spells them: `perf/engine-files.ts`, the justfile's `--compressed` lists, `perf/bytes.json`, and the Worker's paths (`worker/src/files.ts`, `duckdb/v<version>/…`); and each bundle, compressed, still under the 25 MiB static-asset limit.
-- [ ] **Both contenders load the same bundle,** whichever the core chooses, and `just observatory engine-files` passes. If it is a threaded one, whether the comparison is still the one the page describes is decided before anything is measured.
-- [ ] **apache-arrow** stays the version DuckDB-Wasm asks for, on TanStack's side.
-- [ ] **Native DuckDB in `data/`** (`@duckdb/node-api`) moves with it. The data files stay as they are, unless one is built again for a reason of its own.
+- [ ] **The bundles' names,** `eh` and `mvp` now `base` alone (the extensions' folder stays `wasm_eh`, and `wasm_mvp` goes), where this app spells them and the engine's M2 didn't need to: `perf/engine-files.ts`, the justfile's `--compressed` lists, `perf/bytes.json`, and the Worker's paths (`worker/src/files.ts`, `duckdb/v<version>/…`); and the bundle, compressed, still under the 25 MiB static-asset limit (6.3 MiB in the trial).
+- [ ] **Both contenders load the same bundle,** `base`, and `just observatory engine-files` passes. It isn't the threaded one, so the comparison is the one the page describes.
+- [ ] **apache-arrow** stays 17 on TanStack's side, which dev136 still asks for.
+- [ ] **Native DuckDB in `data/`** (`@duckdb/node-api`) moves to 2.0.1-r.2. The data files stay as they are, unless one is built again for a reason of its own.
 - [ ] **The page SQL's answers are the same** on both sides (`just observatory fixtures`, the contract checks), and `tanstack-parity` and `tail` pass again, since both read through DuckDB.
 - [ ] **The scenarios it touches** measured again in the one re-measure, their explainers naming the new version.
 

@@ -1,6 +1,6 @@
 # Research: the DuckDB upgrade
 
-Which DuckDB-Wasm the apps could rest on next, what each candidate fixes and breaks, what in the tree rests on today's, and what a dev build costs to depend on. For the engine's plan ([`engines/duckdb/PLAN.md`](../../engines/duckdb/PLAN.md)), which decides whether to take it.
+Which DuckDB-Wasm the apps could rest on next, what each candidate fixes and breaks, what in the tree rests on today's, and what a dev build costs to depend on. For the engine's plan ([`engines/duckdb/PLAN.md`](../../engines/duckdb/PLAN.md)). **Decided 2026-12-27: dev136 is taken,** `base` alone, with the private file system disabled and the spill off ([`docs/DECISIONS.md`](../DECISIONS.md), "Toolchain and build"; the engine's, "Engine and bridge").
 
 **Read, then tried in the engine's bare host, both on 2026-12-27.** "Tried" holds what running dev136 showed; every other section is the reading from before it, and where a line there says *to try*, the answer is in "Tried". What a line rests on is said where it isn't upstream's source at the commit npm names for each build (`d30fb3ae` for dev136, `448ec38a` for dev65):
 
@@ -138,7 +138,7 @@ Two tabs of one profile started together, 20 times in each browser: both ready 2
 
 ## What each app rests on
 
-A search of the tree, beyond the lists each app's `PLAN.md` already had. The search for every place that spells a version, a bundle, or a platform is in the engine's `PLAN.md`, "What the upgrade asks of each app".
+A search of the tree, beyond the lists each app's `PLAN.md` already had. The search for every place that spells a version, a bundle, or a platform is in the engine's plan for the upgrade (its `PLAN.md`; once closed, its `docs/milestones.md`).
 
 ### The engine
 

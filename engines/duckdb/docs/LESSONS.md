@@ -18,4 +18,10 @@ One entry per milestone of the engine's own ([`../PLAN.md`](../PLAN.md)), writte
 - **What an upgrade fixes can move a cost instead.** The build that no longer wedges also stopped compressing a table as it's made, which no error or release note we read says.
 - **Reading a file back with the program that wrote it isn't a check of the file.** DuckDB read its own workbook happily; the first two bytes, compared with native DuckDB's, showed the stray one.
 
+## M1 part C: the DuckDB upgrade, decided (2026-12-27)
+
+- **A figure in a question is checked where it's used, not only where it's defined.** The owner was asked about the spill on the reason that Tycho refuses a build at 1.5 GiB, so it would almost never start. That constant caps what is kept; a build is admitted to about 2.9 GiB, and large groupings reach DuckDB's own 3.1. The cross-check found it, and the question was asked again.
+- **The setting that looked risky was how it already runs.** A checkpoint at every commit read as bringing a wedge back; it is what 1.32.0 does today, under the lanes built for it. A new default is compared with what's in the tree, not only with its own faults.
+- **"The page would stay at loading" was worse than it read.** "Restart DuckDB" can stop a stalled load, but it's drawn only with a file open, so the first screen, where a first start stalls, has no way out.
+
 The findings, both parts: [`docs/research/duckdb-upgrade.md`](../../../docs/research/duckdb-upgrade.md).
