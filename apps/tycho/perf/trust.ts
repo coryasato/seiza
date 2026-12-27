@@ -1585,8 +1585,8 @@ async function offline(browser: string): Promise<void> {
       check(browser, 'the open file closed', after.v === null, JSON.stringify(after.v));
       const refusedNow = gate.refused.slice(refusedFrom);
       // WebKit over `http` keeps neither of DuckDB's wasm, so its restart
-      // fails a step earlier, at the wasm (the notes, "Offline"); whether
-      // Safari keeps it over `https` is "Ship the rebuild"'s, by hand.
+      // fails a step earlier, at the wasm (the notes, "Offline"). Safari
+      // itself keeps it over `https` (docs/research/tycho-trust.md).
       if (browser === 'webkit') name(browser, 'a restart with no network fails at', refusedNow.some((path) => path.startsWith('/duckdb-ext/')) ? 'the extension' : `DuckDB's wasm, asked again (${[...new Set(refusedNow)].join(', ')})`);
       else check(browser, 'the extension asked for and refused', refusedNow.some((path) => path.startsWith('/duckdb-ext/')), refusedNow.join(', '));
       check(browser, 'no offline line with DuckDB down', after.f?.trust.offline === null, `${after.f?.engine.state}: ${after.f?.trust.offline}`);

@@ -6,7 +6,9 @@
 //   observatory  https://seiza.io/observatory/data/asteroids.parquet, a
 //                Workers static asset (the file this app's data/ builds)
 //   tycho        https://tycho.seiza.io/data/asteroids.parquet, Tycho's
-//                Worker over R2 (its own file: more columns, same rows)
+//                Worker over R2 (its own file: more columns, same rows).
+//                Gone since 2026-12-26: Tycho serves no asteroids now, so a
+//                run fails at this side; its result of 2026-10-14 is history
 //
 // The page and the engine are Tycho's local release build (`?bench` exposes
 // its bridge), routed in by Playwright for every path but the data file, so

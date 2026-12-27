@@ -2705,7 +2705,7 @@ Results: no results note (Tycho records no measurements).
 - **Playwright's own profile made the page look wasteful.** Counting requests, DuckDB's 33 MB wasm was fetched again at every reload. With a profile on disk it's fetched once: a private one keeps its cache in memory, which that file seems too large for. What a cache does is read with a profile on disk.
 - **The page's policy refuses a check's text too.** `waitForFunction` given a string is an `eval`, which the page doesn't allow; given a function it works.
 
-Results: no results note (Tycho records no measurements); the request counts are in `PLAN.md`, B4.
+Results: no results note (Tycho records no measurements); the request counts are in `docs/milestones.md`, B4.
 
 ## M44 part C, the owner's checks against production (2026-12-26)
 
@@ -2714,5 +2714,14 @@ Results: no results note (Tycho records no measurements); the request counts are
 - **A permission nobody answers reads as a slow host.** Chrome and Firefox ask before a public page reaches this computer, and the page isn't told that they're asking: after 20 s Tycho said the host may be slow or down.
 - **A cache was read with the tools' "Disable Caches" on,** and 9.74 MB looked like Safari keeping nothing. The wasm's own row, with it off, said "(disk)".
 - **A long link failed in a notes app, not in the mail.** Mail carried 7,997 characters whole, and Apple's Notes crashed at 3,997.
+
+Results: no results note (Tycho records no measurements).
+
+## M44 part D, the close (2026-12-26)
+
+**Surprises:**
+- **Another app's script read version 1's data in production.** The observatory's `data-read` compared its own file with Tycho's `/data/asteroids.parquet`, and nothing of Tycho's named it. It had been broken since the deploy; only a search of the whole repo for the file's name showed it.
+- **Deleting 1.6 GB saves nothing.** The bucket was well inside R2's free storage. The files went because nothing reads them.
+- **A pause switch guards what it was built for and little else.** Once the sample was a static asset, what a switch could stop had shrunk to one read for browsers without brotli, and each request it refused would still have been billed.
 
 Results: no results note (Tycho records no measurements).

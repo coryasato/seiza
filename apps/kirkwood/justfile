@@ -46,8 +46,7 @@ deploy *args: build
 # Production: pause the three files. Each answers 503 and nothing reads R2;
 # the page still loads and says the data is paused. A Worker secret
 # (DATA_PAUSED): it takes effect in seconds and survives deploys. Kirkwood's
-# Worker alone: Tycho has its own switch (`just tycho pause`). Needs
-# `wrangler login`.
+# Worker alone, the one app with a switch. Needs `wrangler login`.
 pause: (paused "1")
 
 # Production: serve the three files again after `just kirkwood pause`.

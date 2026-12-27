@@ -5,7 +5,7 @@
 This file holds the rules for every app. Each app's own `apps/<app>/CLAUDE.md` (its context and rules) and `PLAN.md` (what's next) apply when working inside it. Where every other kind of fact lives is in "Docs: one home per fact" below.
 
 **Apps**
-- `apps/tycho/`: Tycho, a local-first data workbench (DuckDB-Wasm + the tall table on the canvas, the rest of the page in the DOM), being rebuilt. A utility app, at tycho.seiza.io.
+- `apps/tycho/`: Tycho, a local-first data workbench (DuckDB-Wasm + the tall table on the canvas, the rest of the page in the DOM). A utility app, at tycho.seiza.io.
 - `apps/observatory/`: the Observatory, the comparison page and both its contenders, at seiza.io/observatory.
 - `apps/kirkwood/`: Kirkwood, a showcase: the asteroid belt as a scene whose every dot is a row of the table beside it, at kirkwood.seiza.io.
 
@@ -64,7 +64,7 @@ The decisions behind these are in `docs/DECISIONS.md`, "Repo structure".
 - **UI:** `gpui-kit` (longbridge/gpui-kit), **pinned to an exact version** in the workspace `Cargo.toml`, one pin for every app (bumping it: `.claude/rules/toolchain.md`). Target `wasm32-unknown-unknown`.
 - **JS host:** a thin, typed Vite layer per app (`apps/<app>/web/`), built on `shared-web/`. New logic goes in Rust unless it must touch a JS-only API. Tycho's page frame is React (`apps/tycho/web/CLAUDE.md`), loaded after the first frame, and draws what its Rust publishes. The exception, on purpose: the observatory's page and its DOM contenders are JS throughout (`docs/DECISIONS.md`, "Comparison protocol").
 - **Headers everywhere, dev included:** `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. `shared-web/`'s dev-server config gives every app them from day one, so cross-origin problems show up early instead of at deploy.
-- **Hosting:** Cloudflare Workers (static assets + R2 where needed), one Worker per app in `apps/<app>/worker/`. The observatory's data is a static asset, never R2. Each utility app has its own subdomain of seiza.io; the observatory lives at `seiza.io/observatory`, and the root is kept for a landing page. The apex origin is shared, so nothing registers a service worker scoped to `/` (scope each to its own path). Every Worker that serves data sits behind the zone's WAF rules (their text in the gitignored `docs/private/zone.md`) and honors the same pause switch; it widens those rules rather than adding its own. Decisions: `docs/DECISIONS.md`, "Hosting".
+- **Hosting:** Cloudflare Workers (static assets + R2 where needed), one Worker per app in `apps/<app>/worker/`. The observatory's data is a static asset, never R2. Each utility app has its own subdomain of seiza.io; the observatory lives at `seiza.io/observatory`, and the root is kept for a landing page. The apex origin is shared, so nothing registers a service worker scoped to `/` (scope each to its own path). Every Worker that serves data sits behind the zone's WAF rules (their text in the gitignored `docs/private/zone.md`) and widens those rules rather than adding its own; Kirkwood's alone has a pause switch, since it alone serves data from R2. Decisions: `docs/DECISIONS.md`, "Hosting".
 - **Never commit or print the account's default Workers hostname:** it names the account's owner. Apps run on a custom domain with `workers_dev = false` and `preview_urls = false`.
 
 ## Marks

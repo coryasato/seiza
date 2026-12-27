@@ -22,11 +22,8 @@
 // from CLOUDFLARE_ACCOUNT_ID or `wrangler whoami`, and goes nowhere but the
 // S3 endpoint.
 //
-// Usage: node apps/tycho/worker/scripts/deploy.ts --rebuild-ships [--dry-run] [--skip-check]
-// Run `just tycho build` first (`just tycho deploy` does). Production keeps
-// the deployed app until the rebuild ships (docs/DECISIONS.md, "Hosting",
-// 2026-11-23), and this tree's Worker serves no samples: without
-// --rebuild-ships (that deploy's own flag) this refuses, short of --dry-run.
+// Usage: node apps/tycho/worker/scripts/deploy.ts [--dry-run] [--skip-check]
+// Run `just tycho build` first (`just tycho deploy` does).
 
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -46,11 +43,6 @@ const workerDir = join(dirname(fileURLToPath(import.meta.url)), '..');
 const dist = join(workerDir, '../web/dist');
 const wrangler = join(workerDir, '../../../node_modules/.bin/wrangler');
 const dryRun = process.argv.includes('--dry-run');
-if (!dryRun && !process.argv.includes('--rebuild-ships'))
-  throw new Error(
-    "production keeps the deployed app until the rebuild ships, and this tree's Worker would take its samples away (docs/DECISIONS.md, \"Hosting\", 2026-11-23): " +
-      'pass --rebuild-ships for that deploy, or --dry-run',
-  );
 
 function accountId(): string {
   if (process.env.CLOUDFLARE_ACCOUNT_ID) return process.env.CLOUDFLARE_ACCOUNT_ID;

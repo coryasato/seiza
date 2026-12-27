@@ -1,6 +1,6 @@
 // Builds the drop-test files. They're files a visitor could drop, so
 // they're opened from disk, never R2: by hand for the 1 GB memory check
-// (perf/CLAUDE.md), and by the checks the rebuild writes again.
+// (perf/CLAUDE.md), and by the checks.
 //
 // The source: the full asteroid sample, the observatory's
 // data/raw/asteroids/sbdb.parquet (`just observatory data --only asteroids`),

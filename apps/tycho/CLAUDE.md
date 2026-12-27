@@ -8,7 +8,7 @@ The project's claim, as Tycho takes it: the canvas for the GPUI components, the 
 
 ---
 
-**Tycho is being rebuilt** as a public data workbench (`PLAN.md`; the research, `docs/research/tycho-workbench.md` at the repo root; who it's for, `docs/personas.md`). The reset is done: this file and each folder's describe the app as it stands, the ground the plan's roadmap replaces piece by piece. Follow `PLAN.md` where the two differ.
+Tycho was rebuilt as a public data workbench (live since 2026-12-26; the research, `docs/research/tycho-workbench.md` at the repo root; who it's for, `docs/personas.md`). This file and each folder's describe the app as it stands; what it grows next is `PLAN.md`'s roadmap.
 
 This is Tycho's context. What's next is in `PLAN.md`; why things are built this way, in `docs/DECISIONS.md`; the sample and the Cloudflare setup, in `docs/data.md` and `docs/hosting.md`; finished milestones, in `docs/milestones.md`; the one budget, the wasm's size, in `perf/budgets.json` (the root `CLAUDE.md`, "Docs: one home per fact", says what goes where). The repo-wide rules in the root `CLAUDE.md` apply here too, but for rules 1 and 3 and the measurement protocol: Tycho is exempt from them, records no measurement, and its `check` times nothing (root `docs/DECISIONS.md`, "Measurement protocol", 2026-11-17). Paint before heavy loads (rule 2), the canvas tradeoffs (rule 4), and `shared/`'s conventions bind it, and so do `.claude/rules/` (the GPUI Kit gotchas, the perf harness, Cloudflare). Paths below are relative to `apps/tycho/` unless they start with `shared/` or `shared-web/`.
 
@@ -31,7 +31,7 @@ Each folder's architecture, gotchas, and commands are in its own `CLAUDE.md`, wh
 |---|---|---|
 | `crate/` | The app: the workbench, the engine's events and Tycho's calls to it, a view's rows over the engine's source, the theme, files, CSV, keys, errors and limits, and what a change anywhere in the crate keeps | `crate/CLAUDE.md` |
 | `web/` | The Vite host and the page's frame (React, prerendered): the host, Tycho's plugins of the engine (what runs in DuckDB's worker, the lanes, the calls), the store, the canvas's slot, keys and focus, the token file | `web/CLAUDE.md` |
-| `worker/` | Hosting: the Worker, R2 (DuckDB's two wasm bundles), the deploy, production's pause switch | `worker/CLAUDE.md` |
+| `worker/` | Hosting: the Worker, R2 (DuckDB's two wasm bundles), the deploy | `worker/CLAUDE.md` |
 | `data/` | The sample's build (GCAT), and the test files built from the observatory's asteroid sample | `data/CLAUDE.md` |
 | `perf/` | The checks every change meets (the wasm's size, smoke, the lockdown, the engine end to end), the check by hand on the 1 GB file, the probes the crate publishes, every check's command; `results/`, version 1's measurements, as history | `perf/CLAUDE.md` |
 
@@ -82,7 +82,7 @@ apps/tycho/
   data/             # the sample's build (gcat.ts), the test files, and their MANIFEST.json (data/CLAUDE.md)
   perf/             # the wasm's size gate, the browser checks, budgets.json, baseline.json, results/ (history) (perf/CLAUDE.md)
   docs/             # DECISIONS.md (by area), decisions-archive.md (the superseded ones), LESSONS.md (surprises, per milestone), milestones.md (finished specs), data.md, hosting.md, personas.md (who Tycho is for and what each needs); private/ is gitignored
-  README.md         # for visitors: the rebuild's note, canvas tradeoffs, file size limits, how to run it
+  README.md         # for visitors: what it does, canvas tradeoffs, file size limits, how to run it
   CLAUDE.md         # this file: context and rules
   PLAN.md           # what's next: status, the active milestone, the roadmap, open questions
   justfile          # loaded from the root as the `tycho` module
@@ -95,7 +95,7 @@ One line each; each recipe's line is in its folder's `CLAUDE.md` (in brackets), 
 ```
 just tycho data | data-deps | drop-files | nested-files | jsonl-files | messy-files | values-check | group-check | summary-check | read-check | jsonl-check | nested-check | export-check | figure-check   # the sample, data/'s native DuckDB, the test files, the nested test files, the large JSON Lines test files, the messy file, what the app does with its values, a grouping's counts, the selection's summary, how a CSV is read, how a JSON Lines file is read, a nested column's profile and values, an export, and a remote read's figures, on native DuckDB (data)
 just tycho extensions                                   # the DuckDB extensions the engine pins, then Tycho's own (JSON), into web/public/duckdb-ext/ (web)
-just tycho worker-check | deploy | pause | resume       # the Worker's checks, the deploy, production's pause switch (worker)
+just tycho worker-check | deploy                        # the Worker's checks, the deploy (worker)
 just tycho smoke [url] | lockdown [url] | engine [url] | recovery [url] | heap [url] | view [url] | command [url] | context [url] | policy [flags] | trust [flags] | table [url] | filter [url] | profile [url] | views [url] | kept [url] | group [url] | memory [url] | parked [url] | sizes [url] | peaks [url] | groupings [url] | pivots [url] | totals [url] | summary [url] | read-options [url] | jsonl [url] | nested [url] | jsonl-read [url] | nested-text [url] | nested-tree [url] | jsonl-limits [url] | export-routes [url] | remote-hosts [url] | remote-cost [url] | view-sizes [url] | storage [url] | remote [url] | export [url] | read [url] | selection [url] | sorts [url] | builds [url] | interplay [url] | messy [url] | sweep [url] | home-paths | deps-control | waits-control | models [count] [first]   # checks (perf; each feature's check in its rule, .claude/rules/tycho/)
 ```
 

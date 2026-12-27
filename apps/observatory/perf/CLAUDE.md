@@ -59,5 +59,5 @@ just observatory ab --build <dir> --label <name> # an interleaved A/B of a metri
 just observatory readout-cost [flags]  # what the page's readouts cost the contender
 just observatory burst [flags]         # the most requests one visitor sends in any 10 s
 just observatory session-memory [flags] # the tab's memory over a scripted session on the page
-just observatory data-read [flags]     # DuckDB-Wasm reading the data in production beside Tycho's R2 path (needs `just tycho build`)
+just observatory data-read [flags]     # DuckDB-Wasm reading the data in production beside Tycho's old R2 path, which is gone since 2026-12-26, so a run fails there
 ```

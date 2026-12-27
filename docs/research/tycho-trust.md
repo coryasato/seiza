@@ -154,7 +154,7 @@ Each of these needs script on the page or markup written into it, which is what 
 
 ## What a Cloudflare zone could add to the page
 
-The page goes out `no-transform`, so the zone's Web Analytics injects nothing. Under the policy an injected script would be refused and reported, so a zone feature that rewrites HTML would break the page loudly. The zone's notes (the gitignored `docs/private/zone.md`) record its WAF rules, redirects, and rate limit, and none of the settings that rewrite a page, so the list for "Ship the rebuild" is to read in the dashboard: that nothing rewrites HTML on Tycho's hostname (Rocket Loader, email obfuscation, automatic rewrites, a bot product's injected script), and that a challenge is never served in the page's place to a browser.
+The page goes out `no-transform`, so the zone's Web Analytics injects nothing. Under the policy an injected script would be refused and reported, so a zone feature that rewrites HTML would break the page loudly. The zone's notes (the gitignored `docs/private/zone.md`) record its WAF rules, redirects, and rate limit, and none of the settings that rewrite a page, so the list to read in the dashboard was (read 2026-12-26, before the deploy; the notes hold each setting's state since): that nothing rewrites HTML on Tycho's hostname (Rocket Loader, email obfuscation, automatic rewrites, a bot product's injected script), and that a challenge is never served in the page's place to a browser.
 
 ## Offline
 

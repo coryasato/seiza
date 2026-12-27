@@ -260,8 +260,9 @@ function wireBytes(url: string, headers: Record<string, string> = {}): Promise<n
  * the page, wasm, JS, and font come as the deploy's quality-11 brotli (the size
  * matches the `.br` beside it); the oversize files (`oversize`) again without
  * brotli, from R2.
- * A missing DuckDB extension and the R2 assets under /data/ are 404s; a probe
- * outside the app's paths is the WAF's 403, and plain http is sent to https, with HSTS.
+ * A missing DuckDB extension or asset is a 404; a probe outside the app's paths,
+ * anything under /data/ among them, is the WAF's 403 (the Worker's 404 with no
+ * WAF in front), and plain http is sent to https, with HSTS.
  * Logs each wasm's Content-Encoding and bytes on the wire, which the deploy results record.
  */
 export async function checkAssets(origin: string, dist: string, oversize?: string[], options: { behindWaf?: boolean } = {}): Promise<string[]> {
@@ -314,7 +315,6 @@ export async function checkAssets(origin: string, dist: string, oversize?: strin
   const missing: [string, string][] = [
     ['missing DuckDB extension', `${origin}/duckdb-ext/v0.0.0/wasm_eh/json.duckdb_extension.wasm`],
     ['missing asset', `${origin}/assets/missing-00000000.wasm`],
-    ...big.map((path): [string, string] => [`${path} under /data/`, `${origin}/data/${path}`]),
   ];
   for (const [name, target] of missing) {
     const response = await fetch(target);
@@ -322,12 +322,13 @@ export async function checkAssets(origin: string, dist: string, oversize?: strin
     expect(name, response.status === 404, `status ${response.status}, expected 404`);
   }
   // The WAF's path allowlist (docs/hosting.md, "Abuse guards") blocks probes
-  // at the edge, before the Worker runs; the Worker itself would answer 404.
+  // at the edge, before the Worker runs; the Worker itself answers 404.
   // Every real path passed above, so a path the rule forgot fails there.
-  for (const path of options.behindWaf ? ['/.env', '/wp-login.php'] : []) {
+  const outside = options.behindWaf ? 403 : 404;
+  for (const path of ['/.env', '/wp-login.php', '/data/asteroids.parquet', ...big.map((path) => `/data/${path}`)]) {
     const response = await fetch(`${origin}${path}`);
     await response.body?.cancel();
-    expect(`probe ${path}`, response.status === 403, `status ${response.status}, expected 403 from the WAF allowlist`);
+    expect(`probe ${path}`, response.status === outside, `status ${response.status}, expected ${outside}${options.behindWaf ? ' from the WAF allowlist' : ''}`);
   }
   // The zone sends plain http to https: over http the browser keeps no
   // `Secure` cookie, so the switch would never stay on. And its HSTS sends a
