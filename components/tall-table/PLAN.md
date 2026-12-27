@@ -49,6 +49,14 @@ A sorted header's arrow says that its order is still being built.
 - **Host's part:** when it starts and ends; Tycho's chip holds its ring 0.4 s
 - **Notes:** Asked by Tycho 2026-12-25, whose chip beside it draws the ring already; after its first release, not waited on
 
+#### A column brought into view, as a call
+
+A host scrolls the table sideways to a column it names.
+
+- **Table's part:** a public call over `column_into_view` (private today, built for `select` and `find`): the least scroll that shows the column, nothing for a hidden one, a pinned one in view already
+- **Host's part:** how a column is found and pressed; what it says of a hidden one
+- **Notes:** Asked by Tycho 2026-12-26, for its "Finding a column, and picking a date", which waits on it. Open: whether it is the base's or a feature's (its size read either way), and whether the column is marked as it lands
+
 #### Reading the shown columns only
 
 A source told which columns are shown reads fewer.
@@ -121,6 +129,7 @@ In the order they're built:
 
 | App | Asks for | Why | Built in | Status |
 |---|---|---|---|---|
+| Tycho | A column brought into view, as a call | A jump to a column from its lists, in a wide file; the third milestone of its roadmap waits on it | A milestone of the table's own, opened just before that one ("Notes") | *Not ready* |
 | Tycho | Multi-column sort | Its sort editor as a list, after its first release | Not planned ("Notes") | *Not ready* |
 | Tycho | Row marks | The investigator's bookmarks and tags, after its first release | Not planned ("Notes"), with row pinning's research | *Not ready* |
 | Tycho | Reading the shown columns only | A remote file's pages read fewer bytes (about 3× fewer on a sparse filter's page, 4× on an unfiltered one in the file's middle); after its "Open from a URL", not waited on | Not planned ("Notes") | *Not ready* |

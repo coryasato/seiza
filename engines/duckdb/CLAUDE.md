@@ -4,7 +4,7 @@ DuckDB-Wasm for seiza's apps: the database runs in a Web Worker, behind a six-ca
 
 ---
 
-The engine's context; the root `CLAUDE.md`'s rules apply too. Its API is in `README.md`, why it's built this way in `docs/DECISIONS.md` ("Engine and bridge", "Table source"). Its work is a milestone in the app that drives it (Tycho, or the observatory, which only consumes it), measured in that app's `perf/`, until the first change to the core alone, a change no app asked for: that one opens the engine's own `PLAN.md` (from `docs/templates/component/PLAN.md` at the repo root) and is planned there, and so is every later change to the core. A change to an app's plugin is that app's. Paths are relative to this directory.
+The engine's context; the root `CLAUDE.md`'s rules apply too. Its API is in `README.md`, why it's built this way in `docs/DECISIONS.md` ("Engine and bridge", "Table source"). A change to the core is planned in [`PLAN.md`](PLAN.md); what it asks of an app is in that app's `PLAN.md`, and measured in its `perf/`. A change to an app's plugin is that app's. Paths are relative to this directory.
 
 ## Rules
 
@@ -33,6 +33,7 @@ The engine's context; the root `CLAUDE.md`'s rules apply too. Its API is in `REA
 
 ## Files
 
+- `PLAN.md`: what's next for the core. `docs/`: `DECISIONS.md`, `milestones.md` (finished ones), `LESSONS.md`.
 - `web/src/bridge.ts` (`@seiza/duckdb/bridge`): `createBridge`, the six calls (rule 2), an `AbortController` per load that `stop()` aborts, and `importAgain` (a chunk that failed imported again under a new address: the bridge's own, and a host's plugins'). **It is in every host's first-paint set:** what a host with no use for it would pay for goes in `engine.ts` (the plugins' loader is called there).
 - `web/src/engine.ts`: DuckDB-Wasm: the bundle, `registerFile`'s three sources (a `File`, an address, a handle), the plugins' slot (`EnginePlugin`, the host's loader called at each start, `pluginList`, each `attach`, `inPlace`, `ended`, and the one `schedule`), the blob worker wrapper (rejections as errors, each plugin's fragment in the host's order, DuckDB's script; nothing else), a connection per query on the pending-query API (a canceled one rolled back before it's closed), every query handed to the worker's scheduler (a plugin's `schedule`, or `runAtOnce`), which says when each slice may run, the host's slice length (`sliceMs`), `RANGE_READS_ONLY`. Marks `duckdb:engine-start` and `duckdb:engine-ready`.
 - `web/src/trusted-types.ts` (`@seiza/duckdb/trusted-types`): the two Trusted Types policies' names (`TRUSTED_TYPES_POLICIES`), which a host's policy names (rule 12).

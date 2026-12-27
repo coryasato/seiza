@@ -48,18 +48,28 @@ Nothing else. The tall table's `sort`, `select`, `format`, and `density` are bui
 
 ## Active milestone
 
-None. The next one is specced from the open questions below, when the owner picks one.
+None. What comes first is "Catching up", below; the next milestone is specced from the open questions, when the owner picks one.
 
 ---
 
-## The dependency upgrade's runs
+## Catching up
 
-gpui-kit 1.0.0 is in, and so are the rest of the bumps; the list is in the root `docs/DECISIONS.md`, "Toolchain and build", 2026-12-17. These checks may run any time. A showcase records no numbers.
+Kirkwood stood still while Tycho was rebuilt. It catches up **right after Tycho's "Excel files, read and exported" closes,** or sooner (`engines/duckdb/docs/DECISIONS.md`, "Engine and bridge", 2026-12-26), and the dependency upgrade's runs wait on nothing: the app doesn't use DuckDB, so that upgrade can't change what it shows, only one pin of its data scripts. A showcase records no numbers.
+
+### The dependency upgrade's runs
+
+gpui-kit 1.0.0 is in, and so are the rest of the bumps; the list is in the root `docs/DECISIONS.md`, "Toolchain and build", 2026-12-17. These checks may run any time.
 
 - [ ] `just kirkwood test` and `just kirkwood lint` on the final tree.
 - [ ] `just kirkwood build && just kirkwood see` (about 30 minutes), with `checks/out/belt.jpg` looked at: a gpui-kit bump can break GPUI's transparent canvas and its grayscale text (`CLAUDE.md`, "When something outside a folder changes it"). Then the title and the axes' numbers in a real browser.
 - [ ] Whether `web/src/alpha.ts` is still needed: `gpui_platform_web` 0.3.0 makes its surface transparent when a window asks (`set_background_appearance`, opaque by default). A change there is a decision in `docs/DECISIONS.md`, checked by `see --only belt`.
 - [ ] What surprised, in `docs/LESSONS.md`.
+
+### The DuckDB upgrade
+
+Only if the engine's M1 decides to take it ([its PLAN](../../engines/duckdb/PLAN.md)). It reaches two offline scripts alone, `data/gaia.ts` and `data/stars.ts`, which run native DuckDB.
+
+- [ ] `@duckdb/node-api` in `data/package.json` moves to the version the other apps' take (compared by eye: `just kirkwood lint` checks only that it is exact and in step with its lockfile). The served files stay as they are: nothing is fetched or built again for it.
 
 ---
 

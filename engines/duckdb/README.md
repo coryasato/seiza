@@ -117,4 +117,4 @@ The JS side loads after first paint and costs no first-paint bytes: the engine c
 | [`CLAUDE.md`](CLAUDE.md) | Rules, a map of its files, DuckDB-Wasm gotchas. |
 | [`docs/DECISIONS.md`](docs/DECISIONS.md) | Why it's built the way it is, by area. |
 
-Its work is planned and measured in the app that drives it until the first change to the core alone, which opens a `PLAN.md` here ([`CLAUDE.md`](CLAUDE.md)).
+What's next for it is in [`PLAN.md`](PLAN.md); each app measures a change to it against its own budgets.

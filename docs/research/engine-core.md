@@ -321,5 +321,5 @@ The owner's, 2026-12-18, each logged in the engine's [`docs/DECISIONS.md`](../..
 | `dropFile`, `readFile` | the six calls stay the bridge's |
 | The core's gate | a wasm host in `engines/duckdb/host/`, `just duckdb check` |
 | The root's adapter rule | kept, with one clause: what an app builds over the adapter is the app's until a second app needs it |
-| A `PLAN.md` for the engine | not yet: at its first core-only change |
+| A `PLAN.md` for the engine | not yet: at its first core-only change (opened 2026-12-26, for the DuckDB upgrade) |
 | The plan's parts | the slot split in two: the plugins that belong to the worker (the watch, the 0-byte open) with the slot, then the ones that belong to a call (the read counter, the remote, the storage) with `host_call` and their Rust |

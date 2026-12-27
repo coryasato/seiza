@@ -42,13 +42,47 @@ What's next for the Observatory: milestone status, the active milestone's "done 
 
 ## Active milestone
 
-None: M14 closed 2026-11-14 (its spec and evidence in [`docs/milestones.md`](docs/milestones.md)).
+None: M14 closed 2026-11-14 (its spec and evidence in [`docs/milestones.md`](docs/milestones.md)). What comes first is "Catching up", below.
+
+---
+
+## Catching up
+
+The observatory stood still while Tycho was rebuilt. It catches up **right after Tycho's "Excel files, read and exported" closes** (the engine's `docs/DECISIONS.md`, "Engine and bridge", 2026-12-26), in one re-measure over everything that moved its numbers:
+
+| What moved | Where its checks are |
+|---|---|
+| gpui-kit 1.0.0, GPUI, TanStack Virtual, Chromium | "The dependency upgrade's runs", below |
+| The engine split into a core and plugins, and what `shared-web/` changed since | "The engine split's catch-up", below |
+| DuckDB, if it is upgraded | "The DuckDB upgrade", below |
+
+**Whether DuckDB is in it** is decided by the engine's M1 ([its PLAN](../../engines/duckdb/PLAN.md)), before Excel opens: the re-measure runs on whichever version is then in the tree.
+
+**These don't wait:** each finds or fixes a fault that isn't DuckDB's, so the re-measure has less to trip on. If DuckDB is upgraded, the last three are run once more after it.
+
+- [ ] `just observatory lint`, and `just observatory bytes` against the drift note, so any file no line explains is found now.
+- [ ] `just observatory tanstack-parity` passing twice running ("The dependency upgrade's runs").
+- [ ] The page's first paint over its budget ("Open questions"), which fails `just observatory check` today.
+- [ ] The two checks of `tail.ts` that fail under load ("Known bugs").
+
+---
+
+## The DuckDB upgrade
+
+Only if the engine's M1 decides to take it; made exact then. Both contenders load the engine's core, so it reaches both sides alike.
+
+- [ ] **The bundles' names,** where this app spells them: `perf/engine-files.ts`, the justfile's `--compressed` lists, `perf/bytes.json`, and the Worker's paths (`worker/src/files.ts`, `duckdb/v<version>/…`); and each bundle, compressed, still under the 25 MiB static-asset limit.
+- [ ] **Both contenders load the same bundle,** whichever the core chooses, and `just observatory engine-files` passes. If it is a threaded one, whether the comparison is still the one the page describes is decided before anything is measured.
+- [ ] **apache-arrow** stays the version DuckDB-Wasm asks for, on TanStack's side.
+- [ ] **Native DuckDB in `data/`** (`@duckdb/node-api`) moves with it. The data files stay as they are, unless one is built again for a reason of its own.
+- [ ] **The page SQL's answers are the same** on both sides (`just observatory fixtures`, the contract checks), and `tanstack-parity` and `tail` pass again, since both read through DuckDB.
+- [ ] **The scenarios it touches** measured again in the one re-measure, their explainers naming the new version.
 
 ---
 
 ## The dependency upgrade's runs
 
-gpui-kit 1.0.0 is in, and so are the rest of the bumps (Playwright's Chromium and TanStack Virtual among them); the list, and why apache-arrow, DuckDB-Wasm, and `@duckdb/node-api` are held, is in the root `docs/DECISIONS.md`, "Toolchain and build", 2026-12-17. These runs may start: everything that moves the numbers moves once, and is measured once. About 1 to 1.5 hours, a long run (root `CLAUDE.md`, "Working agreements"); a cloud session is a fit. The commit before the upgrade is `a57aaa5`.
+gpui-kit 1.0.0 is in, and so are the rest of the bumps (Playwright's Chromium and TanStack Virtual among them); the list, and why apache-arrow, DuckDB-Wasm, and `@duckdb/node-api` are held, is in the root `docs/DECISIONS.md`, "Toolchain and build", 2026-12-17. They wait for their turn ("Catching up"), all but `tanstack-parity`, so that everything that moves the numbers moves once, and is measured once. About 1 to 1.5 hours, a long run (root `CLAUDE.md`, "Working agreements"); a cloud session is a fit. The commit before the upgrade is `a57aaa5`.
 
 - [ ] **Decide first, per the protocol** ("Next milestones", "Its versions"): re-measure each scenario or label its numbers with the versions they came from. Recommended: re-measure, since gpui-kit, GPUI itself, TanStack Virtual, and Chromium all move at once and no label would say which moved a number.
 - [ ] `just observatory fixtures`, `cell-fixture` first: an end cut now trims the spaces and ASCII punctuation before its "…" (gpui 0.3.0's `truncation_range`), so `cells.json`'s drawn cells and both contenders' tests may move; then `cargo test -p seiza-tall-table`.
