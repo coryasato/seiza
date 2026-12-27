@@ -537,18 +537,28 @@ async function hand(page: Page, sql: string): Promise<string> {
   if (value === undefined) throw new Error(`couldn't read by hand: ${message.slice(0, 300)}`);
   return value;
 }
+/** The schemas of chunk tables DuckDB holds, once there are `count` or
+ *  `STEP` has passed: a load replaced drops its own only once the chunk
+ *  under way has answered. */
+const schemasHeld = (page: Page, count: number) =>
+  until(
+    page,
+    async (page) => (await hand(page, "SELECT string_agg(DISTINCT schema_name, ',') FROM duckdb_tables() WHERE database_name = 'tycho_csv'")).split(',').filter(Boolean),
+    (schemas) => schemas.length === count,
+  );
+
 /** Nothing left held: every table of `tycho_view` one a view names, and one
  *  schema of chunk tables, the open file's (none for a Parquet file). */
 async function nothingHeld(page: Page, check: Check): Promise<void> {
   await idle(page);
-  const chunked = await page.evaluate(() => (globalThis as CheckGlobal).__tychoWorkbench!.ingest !== null);
-  const schemas = (await hand(page, "SELECT string_agg(DISTINCT schema_name, ',') FROM duckdb_tables() WHERE database_name = 'tycho_csv'")).split(',').filter(Boolean);
+  const count = (await page.evaluate(() => (globalThis as CheckGlobal).__tychoWorkbench!.ingest !== null)) ? 1 : 0;
+  const schemas = await schemasHeld(page, count);
   const tables = (await hand(page, "SELECT string_agg(table_name, ',') FROM duckdb_tables() WHERE database_name = 'tycho_view'")).split(',').filter(Boolean);
   const named = await page.evaluate(() =>
     (globalThis as CheckGlobal).__tychoBuilt!.views.flatMap((built) => [built.copy, built.index, built.finished, built.building, built.groups, ...built.waiting]).filter((name): name is string => !!name),
   );
   const left = tables.filter((table) => !named.some((name) => name.split('.').at(-1) === table));
-  check('nothing left held: each table one a view names', schemas.length === (chunked ? 1 : 0) && left.length === 0, `${left.join(', ') || `${tables.length} held, each named`}; chunk schemas ${schemas.length}`);
+  check('nothing left held: each table one a view names', schemas.length === count && left.length === 0, `${left.join(', ') || `${tables.length} held, each named`}; chunk schemas ${schemas.length}`);
 }
 
 // ------------------------------------------------------------ the Row tab

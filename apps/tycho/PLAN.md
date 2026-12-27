@@ -192,14 +192,9 @@ Each item becomes a milestone when it's opened. Each links to its section of [th
 
 Found outside a milestone's diff, or asked and now to be settled, and left for a session of their own: each is confirmed, fixed or decided, and checked there, then leaves this list (its fix in `docs/LESSONS.md` if it surprised, its decision in `docs/DECISIONS.md`). Grouped by session; a new one joins the group it fits, or its own by its importance.
 
-**The machine is shared with another project,** so:
-- Two Tycho sessions at once at most.
-- One heavy job at a time across both: a release build, a check in three browsers, or a timing. Look before starting one (`ps`), and build with `CARGO_BUILD_JOBS=4 nice -n 10`.
-- A check that fails while the other session works is run again alone before it's read as a fault.
-
 ### In no session yet
 
-- **`just tycho jsonl`'s "DuckDB stopped after the load: back by itself" waits out its 5 minutes when the machine is loaded** (found 2026-12-25: once in Chromium at a load average near 40, 0 of 3 alone). Likely, not traced: a file whose first open took over 3 s is a slow one, which waits for the offer's press (`recovery::SLOW_OPEN_MS`), and the step presses nothing (`perf/jsonl.ts`, `views`). Proposed: the step reads which of the two it was given, and presses the offer where it's drawn.
+Nothing now.
 
 ## Open questions
 

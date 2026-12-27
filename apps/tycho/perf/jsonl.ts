@@ -736,13 +736,23 @@ async function hand(page: Page, sql: string): Promise<string> {
   return value;
 }
 
+/** The schemas of chunk tables DuckDB holds, once there are `count` or
+ *  `STEP` has passed: a load replaced drops its own only once the chunk
+ *  under way has answered. */
+const schemasHeld = (page: Page, count: number) =>
+  until(
+    page,
+    async (page) => (await hand(page, "SELECT string_agg(DISTINCT schema_name, ',') FROM duckdb_tables() WHERE database_name = 'tycho_csv'")).split(',').filter(Boolean),
+    (schemas) => schemas.length === count,
+  );
+
 /** Nothing left held: the open file's one schema of chunk tables (none for
  *  none), and every table in `tycho_view` one a view names. */
 async function nothingHeld(page: Page, check: Check, when: string): Promise<void> {
   await idle(page).catch(() => undefined);
-  const chunked = (await probe(page)).ingest !== null;
-  const schemas = (await hand(page, "SELECT string_agg(DISTINCT schema_name, ',') FROM duckdb_tables() WHERE database_name = 'tycho_csv'")).split(',').filter(Boolean);
-  check(`${when}: one schema of chunk tables, the file's`, schemas.length === (chunked ? 1 : 0), schemas.join(', ') || 'none');
+  const count = (await probe(page)).ingest !== null ? 1 : 0;
+  const schemas = await schemasHeld(page, count);
+  check(`${when}: one schema of chunk tables, the file's`, schemas.length === count, schemas.join(', ') || 'none');
   const tables = (await hand(page, "SELECT string_agg(table_name, ',') FROM duckdb_tables() WHERE database_name = 'tycho_view'")).split(',').filter(Boolean);
   const named = await page.evaluate(() =>
     (globalThis as CheckGlobal).__tychoBuilt!.views.flatMap((built) => [built.copy, built.index, built.finished, built.building, built.groups, ...built.waiting]).filter((name): name is string => !!name),
@@ -1409,6 +1419,20 @@ async function nested(page: Page, check: Check): Promise<void> {
   await nothingHeld(page, check, 'after the Parquet file');
 }
 
+/** DuckDB stopped under a file read to its end, until the file is back or
+ *  closed. A file whose first open was slow (`recovery::SLOW_OPEN_MS`), as
+ *  any is on a loaded machine, is read again only once the offer is
+ *  pressed: whether it was. */
+async function stopAndReadAgain(page: Page): Promise<boolean> {
+  await page.evaluate(() => (globalThis as CheckGlobal).__tychoStopEngine!());
+  await waitProbe(page, "w.recovery !== 'running'", STEP).catch(() => null);
+  await waitProbe(page, "w.recovery === 'stopped' || w.recovery === 'closed' || (w.recovery === 'running' && w.engine === 'ready')", LONG);
+  const offered = (await probe(page)).recovery === 'stopped';
+  if (offered) await page.click('[data-task-haze] [data-action=read-again]', { timeout: STEP });
+  await waitProbe(page, "w.recovery === 'closed' || (w.recovery === 'running' && w.engine === 'ready' && w.state === 'open')", LONG);
+  return offered;
+}
+
 async function viewsScenario(page: Page, check: Check): Promise<void> {
   const { path, counts } = logFile();
   // Another file opened while it loads: only the second file's tables stay.
@@ -1453,12 +1477,10 @@ async function viewsScenario(page: Page, check: Check): Promise<void> {
   // DuckDB stopped after the load, with a sorted view, a grouping, and a
   // parked view: each back, nothing arriving late twice.
   const before = (await entries(page)).filter((entry) => /^2 columns added/.test(entry)).length;
-  await page.evaluate(() => (globalThis as CheckGlobal).__tychoStopEngine!());
-  await waitProbe(page, "w.recovery !== 'running'", STEP).catch(() => null);
-  await waitProbe(page, "w.recovery === 'running' && w.engine === 'ready' && w.state === 'open'", LONG);
+  const offered = await stopAndReadAgain(page);
   await idle(page);
   const notice = await until(page, noticeText, (t) => /DuckDB stopped/.test(t));
-  check('DuckDB stopped after the load: back by itself, said', notice === 'DuckDB stopped, and was started again.', notice);
+  check(`DuckDB stopped after the load: back ${offered ? "at the offer's press" : 'by itself'}, said`, notice === 'DuckDB stopped, and was started again.', notice);
   const names = await namesOf(page);
   check('its columns as they were, the late ones once and last', names.slice(-2).join(', ') === 'error, tool_calls' && names.length === 11, names.join(', '));
   check('nothing arrives late twice', (await entries(page)).filter((entry) => /^2 columns added/.test(entry)).length === before, `${before} → ${(await entries(page)).filter((entry) => /^2 columns added/.test(entry)).length}`);
@@ -1736,13 +1758,7 @@ async function gzip(page: Page, check: Check): Promise<void> {
     await idle(page);
     const before = { ...(await probe(page)), shown: (await table(page))?.rows, menu: (await facts(page)).text };
     if (ingest === 'stopped') check(`${name}: the rows before the cut kept, and said`, before.ingest === 'stopped' && before.rows! > 0 && before.rows! < LOG_ROWS && before.menu.includes(`Stopped reading after row ${rowSaid(before.rows!)}: the compressed file ends early.`), `${before.ingest}, ${before.rows} rows; ${before.menu}`);
-    await page.evaluate(() => (globalThis as CheckGlobal).__tychoStopEngine!());
-    await waitProbe(page, "w.recovery !== 'running'", STEP).catch(() => null);
-    // A slow machine's first read is asked about before it's read again.
-    const again = page.locator('[data-task-haze] [data-action=read-again]');
-    await waitProbe(page, "w.recovery === 'stopped' || w.recovery === 'closed' || (w.recovery === 'running' && w.engine === 'ready')", LONG);
-    if (await again.isVisible().catch(() => false)) await again.click();
-    await waitProbe(page, "w.recovery === 'closed' || (w.recovery === 'running' && w.engine === 'ready' && w.state === 'open')", LONG);
+    await stopAndReadAgain(page);
     const after = await probe(page);
     if (after.state === 'open') await idle(page);
     const back = after.state === 'open' && { ...(await probe(page)), shown: (await table(page))?.rows, menu: (await facts(page)).text };

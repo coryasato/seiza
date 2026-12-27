@@ -666,13 +666,26 @@ async function hand(page: Page, sql: string): Promise<string> {
   return value;
 }
 
+/** The schemas of chunk tables DuckDB holds, once there are `count` or
+ *  `STEP` has passed: a load replaced drops its own only once the chunk
+ *  under way has answered. */
+async function schemasHeld(page: Page, count: number): Promise<string[]> {
+  const end = Date.now() + STEP;
+  for (;;) {
+    const schemas = (await hand(page, "SELECT string_agg(DISTINCT schema_name, ',') FROM duckdb_tables() WHERE database_name = 'tycho_csv'")).split(',').filter(Boolean);
+    if (schemas.length === count || Date.now() > end) return schemas;
+    // wait: poll
+    await page.waitForTimeout(100);
+  }
+}
+
 /** Nothing left held: the open CSV's one schema of chunk tables (none for
  *  no CSV), and every table in `tycho_view` one a view names. */
 async function nothingHeld(page: Page, check: Check, when: string): Promise<void> {
   await idle(page);
-  const csv = (await probe(page)).ingest !== null;
-  const schemas = (await hand(page, "SELECT string_agg(DISTINCT schema_name, ',') FROM duckdb_tables() WHERE database_name = 'tycho_csv'")).split(',').filter(Boolean);
-  check(`${when}: one schema of chunk tables, the file's`, schemas.length === (csv ? 1 : 0), schemas.join(', ') || 'none');
+  const count = (await probe(page)).ingest !== null ? 1 : 0;
+  const schemas = await schemasHeld(page, count);
+  check(`${when}: one schema of chunk tables, the file's`, schemas.length === count, schemas.join(', ') || 'none');
   const tables = (await hand(page, "SELECT string_agg(table_name, ',') FROM duckdb_tables() WHERE database_name = 'tycho_view'")).split(',').filter(Boolean);
   const named = await page.evaluate(() =>
     (globalThis as CheckGlobal).__tychoBuilt!.views.flatMap((built) => [built.copy, built.index, built.finished, built.building, built.groups, ...built.waiting]).filter((name): name is string => !!name),
