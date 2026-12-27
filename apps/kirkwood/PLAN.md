@@ -69,7 +69,7 @@ gpui-kit 1.0.0 is in, and so are the rest of the bumps; the list is in the root 
 
 Only if the engine's M1 decides to take it ([its PLAN](../../engines/duckdb/PLAN.md)). It reaches two offline scripts alone, `data/gaia.ts` and `data/stars.ts`, which run native DuckDB.
 
-- [ ] `@duckdb/node-api` in `data/package.json` moves to the version the other apps' take (compared by eye: `just kirkwood lint` checks only that it is exact and in step with its lockfile). The served files stay as they are: nothing is fetched or built again for it.
+- [ ] `@duckdb/node-api` in `data/package.json` moves to the version the other apps' take (compared by eye: `just kirkwood lint` checks only that it is exact and in step with its lockfile). The served files stay as they are: nothing is fetched or built again for it. The next time `gaia.ts` does fetch, one file is tried first: DuckDB 2.0's `httpfs` sends `If-Match` to S3, which 1.4's didn't.
 
 ---
 
