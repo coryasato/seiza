@@ -431,7 +431,11 @@ try {
   // behind), All rows shown; the first fits, the second is refused parked,
   // holds nothing, and says so when it's shown.
   if (all.length > 2) {
-    const last = all[all.length - 1]!;
+    // The last view holding no copy, where one was refused: sorted again, a
+    // view with a copy gives it up, room for a second. (The last of all is
+    // the shown one as the sorts pile up, whose copy is built first.)
+    const held = await builtViews(page);
+    const last = all.filter((view) => view.id !== 0 && view.id !== all[1]!.id && !held.find((built) => built.id === view.id)?.copy).at(-1) ?? all[all.length - 1]!;
     await page.click(`#engine [aria-label="Close ${all[1]!.name}"]`);
     await idle(page);
     await page.click(`#views li[data-view="${last.id}"] button`);

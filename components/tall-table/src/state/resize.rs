@@ -61,7 +61,7 @@ pub(super) struct Resizing {
     was: Option<f32>,
     /// The widest a pinned column may go (`pin`): so wide that the run
     /// reaches half the cells' width, as they were at the press, or at the
-    /// `set_columns` since.
+    /// `set_columns` or the change of order since.
     #[cfg(feature = "pin")]
     pin_limit: f32,
 }
@@ -287,6 +287,23 @@ impl<D: TallTableDelegate> TallTableState<D> {
             }
         }
         self.resizing = Some(resizing);
+    }
+
+    /// The columns' order changed under the drag held: its column may be in
+    /// the run now, or out of it, so its limit is summed again and its width
+    /// is the pointer's under it. `set_columns` resets the order, and a host
+    /// that gives its own back (`set_order`) has the drag it held before.
+    #[cfg(all(feature = "reorder", feature = "pin"))]
+    pub(super) fn relimit_resize(&mut self, cx: &mut Context<Self>) {
+        let Some(at) = self.resizing.and_then(|held| self.place_of(held.column)) else {
+            return;
+        };
+        let limit = self.pin_limit(at);
+        if let Some(resizing) = self.resizing.as_mut() {
+            resizing.pin_limit = limit;
+            let x = px(resizing.x);
+            self.resize_to(x, cx);
+        }
     }
 
     /// The button came up: if the column's width changed, the scroll is

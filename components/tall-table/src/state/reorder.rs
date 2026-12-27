@@ -156,6 +156,8 @@ impl<D: TallTableDelegate> TallTableState<D> {
         #[cfg(feature = "select")]
         self.order_selection(cx);
         self.lay_out(cx);
+        #[cfg(all(feature = "resize", feature = "pin"))]
+        self.relimit_resize(cx);
         self.emit_moved(cx);
         cx.notify();
     }
@@ -213,6 +215,8 @@ impl<D: TallTableDelegate> TallTableState<D> {
             let neighbor = (mv.to + mv.places.len()) % columns;
             self.order[neighbor] = self.order[mv.to];
         }
+        #[cfg(all(feature = "resize", feature = "pin"))]
+        self.relimit_resize(cx);
         self.emit_moved(cx);
         cx.notify();
     }

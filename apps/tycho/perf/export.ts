@@ -1690,7 +1690,8 @@ async function phone(ctx: Ctx): Promise<void> {
 /** Sets the stand-ins' switches (`stubs`). */
 const set = (page: Page, values: Partial<G>) => page.evaluate((values) => Object.assign(globalThis, values), values as Record<string, unknown>);
 /** Every reply an export's entries and the export tasks' lines take, from
- *  now until `stop()`: what passed between two reads. */
+ *  now until `stop()`, read every 10 ms: a small file's measuring can end
+ *  within 50. */
 function watch(page: Page): { replies: string[]; lines: string[]; stop: () => void } {
   const replies: string[] = [];
   const lines: string[] = [];
@@ -1701,7 +1702,7 @@ function watch(page: Page): { replies: string[]; lines: string[]; stop: () => vo
     void exportTasks(page)
       .then((tasks) => tasks.forEach((task) => lines.includes(task.reads) || lines.push(task.reads)))
       .catch(() => {});
-  }, 50);
+  }, 10);
   return { replies, lines, stop: () => clearInterval(timer) };
 }
 /** The menu's estimates fail for what `step` changes, then the reads

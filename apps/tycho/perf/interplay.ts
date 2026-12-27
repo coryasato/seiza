@@ -79,6 +79,10 @@
 //   parked while its own index builds, holding it with no copy, then shown:
 //   its rows land with their copy; Close all with builds running and
 //   waiting.
+// - order: a sort running and two waiting, each another view's: the shown
+//   view's copy is built before the one asked first; the same with the view
+//   asked first shown again before the turn; and with the shown view
+//   reading a copy whose task is a parked view's.
 // - replace: another file opened from the bar while a sort builds and two
 //   builds wait: nothing of the first file sent after, nothing left of it.
 // - csv: the CSV fixture replaced while it loads; then the ~1 GB CSV, a
@@ -173,7 +177,7 @@ const seed = random ? Number(flag('--random')) || 1 : 1;
 const rounds = Number(flag('--rounds') ?? 40);
 const pace = Number(flag('--pace') ?? 2500);
 const noSkip = process.argv.includes('--no-skip');
-const SCENARIOS = ['burst', 'chips', 'filters', 'stops', 'refusals', 'closes', 'replace', 'csv'] as const;
+const SCENARIOS = ['burst', 'chips', 'filters', 'stops', 'refusals', 'closes', 'order', 'replace', 'csv'] as const;
 type Scenario = (typeof SCENARIOS)[number];
 const only = (flag('--only')?.split(',').filter(Boolean) ?? [...SCENARIOS]) as Scenario[];
 const unknown = only.filter((name) => !SCENARIOS.includes(name));
@@ -1240,6 +1244,55 @@ async function closesScenario(run: Run): Promise<void> {
   await verdict(run, 'if-seen', 2);
 }
 
+/** The order builds start in: the shown view's first among those waiting. */
+async function orderScenario(run: Run): Promise<void> {
+  const { page, check } = run;
+  /** All rows sorted, then `sort spkid` and `sort H` each asked in a view of
+   *  its own while that builds; then `last` shows a view. The next `count`
+   *  tables built are named for view `next` of the two. */
+  const turn = async (what: string, last: (asked: number[]) => Promise<void>, next: number, count = 1) => {
+    const asked: number[] = [];
+    for (let n = 0; n < 2; n++) asked.push((await newView(page, 'all rows')).id);
+    await show(page, 0);
+    const from = await pageNow(page);
+    await command(page, 'sort full_name');
+    const first = await taskOf(page, 'sort', 0);
+    for (const [at, sort] of ['sort spkid', 'sort H'].entries()) {
+      await show(page, asked[at]!);
+      await command(page, sort);
+      await taskOf(page, 'sort', asked[at]);
+    }
+    await last(asked);
+    const queue = await tasks(page);
+    const words = queue.map((task) => `${task.label} (view ${task.view}, ${task.running ? 'running' : 'waiting'})`).join('; ');
+    // The tables built for the two views, by the view each is named for
+    // (All rows' copy names none).
+    const built = async () => (await createsSince(page, from)).map((table) => Number(/^f\d+_w(\d+)_/.exec(table)?.[1] ?? 0)).filter((view) => view !== 0);
+    const waited = !!first && queue.some((task) => task.id === first.id && task.running) && queue.length === 3;
+    if (!waited) run.skip(what, `the first sort didn't outlast the asks: ${words || 'nothing queued'}`);
+    else {
+      await until(page, async () => (await built()).length >= count);
+      const ahead = (await built()).slice(0, count);
+      check(what, ahead.length === count && ahead.every((view) => view === asked[next]), `built next: ${ahead.map((view) => `view ${view}'s`).join(', ') || 'none'}, of ${words}`);
+    }
+    await closeAll(page);
+    await command(page, 'clear sort');
+    await settle(page);
+  };
+  await turn("the shown view's sort is built before one asked first", async () => {}, 1);
+  await turn('…and the view asked first, shown again before its turn, is first', async ([first]) => {
+    // Shown with no wait for the table's focus, which would outlast the sort.
+    await page.click(`#views li[data-view="${first}"] button`);
+    await until(page, async () => (await shownId(page)) === first, 5000);
+  }, 0);
+  // The duplicate reads the copy of the view it's made from, whose task it is.
+  await turn("…and a copy the shown view reads, its task a parked view's", async () => void (await newView(page, 'duplicate')), 1);
+  // Its index lands first; its copy is then asked, held half a second before
+  // it's queued, and the other view's waits for it.
+  await turn("…and the shown view's filter, then the sort's copy it asks as that lands", async () => command(page, 'filter H > 15'), 1, 2);
+  await verdict(run, 'if-seen', 2);
+}
+
 async function replaceScenario(run: Run): Promise<void> {
   const { page, check } = run;
   if (!existsSync(OTHER)) {
@@ -1535,6 +1588,7 @@ const scenarios: Record<Scenario, { file: string; wait?: boolean; drive: (run: R
   stops: { file: X3, drive: stopsScenario },
   refusals: { file: X3, drive: refusalsScenario },
   closes: { file: X3, drive: closesScenario },
+  order: { file: X3, drive: orderScenario },
   replace: { file: X3, drive: replaceScenario },
   csv: { file: SMALL_CSV, wait: false, drive: csvScenario },
 };

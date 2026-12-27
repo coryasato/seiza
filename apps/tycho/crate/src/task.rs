@@ -14,6 +14,12 @@
 //!   each take twice as long, and a build peaks at many times what it
 //!   keeps. A view's rows are sent in the engine's background lane, so
 //!   page reads go ahead of them.
+//! - **The shown view's builds go first** among those waiting
+//!   (`docs/DECISIONS.md`, "Scope", 2026-12-26): what the visitor looks at
+//!   never waits for a build of a view they left that hasn't started. One
+//!   running is never interrupted, and an export keeps its turn: no build
+//!   of its own view asked after it passes it, so it writes the rows it
+//!   was asked for.
 //! - **Within a view the latest step wins:** a task asked for a view that
 //!   has one already replaces it; but an export, which is no step: a second
 //!   export of a view waits for the first.
@@ -216,8 +222,19 @@ struct Silent {
     still: bool,
 }
 
+/// What the shown view has waiting to start ([`Tasks::start_next`]).
+enum ShownNext {
+    /// A build, at its place in the list: it starts first.
+    Build(usize),
+    /// An export, asked before any build that could start: it keeps its
+    /// turn, and what its view asked since waits behind it.
+    Export,
+    None,
+}
+
 /// The queue: the running task first, then the waiting, in the order
-/// asked.
+/// asked, which is the order they start in but for the shown view's builds
+/// ([`Tasks::start_next`]).
 #[derive(Debug, Clone, Default)]
 pub struct Tasks {
     list: Vec<Task>,
@@ -432,20 +449,55 @@ impl Tasks {
         }
     }
 
+    /// Whether the waiting task at `at` may start: not asking, nor behind
+    /// one of its own view's that is.
+    fn ready(&self, at: usize) -> bool {
+        let task = &self.list[at];
+        task.asks.is_none()
+            && !self.list[..at]
+                .iter()
+                .any(|before| before.asks.is_some() && before.view == task.view)
+    }
+
+    /// What the shown view has to start among `shown`, its waiting tasks.
+    fn shown_next(&self, shown: &[TaskId]) -> ShownNext {
+        for (at, task) in self.list.iter().enumerate() {
+            if !shown.contains(&task.id) {
+                continue;
+            }
+            if task.kind == Kind::Export {
+                return ShownNext::Export;
+            }
+            if self.ready(at) {
+                return ShownNext::Build(at);
+            }
+        }
+        ShownNext::None
+    }
+
+    /// Whether a sort the shown view is about to queue is the next to
+    /// start: none of its waiting tasks (`shown`) goes ahead of it, so a
+    /// build of another view started now would be one it waits out.
+    pub fn waits_for_shown(&self, shown: &[TaskId]) -> bool {
+        matches!(self.shown_next(shown), ShownNext::None)
+    }
+
     /// The task to start, if none is running and one is waiting that
     /// isn't asking, nor behind one of its own view's that is (an export
-    /// never writes ahead of the filter it waits on): it's running from
-    /// `now`, first in the list.
-    pub fn start_next(&mut self, now: f64) -> Option<TaskId> {
+    /// never writes ahead of the filter it waits on): the first build among
+    /// `shown`, the tasks the shown view waits for, else the first of any.
+    /// An export among `shown` keeps its turn, and those of `shown` asked
+    /// after it wait behind it. It's running from `now`, first in the list.
+    pub fn start_next(&mut self, now: f64, shown: &[TaskId]) -> Option<TaskId> {
         if self.list.first()?.started.is_some() {
             return None;
         }
-        let at = self.list.iter().enumerate().position(|(at, task)| {
-            task.asks.is_none()
-                && !self.list[..at]
-                    .iter()
-                    .any(|before| before.asks.is_some() && before.view == task.view)
-        })?;
+        let at = match self.shown_next(shown) {
+            ShownNext::Build(at) => at,
+            ShownNext::Export | ShownNext::None => {
+                (0..self.list.len()).find(|&at| self.ready(at))?
+            }
+        };
         let mut task = self.list.remove(at);
         task.started = Some(now);
         let id = task.id;
@@ -774,9 +826,9 @@ mod tests {
         let mut tasks = Tasks::default();
         let (a, _) = add(&mut tasks, Kind::Group, 1, "by orbit");
         let (b, _) = add(&mut tasks, Kind::Group, 2, "by owner");
-        assert_eq!(tasks.start_next(5.0), Some(a));
+        assert_eq!(tasks.start_next(5.0, &[]), Some(a));
         // One at a time: nothing else starts while it runs.
-        assert_eq!(tasks.start_next(6.0), None);
+        assert_eq!(tasks.start_next(6.0, &[]), None);
         let facts = tasks.facts();
         assert!(facts[0].running && facts[0].started == Some(5.0));
         assert_eq!(
@@ -786,12 +838,12 @@ mod tests {
         assert!(!facts[1].running);
         // Done: the next starts.
         assert!(tasks.remove(a).is_some());
-        assert_eq!(tasks.start_next(7.0), Some(b));
+        assert_eq!(tasks.start_next(7.0, &[]), Some(b));
         assert_eq!(tasks.running().map(|task| task.id), Some(b));
         // A task stopped since answers into nothing.
         assert!(tasks.remove(a).is_none());
         assert!(tasks.remove(b).is_some());
-        assert_eq!(tasks.start_next(8.0), None);
+        assert_eq!(tasks.start_next(8.0, &[]), None);
     }
 
     #[test]
@@ -799,7 +851,7 @@ mod tests {
         let mut tasks = Tasks::default();
         let (a, _) = add(&mut tasks, Kind::Sort, 1, "by H");
         tasks.name_table(a, "f1_w1_v0".into());
-        tasks.start_next(1.0);
+        tasks.start_next(1.0, &[]);
         assert_eq!(tasks.get(a).unwrap().table.as_deref(), Some("f1_w1_v0"));
         // View 1 re-sorted while view 2 reads its copy: the copy's task is
         // view 2's, still running, and view 1's next sort is its own.
@@ -820,12 +872,12 @@ mod tests {
     fn the_latest_step_in_a_view_wins() {
         let mut tasks = Tasks::default();
         let (a, _) = add(&mut tasks, Kind::Duplicates, 0, "of name");
-        tasks.start_next(1.0);
+        tasks.start_next(1.0, &[]);
         let (b, replaced) = add(&mut tasks, Kind::Duplicates, 0, "of owner");
         assert_eq!(replaced, Some(a));
         assert_eq!(tasks.list().len(), 1);
         // The replaced one was running: the new one starts.
-        assert_eq!(tasks.start_next(2.0), Some(b));
+        assert_eq!(tasks.start_next(2.0, &[]), Some(b));
         // Another kind in the same view waits its turn.
         let (_, replaced) = add(&mut tasks, Kind::Group, 0, "by orbit");
         assert_eq!(replaced, None);
@@ -838,7 +890,7 @@ mod tests {
         let (a, _) = add(&mut tasks, Kind::Group, 1, "by orbit");
         let (b, _) = add(&mut tasks, Kind::AllRows, 2, "rows of by orbit");
         let (c, _) = add(&mut tasks, Kind::Group, 3, "by owner");
-        tasks.start_next(0.0);
+        tasks.start_next(0.0, &[]);
         let revision = tasks.revision();
         let gone = tasks.remove_view(1);
         assert_eq!(gone.iter().map(|task| task.id).collect::<Vec<_>>(), [a]);
@@ -848,7 +900,7 @@ mod tests {
         );
         assert!(tasks.revision() > revision);
         assert_eq!(tasks.making(2).map(|task| task.id), Some(b));
-        assert_eq!(tasks.start_next(1.0), Some(b));
+        assert_eq!(tasks.start_next(1.0, &[]), Some(b));
         let gone = tasks.clear();
         assert_eq!(gone.iter().map(|task| task.id).collect::<Vec<_>>(), [b, c]);
         assert!(tasks.list().is_empty());
@@ -875,14 +927,14 @@ mod tests {
         assert_eq!(tasks.head(), "");
         add(&mut tasks, Kind::Group, 1, "by orbit");
         assert_eq!(tasks.head(), "1 waiting, one at a time");
-        tasks.start_next(0.0);
+        tasks.start_next(0.0, &[]);
         assert_eq!(tasks.head(), "1 running");
         add(&mut tasks, Kind::Group, 2, "by owner");
         assert_eq!(tasks.head(), "1 running · 1 waiting, one at a time");
         // The frame's copy is the same allocation until the queue moves.
         let first = tasks.written();
         assert!(std::rc::Rc::ptr_eq(&first.facts, &tasks.written().facts));
-        tasks.start_next(1.0);
+        tasks.start_next(1.0, &[]);
         assert!(std::rc::Rc::ptr_eq(&first.facts, &tasks.written().facts));
         add(&mut tasks, Kind::Group, 3, "by country");
         assert!(!std::rc::Rc::ptr_eq(&first.facts, &tasks.written().facts));
@@ -916,8 +968,8 @@ mod tests {
         // A grouping and a sort asked together: one runs, one waits.
         let (group, _) = add(&mut tasks, Kind::Group, 1, "by orbit");
         let (first, _) = sort(&mut tasks, 0, "H");
-        assert_eq!(tasks.start_next(0.0), Some(group));
-        assert_eq!(tasks.start_next(0.0), None);
+        assert_eq!(tasks.start_next(0.0, &[]), Some(group));
+        assert_eq!(tasks.start_next(0.0, &[]), None);
         let facts = tasks.facts();
         assert!(facts[0].running && facts[0].making);
         assert_eq!(
@@ -948,9 +1000,9 @@ mod tests {
         assert!(tasks.facts()[2].stoppable);
         assert_eq!(tasks.head(), "1 running · 2 waiting, one at a time");
         tasks.remove(group);
-        assert_eq!(tasks.start_next(1.0), Some(second));
+        assert_eq!(tasks.start_next(1.0, &[]), Some(second));
         tasks.remove(second);
-        assert_eq!(tasks.start_next(2.0), Some(filter));
+        assert_eq!(tasks.start_next(2.0, &[]), Some(filter));
         let json = serde_json::to_value(tasks.facts()).unwrap();
         assert_eq!(json[0]["kind"], "filter");
         assert_eq!(json[0]["making"], false);
@@ -972,7 +1024,7 @@ mod tests {
         };
         let (first, _) = totals(&mut tasks, 1);
         assert!(tasks.making(1).is_none(), "its view reads on meanwhile");
-        assert_eq!(tasks.start_next(0.0), Some(first));
+        assert_eq!(tasks.start_next(0.0, &[]), Some(first));
         let facts = tasks.facts();
         assert!(!facts[0].making && facts[0].stoppable);
         assert_eq!(
@@ -984,9 +1036,9 @@ mod tests {
         let (second, replaced) = totals(&mut tasks, 1);
         assert_eq!(replaced, None);
         assert!(tasks.get(first).is_some_and(|task| task.stopping));
-        assert_eq!(tasks.start_next(1.0), None);
+        assert_eq!(tasks.start_next(1.0, &[]), None);
         assert!(tasks.remove(first).is_some());
-        assert_eq!(tasks.start_next(2.0), Some(second));
+        assert_eq!(tasks.start_next(2.0, &[]), Some(second));
         // Its Stop marks it; closing its view leaves it stopping too.
         tasks.stop(second);
         assert!(tasks.get(second).is_some_and(|task| task.stopping));
@@ -1005,10 +1057,79 @@ mod tests {
     }
 
     #[test]
+    fn the_shown_views_builds_start_first_and_an_export_keeps_its_turn() {
+        let mut tasks = Tasks::default();
+        let (running, _) = add(&mut tasks, Kind::Group, 1, "by orbit");
+        assert_eq!(tasks.start_next(0.0, &[]), Some(running));
+        // View 1's and view 2's, then the shown view 3's: its filter, its
+        // export, and a sort asked after it.
+        let (left, _) = add(&mut tasks, Kind::Sort, 1, "by size");
+        let (written, _) = add(&mut tasks, Kind::Export, 2, "as CSV");
+        let (filter, _) = add(&mut tasks, Kind::Filter, 3, "by size");
+        let (export, _) = add(&mut tasks, Kind::Export, 3, "as CSV");
+        let (sort, _) = add(&mut tasks, Kind::Sort, 3, "by size");
+        let shown = [filter, export, sort];
+        // The one running is never interrupted.
+        assert_eq!(tasks.start_next(1.0, &shown), None);
+        let mut started = Vec::new();
+        let mut last = running;
+        for now in 2..7 {
+            tasks.remove(last);
+            last = tasks.start_next(f64::from(now), &shown).unwrap();
+            started.push(last);
+        }
+        // The sort never passes its own view's export, whose rows it would
+        // change; it passes another view's.
+        assert_eq!(started, [filter, left, written, export, sort]);
+        let (other, _) = add(&mut tasks, Kind::Export, 2, "as CSV");
+        let (next, _) = add(&mut tasks, Kind::Sort, 3, "by name");
+        tasks.remove(last);
+        assert_eq!(tasks.start_next(7.0, &[next]), Some(next));
+        tasks.remove(next);
+        assert_eq!(tasks.start_next(8.0, &[]), Some(other));
+    }
+
+    /// A sort the shown view is about to queue holds other views' builds
+    /// back, but where a task of its own goes ahead of it anyway.
+    #[test]
+    fn a_sort_about_to_queue_waits_behind_its_own_views_tasks_alone() {
+        let mut tasks = Tasks::default();
+        assert!(tasks.waits_for_shown(&[]));
+        let (left, _) = add(&mut tasks, Kind::Sort, 1, "by size");
+        assert!(tasks.waits_for_shown(&[]), "another view's: {left:?}");
+        let (filter, _) = add(&mut tasks, Kind::Filter, 3, "by size");
+        assert!(!tasks.waits_for_shown(&[filter]));
+        tasks.remove(filter);
+        let (export, _) = add(&mut tasks, Kind::Export, 3, "as CSV");
+        assert!(!tasks.waits_for_shown(&[export]), "it keeps its turn");
+    }
+
+    #[test]
+    fn a_shown_views_build_asking_or_behind_one_that_asks_isnt_started_first() {
+        let mut tasks = Tasks::default();
+        let (left, _) = add(&mut tasks, Kind::Sort, 1, "by size");
+        let (filter, _) = add(&mut tasks, Kind::Filter, 2, "by size");
+        let (sort, _) = add(&mut tasks, Kind::Sort, 2, "by size");
+        let asks = Asks {
+            ask: 1,
+            bytes: 318_000_000,
+            line: "This filter reads size whole: 318 MB from example.com.".into(),
+            button: "Read 318 MB".into(),
+        };
+        tasks.ask(filter, asks);
+        let shown = [filter, sort];
+        assert_eq!(tasks.start_next(0.0, &shown), Some(left));
+        tasks.remove(left);
+        assert_eq!(tasks.start_next(1.0, &shown), None);
+        assert!(tasks.allow(filter));
+        assert_eq!(tasks.start_next(2.0, &shown), Some(filter));
+    }
+
+    #[test]
     fn a_totals_read_queued_for_a_parked_view_runs_at_its_turn_and_stores_nothing() {
         let mut tasks = Tasks::default();
-        // View 1's totals queued behind view 1's sort; the visitor then
-        // switches to view 2 (the queue knows no park) and sorts it.
+        // View 1's totals queued behind view 1's sort; view 2's sort after
+        // them. None of them is the shown view's: in the order asked.
         let (sort, _) = tasks.add(
             Kind::Sort,
             1,
@@ -1033,11 +1154,15 @@ mod tests {
             Some(10),
             0,
         );
-        assert_eq!(tasks.start_next(0.0), Some(sort));
+        assert_eq!(tasks.start_next(0.0, &[]), Some(sort));
         assert!(tasks.remove(sort).is_some());
-        assert_eq!(tasks.start_next(1.0), Some(totals), "parked, it runs on");
+        assert_eq!(
+            tasks.start_next(1.0, &[]),
+            Some(totals),
+            "parked, it runs on"
+        );
         assert!(tasks.remove(totals).is_some());
-        assert_eq!(tasks.start_next(2.0), Some(other));
+        assert_eq!(tasks.start_next(2.0, &[]), Some(other));
         // What DuckDB holds counts every build's table but the totals'.
         assert!(!Kind::Totals.stores());
         for kind in [
@@ -1065,12 +1190,12 @@ mod tests {
             )
         };
         let (first, _) = sort(&mut tasks, 0, "H");
-        assert_eq!(tasks.start_next(0.0), Some(first));
+        assert_eq!(tasks.start_next(0.0, &[]), Some(first));
         // Re-sorted while it builds: it stays, stopping, and holds the
         // queue; the workbench has nothing to cancel (the engine did).
         let (second, replaced) = sort(&mut tasks, 0, "e");
         assert_eq!(replaced, None);
-        assert_eq!(tasks.start_next(1.0), None);
+        assert_eq!(tasks.start_next(1.0, &[]), None);
         let facts = tasks.facts();
         assert!(facts[0].running && facts[0].stopping && !facts[0].stoppable);
         assert_eq!(
@@ -1083,7 +1208,7 @@ mod tests {
         assert_eq!(replaced, Some(second));
         // Its turn ended: removed, the next starts.
         assert!(tasks.remove(first).is_some());
-        assert_eq!(tasks.start_next(2.0), Some(third));
+        assert_eq!(tasks.start_next(2.0, &[]), Some(third));
         // Its view closed, or the file: it stays, stopping; a waiting one
         // and a grouping go.
         let (group, _) = add(&mut tasks, Kind::Group, 0, "by orbit");
@@ -1096,7 +1221,7 @@ mod tests {
         let mut tasks = Tasks::default();
         let (a, _) = sort(&mut tasks, 1, "H");
         let (b, _) = sort(&mut tasks, 2, "H");
-        tasks.start_next(0.0);
+        tasks.start_next(0.0, &[]);
         tasks.stop(b);
         tasks.stop(a);
         assert!(tasks.get(a).is_some_and(|task| task.stopping));
@@ -1111,7 +1236,7 @@ mod tests {
         let (b, _) = add(&mut tasks, Kind::Sort, 2, "the sort by name");
         // One that waits has asked DuckDB nothing.
         assert!(!tasks.set_silent(a, 60_000.0, LONG));
-        tasks.start_next(1_000.0);
+        tasks.start_next(1_000.0, &[]);
         let before = tasks.revision();
         assert!(!tasks.set_silent(b, 61_000.0, LONG));
         assert!(tasks.set_silent(a, 60_999.0, LONG), "it runs");
@@ -1142,7 +1267,7 @@ mod tests {
         assert!(tasks.facts()[0].reads.starts_with("Stopped, and DuckDB"));
         // The next one's silence is its own.
         tasks.remove(a);
-        tasks.start_next(70_000.0);
+        tasks.start_next(70_000.0, &[]);
         assert!(tasks.silent().is_none() && tasks.silence().is_none());
         assert!(tasks.facts()[0].reads.starts_with("Copies the 10 rows"));
     }
@@ -1153,7 +1278,7 @@ mod tests {
         let line = |tasks: &Tasks| tasks.facts()[0].reads.clone();
         let mut tasks = Tasks::default();
         let (a, _) = add(&mut tasks, Kind::Export, 1, "the export of x.csv");
-        tasks.start_next(0.0);
+        tasks.start_next(0.0, &[]);
         tasks.set_progress(a, None, "3 MB so far".into(), 50_000.0);
         tasks.set_silent(a, 60_000.0, LONG);
         assert_eq!(line(&tasks), "3 MB so far");
@@ -1198,21 +1323,21 @@ mod tests {
         );
         assert_eq!(facts[1].asks, None);
         // The one behind it starts, and runs first in the list.
-        assert_eq!(tasks.start_next(1.0), Some(b));
+        assert_eq!(tasks.start_next(1.0, &[]), Some(b));
         assert_eq!(tasks.running().map(|task| task.id), Some(b));
         assert_eq!(tasks.list()[1].id, a);
-        assert_eq!(tasks.start_next(2.0), None);
+        assert_eq!(tasks.start_next(2.0, &[]), None);
         // One of its own view's waits behind it.
         let (e, _) = add(&mut tasks, Kind::Export, 1, "as CSV");
         // Allowed, it waits its turn, and takes it once the running ends.
         assert!(tasks.allow(a));
         assert!(!tasks.allow(a));
         assert_eq!(tasks.asking(), None);
-        assert_eq!(tasks.start_next(3.0), None);
+        assert_eq!(tasks.start_next(3.0, &[]), None);
         tasks.remove(b);
-        assert_eq!(tasks.start_next(4.0), Some(a));
+        assert_eq!(tasks.start_next(4.0, &[]), Some(a));
         tasks.remove(a);
-        assert_eq!(tasks.start_next(5.0), Some(e));
+        assert_eq!(tasks.start_next(5.0, &[]), Some(e));
         // A running task is never asked.
         tasks.ask(
             e,
@@ -1236,13 +1361,13 @@ mod tests {
                 button: String::new(),
             },
         );
-        assert_eq!(alone.start_next(1.0), None);
+        assert_eq!(alone.start_next(1.0, &[]), None);
         assert_eq!(alone.head(), "1 waiting, one at a time");
         // Replaced by the latest step, its ask goes with it.
         let (d, replaced) = add(&mut alone, Kind::Sort, 1, "by name");
         assert_eq!(replaced, Some(c));
         assert_eq!(alone.asking(), None);
-        assert_eq!(alone.start_next(2.0), Some(d));
+        assert_eq!(alone.start_next(2.0, &[]), Some(d));
     }
 
     #[test]
@@ -1250,7 +1375,7 @@ mod tests {
         let mut tasks = Tasks::default();
         let (a, _) = add(&mut tasks, Kind::Export, 1, "as CSV");
         let (b, _) = add(&mut tasks, Kind::Group, 2, "by orbit");
-        assert_eq!(tasks.start_next(1.0), Some(a));
+        assert_eq!(tasks.start_next(1.0, &[]), Some(a));
         // Its figure at its turn passed what was allowed: it asks again.
         tasks.ask_again(
             a,
@@ -1263,11 +1388,11 @@ mod tests {
         );
         assert_eq!(tasks.running(), None);
         assert_eq!(tasks.asking().map(|task| task.id), Some(a));
-        assert_eq!(tasks.start_next(2.0), Some(b));
+        assert_eq!(tasks.start_next(2.0, &[]), Some(b));
         tasks.remove(b);
-        assert_eq!(tasks.start_next(3.0), None);
+        assert_eq!(tasks.start_next(3.0, &[]), None);
         assert!(tasks.allow(a));
-        assert_eq!(tasks.start_next(4.0), Some(a));
+        assert_eq!(tasks.start_next(4.0, &[]), Some(a));
     }
 
     /// An export past DuckDB goes on to its end when its view or the file
@@ -1277,14 +1402,14 @@ mod tests {
     fn an_export_past_its_stop_is_not_stopped_by_a_close() {
         let mut tasks = Tasks::default();
         let (saving, _) = add(&mut tasks, Kind::Export, 0, "as CSV");
-        assert_eq!(tasks.start_next(0.0), Some(saving));
+        assert_eq!(tasks.start_next(0.0, &[]), Some(saving));
         tasks.past_stop(saving);
         assert!(tasks.remove_view(0).is_empty());
         let facts = tasks.facts();
         assert!(!facts[0].stopping && !facts[0].stoppable);
         tasks.remove(saving);
         let (writing, _) = add(&mut tasks, Kind::Export, 0, "as CSV");
-        assert_eq!(tasks.start_next(1.0), Some(writing));
+        assert_eq!(tasks.start_next(1.0, &[]), Some(writing));
         assert!(tasks.clear().is_empty());
         assert!(tasks.facts()[0].stopping);
     }
@@ -1305,7 +1430,7 @@ mod tests {
         let (first, _) = export(&mut tasks);
         let (second, replaced) = export(&mut tasks);
         assert_eq!(replaced, None, "a second export of a view waits");
-        assert_eq!(tasks.start_next(0.0), Some(first));
+        assert_eq!(tasks.start_next(0.0, &[]), Some(first));
         assert!(tasks.making(0).is_none(), "its view's rows stay in use");
         assert!(Kind::Export.holds_turn() && !Kind::Export.stores());
         let revision = tasks.revision();
@@ -1350,13 +1475,13 @@ mod tests {
         tasks.past_stop(first);
         let facts = tasks.facts();
         assert!(!facts[0].stoppable && !facts[0].stopping && facts[1].stoppable);
-        assert_eq!(tasks.start_next(0.5), None);
+        assert_eq!(tasks.start_next(0.5, &[]), None);
         // Stopped, it holds the queue until DuckDB answers, its bar gone.
         tasks.stop(first);
         assert_eq!(tasks.facts()[0].progress, None);
-        assert_eq!(tasks.start_next(1.0), None);
+        assert_eq!(tasks.start_next(1.0, &[]), None);
         tasks.remove(first);
-        assert_eq!(tasks.start_next(2.0), Some(second));
+        assert_eq!(tasks.start_next(2.0, &[]), Some(second));
         let json = serde_json::to_value(tasks.facts()).unwrap();
         assert_eq!(json[0]["kind"], "export");
         // A build of its view asked after it: it waits behind it.
@@ -1370,9 +1495,9 @@ mod tests {
             Some(10),
             0,
         );
-        assert_eq!(tasks.start_next(3.0), Some(export));
+        assert_eq!(tasks.start_next(3.0, &[]), Some(export));
         tasks.to_back(export);
-        assert_eq!(tasks.start_next(4.0), Some(sort));
+        assert_eq!(tasks.start_next(4.0, &[]), Some(sort));
         assert_eq!(tasks.list()[1].id, export);
         assert_eq!(tasks.list()[1].started, None);
     }

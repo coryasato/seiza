@@ -6248,13 +6248,17 @@ impl Workbench {
         // The copy its view read before: its task goes to another view
         // reading it, or stops.
         self.sync_sort_tasks(None, cx);
+        self.works.held.push(asked.clone());
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SORT_HOLD).await;
             let queued = this.update(cx, |this, cx| {
+                this.works.held.retain(|held| !held.turn.same(&asked.turn));
                 this.queue_sort(asked.clone(), cx);
                 // An export waiting for the hold queues now, behind the
                 // sort's copy it writes, or waits for the next hold.
                 this.sort_holds_ended(cx);
+                // What waited for it, where it was replaced meanwhile.
+                this.start_tasks(cx);
             });
             if queued.is_err() {
                 asked.turn.end();

@@ -134,3 +134,13 @@ Each change Tycho makes to the engine until M35 closes, one line: what it is, wh
   | TanStack contender, every level | | unchanged | none |
 
   Named for the re-measure: the GPUI contender's wasm at the wide sheet's level, and its column drag. The observatory's check was not run.
+- **2026-12-26, a held column's limit after its order is given back** (Tycho's code review; the tall table's `docs/DECISIONS.md`, "Features", 2026-12-26): a pinned column's limit is summed again when the order changes under a held `resize` drag (`components/tall-table/src/state/resize.rs`, `state/reorder.rs`). **Code the GPUI contender never builds:** it is there only with `reorder`, which no level turns on. The wide sheet's wasm alone moves, at the same size, by the line numbers of the panic sites below the lines added to `resize.rs`.
+
+  | What the observatory builds | Before | After | Difference |
+  |---|---|---|---|
+  | GPUI contender, the wasm (first paint), base | 9,233,091 B, SHA-256 `f1f94f03483c9585…` | unchanged | none |
+  | GPUI contender, the wasm, wide | 9,307,384 B, SHA-256 `e702f9fa40813375…` | 9,307,384 B, SHA-256 `371cba28dadb3825…` | the same size |
+  | GPUI contender, the wasm, market, tail, and wall | 9,298,021 B, 9,301,716 B, 9,311,797 B | | the same sizes |
+  | TanStack contender, every level | | unchanged | none |
+
+  Nothing new is named for the re-measure. The observatory's check was not run.

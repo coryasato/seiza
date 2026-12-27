@@ -2751,3 +2751,13 @@ Results: no results note (Tycho records no measurements).
 - **The diff's 62 mutants found two gaps:** 54 caught, 6 that don't compile, and two boundaries, one given a test and one written out of the code (the table asked where it stands, not whether the place is past the top).
 
 Results: no results note (Tycho records no measurements).
+
+## Two open questions: the shown view's place, and the memory budget's wait (2026-12-26)
+
+**Surprises:**
+- **What the order was first asked for argued against itself.** The shown view was to go first so that a parked view could build its sort's copy ahead of time; but a copy once started can't be interrupted, so it would have held up the very view the order protects.
+- **The next DuckDB-Wasm answers the memory question differently before it is asked.** Its builds on DuckDB 2.0 write what doesn't fit to a buffer outside the wasm heap, found by reading the package and upstream's log, with nothing run.
+- **The order also decides who is refused.** `perf/sorts.ts` piles up sorts until memory is full, and its next step took the last view as one refused a copy; that view is the shown one, now built first, so the step's room for one copy was room for two.
+- **The code review found the order broken in two ways the checks had passed.** The shown view's filter, asked after its own export, ran ahead of it and changed what the file held, and the native test had that order written down as right. And a sort is held half a second before the queue knows of it, so another view's build slipped in between a filter's index and the copy it leads to.
+
+Results: no results note (Tycho records no measurements).

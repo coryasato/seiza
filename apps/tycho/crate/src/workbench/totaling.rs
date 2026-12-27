@@ -337,7 +337,7 @@ impl Workbench {
         // One the visitor stopped says nothing of how it ended: its cells
         // say "Stopped" already (a Stop while it's admitted leaves its ask).
         let stopped = self.tasks.get(id).is_some_and(|task| task.stopping);
-        self.task_ended(id, cx);
+        self.task_left(id);
         let latest = !stopped
             && self
                 .totals_of(view)

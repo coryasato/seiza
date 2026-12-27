@@ -703,6 +703,73 @@ mod resize {
         assert_eq!(*sheet.pinned.borrow(), vec![2]);
     }
 
+    /// New columns under a held drag, given back the order the host keeps
+    /// (`set_columns` resets it): column 5 drawn first and pinned, column 0
+    /// after it. The held column's limit is its place's in that order, not
+    /// in the reset one, where 0 is the pinned one.
+    #[cfg(feature = "reorder")]
+    #[gpui_kit::test]
+    fn new_columns_mid_drag_keep_the_limit_of_the_order_given_back(cx: &mut TestAppContext) {
+        let order = || {
+            let mut order: Vec<usize> = (0..30).collect();
+            order.remove(5);
+            order.insert(0, 5);
+            order
+        };
+        // The held column's place, how far it's dragged before the columns
+        // come, and its width after, the half being the most a pinned one has.
+        for (place, column) in [(1, 0), (0, 5)] {
+            let mut sheet = Sheet::open(cx, 1440., 30, 1);
+            sheet.update(|table, cx| table.set_order(order(), cx));
+            let half = sheet.read(|table| table.cells_width()) / 2.0;
+            let width = |sheet: &mut Sheet| {
+                sheet.read(|table| f32::from(table.column_width(column).expect("a column")))
+            };
+            let edge = sheet.header_at(120.0 * (place + 1) as f32 - 0.5);
+            let far = edge + point(px(half), px(0.));
+            sheet.press(edge);
+            assert_eq!(
+                sheet.read(|table| table.resizing.map(|drag| drag.column)),
+                Some(column)
+            );
+            sheet.drag_to(far);
+            let before = width(&mut sheet);
+            assert_eq!(before, if place == 0 { half } else { half + 120.0 });
+            sheet.update(|table, cx| {
+                table.set_columns(super::columns(30), cx);
+                table.set_order(order(), cx);
+                table.set_pinned(1, cx);
+            });
+            assert_eq!(width(&mut sheet), before, "column {column} as it was");
+            sheet.drag_to(far + point(px(50.), px(0.)));
+            let after = if place == 0 { half } else { half + 170.0 };
+            assert_eq!(width(&mut sheet), after, "and on");
+            sheet.release(far + point(px(50.), px(0.)));
+            assert_eq!(sheet.read(|table| table.pinned_in_effect()), 1);
+            assert_eq!(*sheet.pinned.borrow(), vec![1], "nothing unpinned");
+        }
+    }
+
+    /// The held column moved out of the run by the host: it has the
+    /// pointer's width, the half no longer its limit.
+    #[cfg(feature = "reorder")]
+    #[gpui_kit::test]
+    fn a_held_column_moved_out_of_the_run_follows_the_pointer(cx: &mut TestAppContext) {
+        let mut sheet = Sheet::open(cx, 1440., 30, 1);
+        let half = sheet.read(|table| table.cells_width()) / 2.0;
+        let edge = sheet.header_at(120.0 - 0.5);
+        let far = edge + point(px(half), px(0.));
+        sheet.press(edge);
+        sheet.drag_to(far);
+        assert_eq!(sheet.read(|table| table.column_width(0)), Some(px(half)));
+        sheet.update(|table, cx| table.move_columns(0..1, 5, cx));
+        let followed = Some(px(half + 120.0));
+        assert_eq!(sheet.read(|table| table.column_width(0)), followed);
+        sheet.release(far);
+        assert_eq!(sheet.read(|table| table.column_width(0)), followed);
+        assert_eq!(*sheet.pinned.borrow(), vec![1, 0]);
+    }
+
     /// Already dragged past that stop as the new columns come, the column
     /// is brought in to it at once: released with no further move, the run
     /// holds.

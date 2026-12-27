@@ -348,6 +348,9 @@ pub(crate) const UNSHADED: &str = ", cells not shaded";
 #[derive(Default)]
 pub(super) struct Works {
     pending: Vec<(TaskId, Work)>,
+    /// The sorts asked and not queued yet (`Workbench::sort_asked`'s hold):
+    /// no other view's build starts ahead of the shown view's.
+    pub(super) held: Vec<SortAsked>,
     pub(super) running: Option<Running>,
     /// What each task queued on a remote file fetches, in bytes: its
     /// line's bar once it runs (`Workbench::watch_fetch`).
@@ -1014,12 +1017,49 @@ impl Workbench {
             .ok_or_else(|| Some("the file is closed".to_owned()))
     }
 
-    /// Starts the next task if none is running.
+    /// The waiting tasks the shown view waits for: its own, and a sort's
+    /// copy it reads whose task is another view's (`sync_sort_tasks`).
+    fn shown_tasks(&self, cx: &App) -> Vec<TaskId> {
+        let Some(shown) = self.views().map(crate::views::Views::current) else {
+            return Vec::new();
+        };
+        self.tasks
+            .list()
+            .iter()
+            .filter(|task| {
+                task.view == shown
+                    || task
+                        .table
+                        .as_deref()
+                        .is_some_and(|table| self.copy_readers(table, None, cx).contains(&shown))
+            })
+            .map(|task| task.id)
+            .collect()
+    }
+
+    /// Whether the shown view reads a copy whose sort is held before it's
+    /// queued.
+    fn shown_sort_held(&self, cx: &App) -> bool {
+        let Some(shown) = self.views().map(crate::views::Views::current) else {
+            return false;
+        };
+        self.works.held.iter().any(|asked| {
+            !asked.turn.is_ended() && self.copy_readers(&asked.table, None, cx).contains(&shown)
+        })
+    }
+
+    /// Starts the next task if none is running, the shown view's builds
+    /// first, one it is about to queue included.
     pub(super) fn start_tasks(&mut self, cx: &mut Context<Self>) {
         if self.works.running.is_some() {
             return;
         }
-        let Some(id) = self.tasks.start_next(seiza::marks::now()) else {
+        let shown = self.shown_tasks(cx);
+        // Its hold's end starts the next (`Workbench::sort_asked`).
+        if self.shown_sort_held(cx) && self.tasks.waits_for_shown(&shown) {
+            return;
+        }
+        let Some(id) = self.tasks.start_next(seiza::marks::now(), &shown) else {
             return;
         };
         // Its figure reckoned again at its turn (an export's rows are the
@@ -1139,6 +1179,7 @@ impl Workbench {
                     .await;
                     let _ = this.update(cx, |this, cx| {
                         this.grouped(id, view, entry, ask, again, outcome, cx);
+                        this.start_tasks_after(cx);
                     });
                 });
                 (
@@ -1176,6 +1217,7 @@ impl Workbench {
                             Err(why) => Err(Some(why)),
                         };
                         this.all_rows_read(id, view, entry, ask, again, outcome, cx);
+                        this.start_tasks_after(cx);
                     });
                 });
                 (Cancel::Filter(handle), Some(task))
@@ -1208,6 +1250,7 @@ impl Workbench {
                     .await;
                     let _ = this.update(cx, |this, cx| {
                         this.duplicates_found(id, view, entry, ask, again, shown, outcome, cx);
+                        this.start_tasks_after(cx);
                     });
                 });
                 (
@@ -1258,6 +1301,7 @@ impl Workbench {
                     .await;
                     let _ = this.update(cx, |this, cx| {
                         this.totals_answered(id, view, asked, outcome, cx);
+                        this.start_tasks_after(cx);
                     });
                 });
                 (Cancel::Totals { engine, request }, Some(task))
@@ -1590,9 +1634,32 @@ impl Workbench {
         crate::table::stored_name(self.file_open, self.stored_count)
     }
 
-    /// Task `id` answered: it leaves the queue, the next starts. Whether
-    /// it was still asked for (a task stopped since answers into nothing).
-    pub(super) fn task_ended(&mut self, id: TaskId, cx: &mut Context<Self>) -> bool {
+    /// Task `id` answered: it leaves the queue, the next starts.
+    pub(super) fn task_ended(&mut self, id: TaskId, cx: &mut Context<Self>) {
+        self.task_left(id);
+        self.start_tasks(cx);
+        self.publish_views();
+        cx.notify();
+    }
+
+    /// The next task starts once this update is done, and with it whatever
+    /// its answer asked: the shown view's own filter or sort, asked as its
+    /// rows came in, is then known, and goes ahead of another view's.
+    fn start_tasks_after(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let _ = this.update(cx, |this, cx| {
+                this.start_tasks(cx);
+                this.publish_views();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Task `id` leaves the queue, answered, and nothing starts yet
+    /// ([`Workbench::start_tasks_after`]). Whether it was still asked for (a
+    /// task stopped since answers into nothing).
+    pub(super) fn task_left(&mut self, id: TaskId) -> bool {
         let asked = self.tasks.remove(id).is_some();
         // A build whose turn the engine ended while it waited (re-sorted,
         // its sort stopped, its filter replaced) leaves no work behind.
@@ -1606,9 +1673,6 @@ impl Workbench {
             // Answered: nothing to cancel.
             self.works.running = None;
         }
-        self.start_tasks(cx);
-        self.publish_views();
-        cx.notify();
         asked
     }
 
@@ -1629,7 +1693,7 @@ impl Workbench {
         if outcome.is_err() && self.engine_went_down(cx) {
             return;
         }
-        if !self.task_ended(id, cx) {
+        if !self.task_left(id) {
             return;
         }
         match outcome {
@@ -2010,7 +2074,7 @@ impl Workbench {
         if outcome.is_err() && self.engine_went_down(cx) {
             return;
         }
-        if !self.task_ended(id, cx) {
+        if !self.task_left(id) {
             return;
         }
         match outcome {
@@ -2065,7 +2129,7 @@ impl Workbench {
         if outcome.is_err() && self.engine_went_down(cx) {
             return;
         }
-        if !self.task_ended(id, cx) {
+        if !self.task_left(id) {
             return;
         }
         let (table, stored, folded) = match outcome {
