@@ -1185,7 +1185,9 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await locked(page);
       await hydrated(page);
       const ends: [string, RegExp][] = [
-        ['no-cors', new RegExp(`Tycho couldn't read from ${HOST}`)],
+        // The host is this computer: what each browser does about one is said.
+        // Any other host's words are the native test's (`remote/tests.rs`).
+        ['no-cors', new RegExp(`Tycho couldn't read from ${HOST}[^]*Safari doesn't let this page read an http:// address on this computer`)],
         ['head-403-no-expose', new RegExp(`${HOST} doesn't say how large the file is`)],
         ['head-200-no-expose', new RegExp(`${HOST} doesn't say how large the file is`)],
         ['ignores-range', new RegExp(`${HOST} sends the file only whole`)],
@@ -1236,7 +1238,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await wbUntil(page, 'its end', (w) => w.state !== 'opening', 40_000);
       const took = (Date.now() - at) / 1000;
       const said = await firstScreen(page);
-      say(`its end at 20 s (${took.toFixed(1)} s) in its words`, took > 19 && took < 24 && said.includes(`${HOST} didn't answer in 20 s`), said.slice(0, 200));
+      say(`its end at 20 s (${took.toFixed(1)} s) in its words`, took > 19 && took < 24 && said.includes(`${HOST} didn't answer in 20 s`) && said.includes('Your browser may be asking whether this page can reach this computer'), said.slice(0, 300));
       say('…nothing registered', (await heldRemote(page)) === 0);
       await typeFirst(page, address('gcat.parquet', 'stall'));
       await page.waitForTimeout(1500); // wait: to convert (the stalled open under way)

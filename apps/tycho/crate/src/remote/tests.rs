@@ -579,6 +579,53 @@ fn a_large_footer_asks_in_its_words() {
     );
 }
 
+/// The visitor's own machine, which the browser refuses or asks about: its
+/// two failures say so, with a port or none, and no other host's do.
+#[test]
+fn this_computer_refused_says_what_the_browser_does() {
+    use crate::sources::Refusal as Host;
+    for host in ["localhost:4296", "localhost", "127.0.0.1:8000", "127.0.0.1"] {
+        let refused = refusal(Refused::Host(Host::Network), host, "a.parquet", false);
+        assert_eq!(refused.title, format!("Tycho couldn't read from {host}"));
+        assert_eq!(
+            refused.detail,
+            "Safari doesn't let this page read an http:// address on this computer, and Chrome and Firefox ask you first. If yours allowed it, no server answered there, or it doesn't let other sites read its files. You can drop the file here instead."
+        );
+        let late = refusal(Refused::Host(Host::TimedOut), host, "a.parquet", false);
+        assert_eq!(late.title, format!("{host} didn't answer in 20 s"));
+        assert_eq!(
+            late.detail,
+            "Your browser may be asking whether this page can reach this computer: allow it, then try again. Or drop the file here."
+        );
+        // The host is all it's told, and one over `https://` reads alike:
+        // Safari's rule is said of an `http://` address alone.
+        assert!(
+            refused
+                .detail
+                .contains("an http:// address on this computer")
+        );
+        for why in [Host::Network, Host::TimedOut] {
+            let phone = refusal(Refused::Host(why), host, "a.parquet", true).detail;
+            assert!(phone.contains("choose the file here"), "{phone}");
+        }
+        // The host answered: its own words, as any host's.
+        assert_eq!(
+            refusal(Refused::Host(Host::Status(404)), host, "a.parquet", false).title,
+            format!("{host} has no file at that address")
+        );
+    }
+    for host in [
+        "localhost.example.com",
+        "example.com:4296",
+        "127.0.0.1.example.com",
+    ] {
+        for why in [Host::Network, Host::TimedOut] {
+            let detail = refusal(Refused::Host(why), host, "a.parquet", false).detail;
+            assert!(!detail.contains("this computer"), "{host}: {detail}");
+        }
+    }
+}
+
 #[test]
 fn each_refusal_in_its_words() {
     let host = "github.com";
@@ -638,6 +685,16 @@ fn each_refusal_in_its_words() {
     assert_eq!(
         line(Refused::Host(Host::TimedOut)).title,
         "github.com didn't answer in 20 s"
+    );
+    // Held here whole: the browser checks' own host is this computer,
+    // whose words are its own.
+    assert_eq!(
+        line(Refused::Host(Host::TimedOut)).detail,
+        "It may be slow or down. Try again, or download it, then drop it here."
+    );
+    assert_eq!(
+        refusal(Refused::Host(Host::TimedOut), host, "a", true).detail,
+        "It may be slow or down. Try again, or download it, then choose it here."
     );
     assert_eq!(
         line(Refused::Host(Host::Unsized)).title,

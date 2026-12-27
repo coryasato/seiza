@@ -60,5 +60,5 @@ exclude_re = [
     'written\.rs:711:25: replace match guard !period\.takes\(column\) with false in made_one$',
     # The bytes of a group are shifted to places of their own, so no bit is
     # set twice.
-    'written/address\.rs:192:19: replace \| with \^ in base64url$',
+    'written/address\.rs:193:19: replace \| with \^ in base64url$',
 ]

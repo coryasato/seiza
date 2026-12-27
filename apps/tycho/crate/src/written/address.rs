@@ -33,7 +33,8 @@ use crate::remote::Address;
 mod tests;
 
 /// The most characters a link to a view holds, the page's own address
-/// with it. One constant: the owner's paste by hand may raise it.
+/// with it: a longer one arrives by mail, and not everywhere
+/// (`docs/DECISIONS.md`, "Scope", 2026-12-26).
 pub const LINK_MOST: usize = 2_000;
 
 /// What a view follows after a `#`.

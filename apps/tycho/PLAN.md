@@ -148,16 +148,20 @@ Opened 2026-12-26 from the roadmap's head, the first release's last item. Planne
 - [x] **B5. A visitor finds the app described as it is,** committed once B2 passes: `README.md` without its "Version 2 is being built" note and its lines on version 1 as the live site (the credits of its two old samples among them, which nothing serves from B2 on) or on "the rebuild's roadmap", its tagline true of this build, with a line that a phone hasn't been tried; and the root `README.md`'s row.
   - *Done 2026-12-26.* The tagline stays as it is, the owner's choice: a boast of speed more than a promise about a file, its words to be worked on later. It's within what was measured: a 9.6 GB Parquet file of 423 M rows opened (`README.md`, "File size limits").
 
-### Part C: the owner's checks against production (one session, Claude beside, and a second look seven days later: C1 to C4)
+### Part C: the owner's checks against production (one session, Claude beside: C1 to C3)
 
 Each in Chrome, Firefox, and Safari unless it names one. Claude gives each as a short script of presses and writes down what the owner sees; what differs goes in "Found", below, and is sorted there as M42's was: *fixed here*, *"Bugs"*, *the roadmap*, or *left*.
 
 - **One fixed here is deployed again,** once its own check passes locally: B2 and B3 run again, and each of C1 to C3 the fix touches.
 
-- [ ] **C1. Trust, on the real origin:** the policy's header read in each browser's tools; a file dropped with the machine's network off, after the page says it no longer needs it; and in Safari, whether a second visit asks for DuckDB's wasm again.
-- [ ] **C2. An address on the owner's side of the network,** asked from a public `https:` page, which M28's A1 couldn't run locally: whether the browser asks, refuses, or reads, and whether Tycho's words fit what happened. A Parquet file served from the owner's own machine at `http://localhost`, with the headers a host must send; and, if the owner has one, an `https://` address on their own network. Any other `http://` address is refused by Tycho before the browser sees it (`crate/src/remote.rs`), so there only its words are read.
-- [ ] **C3. A view's link, sent and followed:** through a mail client and a chat app; and links of about 500, 2,000, 4,000, and 8,000 characters pasted through a mail client, two chat apps, and a document, and followed. If the long ones arrive whole everywhere, raising the 2,000 (`written/address.rs`' `LINK_MOST`) is put to the owner. From the deploy on, every later build reads the links of this one (`crate/src/written.rs`' version); one made locally names the local origin and was never promised.
-- [ ] **C4. Safari's own forgetting:** views kept on the day of the deploy, the site then left alone, and opened again after seven days of Safari in use: what is left, read against the keep row's note ("Safari after seven days in which you didn't click or type here"). It holds up neither Part D nor the close: if it's the last check open, it becomes a dated line in "Open questions".
+- [x] **C1. Trust, on the real origin:** the policy's header read in each browser's tools; a file dropped with the machine's network off, after the page says it no longer needs it; and in Safari, whether a second visit asks for DuckDB's wasm again.
+  - *2026-12-26,* in Chrome 159, Firefox 162, and Safari 26.6, by the owner: the header reads as it should, and with the network off `data/drop/messy.csv` opens, sorts, and filters, in all three. Safari's second visit takes DuckDB's wasm from its disk cache: 0 B received of 34.2 MB, and 18.4 KB in all. (A first reading of 9.74 MB was with its tools' "Disable Caches" on.)
+- [x] **C2. An address on the owner's side of the network,** asked from a public `https:` page, which M28's A1 couldn't run locally: whether the browser asks, refuses, or reads, and whether Tycho's words fit what happened. A Parquet file served from the owner's own machine at `http://localhost`, with the headers a host must send; and, if the owner has one, an `https://` address on their own network. Any other `http://` address is refused by Tycho before the browser sees it (`crate/src/remote.rs`), so there only its words are read.
+  - *2026-12-26,* the sample's file at `http://localhost:4296`, by the owner: Chrome and Firefox each ask for permission, and once it's given the file opens. Safari refuses it as insecure content, with nothing to allow ("Found", 1). The owner has no `https://` address on their own network, so that half wasn't tried.
+- [x] **C3. A view's link, sent and followed:** through a mail client and a chat app; and links of about 500, 2,000, 4,000, and 8,000 characters pasted through a mail client, two chat apps, and a document, and followed. If the long ones arrive whole everywhere, raising the 2,000 (`written/address.rs`' `LINK_MOST`) is put to the owner. From the deploy on, every later build reads the links of this one (`crate/src/written.rs`' version); one made locally names the local origin and was never promised.
+  - *2026-12-26,* by the owner, links to the sample of 498, 1,997, 3,997, and 7,997 characters: all four arrive whole and open their view by mail (Gmail to Yahoo Mail) and from Google Docs, and so does a real link, its filter and sort with it. In Apple's Notes the shorter ones and the real link open, and the one of 3,997 crashed the app. So the long ones don't arrive everywhere, and the 2,000 stays (`docs/DECISIONS.md`, "Scope").
+  - Not tried: a chat app, at any length (the owner's choice). In Playwright's three browsers all four open from the address bar, against production.
+- **C4, Safari's own forgetting, was dropped by the owner, 2026-12-26** (`docs/DECISIONS.md`, "Scope"): views kept, the site left alone, and opened again after seven days of Safari in use.
 
 ### Part D: the close (one session, the owner beside: D1 to D4)
 
@@ -173,7 +177,9 @@ Each in Chrome, Firefox, and Safari unless it names one. Claude gives each as a 
 
 ### Found
 
-Nothing yet.
+1. **A file on the visitor's own machine, refused in words that don't fit** (C2). Safari blocks `http://localhost` from an `https:` page, and Tycho said the site didn't answer or lets no other site read it; Chrome's and Firefox's permission refused, or left unanswered for 20 s, read as wrongly. *Fixed here* (the owner's choice): for `localhost` and `127.0.0.1` both lines say what the browser does (`crate/src/remote.rs`, `refusal`), and `README.md` says Safari refuses it. `just tycho remote --only failures,stall` holds both lines in three browsers, on the release build. Not yet deployed.
+   - One line of that run failed in WebKit: a page error from Playwright's own click script (`expectHitTarget`), after every step had passed. `stall` was run in WebKit six times more, three of them beside the other two browsers, and passed each time.
+   - After the code review: Safari's rule is said of an `http://` address alone, since one over `https://` gets the same words, and the general words for a host that doesn't answer in time are held whole by the native test. `just tycho lint`, the release build, the size gate (3149.4 KiB brotli, of 3350.0), and `just tycho worker-check` pass, and the same scenarios of `remote` in three browsers. The part's mutants: 7, 6 caught and 1 that doesn't compile.
 
 ---
 
@@ -266,6 +272,12 @@ Its last item, "Ship the rebuild", is the active milestone above. Nothing else i
    - what is kept, and a link: in `written/`, `keep.rs` (187) and `link.rs` (42);
    - the instructions (`instructions.rs`, 44, and `instructions/context.rs`, 115) and `trust.rs` (97).
 31. **Tycho on a real phone,** moved here by the owner from "Ship the rebuild", 2026-12-26. Every check at a phone's width so far is a desktop browser's narrow window; no phone has been tried, which `README.md` says from the release on. Against the deployed build, in iOS Safari and Android Chrome: an export saved (it was M27's F2 before); the sample sorted, grouped, and pivoted; and a larger CSV opened, to see whether the phone ends the tab under DuckDB's memory budget. What it finds of the budget goes to "Open questions", "DuckDB's memory budget".
+32. **A shorter link to a view,** asked by the owner, 2026-12-26, after the links sent by hand. It opens with research into the options, then the owner's choice. A link today is the view's JSON, deflated, as base64url (`crate/src/written/address.rs`). A first try, on four made-up views of 210 to 433 characters, in Node:
+   - **A dictionary both ends hold** (the text every link repeats, such as `"filters":[{"column":`): 18 to 52% shorter, a little flattered, since it was written beside those views. `miniz_oxide` has no call for one, so how the crate would do it is to be found.
+   - **Brotli in deflate's place:** 4 to 17% shorter, with a check of its own to add and an encoder's bytes in the wasm, not measured.
+   - **Characters denser than base64url:** about 5% more, in punctuation that can end a link early in a mail or a chat.
+   - **Not tried:** a form shorter than JSON (short keys, or binary), and a column named by its number, which a file with other columns would read wrongly.
+   - **What any of them keeps:** the view stays after the `#`, never in a `?` (`README.md`, "Kept views and links: limits"; `docs/DECISIONS.md`, "Scope", 2026-12-19), so a short address that looks the view up on a server is out; the checksum, so a link cut short is never read as another view; the cap on what a link inflates to; and every link already sent still opens: a new form takes the next letter after `view=`, which an older build reads as a newer Tycho's.
 
 ---
 

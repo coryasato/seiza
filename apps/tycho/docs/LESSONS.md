@@ -2706,3 +2706,13 @@ Results: no results note (Tycho records no measurements).
 - **The page's policy refuses a check's text too.** `waitForFunction` given a string is an `eval`, which the page doesn't allow; given a function it works.
 
 Results: no results note (Tycho records no measurements); the request counts are in `PLAN.md`, B4.
+
+## M44 part C, the owner's checks against production (2026-12-26)
+
+**Surprises:**
+- **`localhost` was taken because every browser holds it trustworthy, and Safari doesn't.** The rule was read, never run: from an `https:` page Safari blocks it as insecure content. The local checks couldn't meet it, since their own page is on `http:`, and there it loads in all three.
+- **A permission nobody answers reads as a slow host.** Chrome and Firefox ask before a public page reaches this computer, and the page isn't told that they're asking: after 20 s Tycho said the host may be slow or down.
+- **A cache was read with the tools' "Disable Caches" on,** and 9.74 MB looked like Safari keeping nothing. The wasm's own row, with it off, said "(disk)".
+- **A long link failed in a notes app, not in the mail.** Mail carried 7,997 characters whole, and Apple's Notes crashed at 3,997.
+
+Results: no results note (Tycho records no measurements).

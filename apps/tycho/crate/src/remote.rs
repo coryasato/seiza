@@ -486,6 +486,12 @@ fn loopback(host: &str) -> bool {
     matches!(host, "localhost" | "127.0.0.1")
 }
 
+/// Whether `host`, as [`Address::host`] writes it (its port with it), is
+/// the visitor's own machine.
+fn on_this_computer(host: &str) -> bool {
+    loopback(host.split_once(':').map_or(host, |(name, _)| name))
+}
+
 /// The visitor's own machine in a form `loopback` refuses: `[::1]`, and the
 /// rest of `127.0.0.0/8`, refused with words that name the two forms taken.
 fn unnamed_loopback(host: &str) -> bool {
@@ -899,7 +905,25 @@ pub fn refusal(why: Refused, host: &str, name: &str, phone: bool) -> Line {
     use crate::sources::Refusal::*;
     let way = way_on(phone);
     let line = |title: String, detail: String| Line { title, detail };
+    let here = on_this_computer(host);
+    let give = if phone { "choose" } else { "drop" };
     match why {
+        // The browser's to refuse, and a page isn't told that it did: from
+        // an `https:` page Safari blocks one over `http://` as insecure
+        // content, and Chrome and Firefox ask the visitor first. The words
+        // name the `http://`, since one over `https://` gets them too.
+        Refused::Host(Network) if here => line(
+            format!("Tycho couldn't read from {host}"),
+            format!(
+                "Safari doesn't let this page read an http:// address on this computer, and Chrome and Firefox ask you first. If yours allowed it, no server answered there, or it doesn't let other sites read its files. You can {give} the file here instead."
+            ),
+        ),
+        Refused::Host(TimedOut) if here => line(
+            format!("{host} didn't answer in {} s", WAIT_MS / 1000),
+            format!(
+                "Your browser may be asking whether this page can reach this computer: allow it, then try again. Or {give} the file here."
+            ),
+        ),
         Refused::Host(Network) => line(
             format!("Tycho couldn't read from {host}"),
             if phone {

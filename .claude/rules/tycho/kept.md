@@ -33,4 +33,3 @@ A view written down, kept on the device, and carried by a link; the page's setti
 ## Its check
 
 - **Kept views and the link through the page** (`just tycho kept [url] [--only kept,unbuilt,lost,retried,caps,tabs,other,link,outside,cases,remote,rest,phone] [--browsers …]`, `perf/kept.ts`; scenarios in its header): in three browsers, wide and at a phone, every request heard, and on the release build in Chromium none before the first frame but the page's own (`perf/first-paint.ts`). About 25 minutes for the three on the release build, 10 with a process a browser. Run it on the release build after a change to the kept views, the written form, the link, the keep row, the first screen's kept list or link block, or the page's settings.
-- **By hand, against the deployed build:** Safari's forgetting read against the note's sentence, and links pasted through mail and chat (`PLAN.md`, "Ship the rebuild").

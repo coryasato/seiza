@@ -200,6 +200,8 @@ Proposed, each for the owner's forms:
 
 **Not run:** the machine's own network turned off by hand (the bench's servers are this machine's, so that cut needs a host that isn't: production's, by hand in three browsers); WebKit's cache of DuckDB's wasm over `https` with brotli; how a stalled load ends when the browser's own timeout comes; Safari reading a dropped file with the network off.
 
+**Answered by hand against production, 2026-12-26** (Chrome 159, Firefox 162, Safari 26.6): with the machine's network off, a dropped CSV opens, sorts, and filters in all three; and Safari takes DuckDB's wasm from its disk cache on a second visit (0 B received). How a stalled load ends is still not run.
+
 ## What a page can count
 
 The bench's `timing`, `refused`, and `stored` scenarios, on the release build through the bench's proxy with the candidate policy enforced, in three browsers.
