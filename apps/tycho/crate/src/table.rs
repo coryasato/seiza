@@ -3030,4 +3030,19 @@ mod tests {
         });
         assert!(gone.is_err());
     }
+
+    /// The engine gone, a sorted table draws no rows in no order, and says
+    /// so of itself: no press is told, and nothing is sent to DuckDB.
+    #[gpui_kit::test]
+    fn a_table_that_lost_its_engine_keeps_no_sort(cx: &mut TestAppContext) {
+        let bench = bench(cx, 9);
+        bench.sorted_by(1, BY_MASS(), 100, cx);
+        let (pressed, sent) = (bench.pressed.borrow().len(), bench.fake.sent.borrow().len());
+        bench.table.update(cx, crate::table::lose);
+        cx.run_until_parked();
+        assert_eq!(bench.sort(cx), []);
+        assert_eq!(bench.rows(cx), 0);
+        assert_eq!(bench.pressed.borrow().len(), pressed);
+        assert_eq!(bench.fake.sent.borrow().len(), sent);
+    }
 }

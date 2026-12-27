@@ -1147,6 +1147,7 @@ impl Log {
             Effect::Ended { entry, how } => match how {
                 End::Stopped => self.stopped(&[*entry]),
                 End::Failed(why) => self.failed(&[*entry], &with.failed.words(why)),
+                End::Unsorted(why) => self.failed(&[*entry], &Building::Copy.words(why)),
             },
             Effect::Rebased { entry, rows } => {
                 if let Some(entry) = self.entries.iter_mut().find(|found| found.id == *entry)
@@ -2142,6 +2143,43 @@ mod tests {
         assert_eq!(world.log.current_id(), Some(refusal.id));
         assert!(world.log.current().unwrap().words.contains("2,050 MiB"));
         assert!(world.log.back_target(mag).is_some());
+    }
+
+    /// A filter's failure falls back to a step whose sort was refused
+    /// already: that step is answered of its sort, not of the filter.
+    #[test]
+    fn a_sort_refused_before_is_said_of_the_sort_when_a_filter_fails() {
+        let filtered = |column: &str, sort: &str| crate::rows::Rows {
+            filters: vec![crate::filter::Filter {
+                column: column.into(),
+                period: None,
+                op: crate::filter::Op::NotNull,
+                value: crate::filter::Values::None,
+            }]
+            .into(),
+            ..sorted(sort)
+        };
+        let mut world = Carried::file();
+        let both = world.step("Filter mag, sort by place", &filtered("mag", "place"));
+        let clear = world.step("Clear the filter", &sorted("place"));
+        let other = world.step("Filter place, sort by mag", &filtered("place", "mag"));
+        let again = world.step("Sort by place", &sorted("place"));
+        world.failed("it needs about 2,040 MiB");
+        assert_eq!(
+            world.reply(again),
+            "Couldn't sort: it needs about 2,040 MiB."
+        );
+        world.failed("DuckDB's memory is full");
+        assert_eq!(
+            world.reply(other),
+            "Couldn't filter: DuckDB's memory is full."
+        );
+        assert_eq!(
+            world.reply(both),
+            "Couldn't sort: it needs about 2,040 MiB."
+        );
+        assert_eq!(world.log.current_id(), Some(clear));
+        assert_eq!(world.rows(), crate::rows::Rows::default());
     }
 
     #[test]

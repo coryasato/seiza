@@ -3077,3 +3077,228 @@ fn rows_wait_on_the_entry_asked_and_those_it_was_taken_from() {
     world.back(0);
     assert!(!waits(&world, back));
 }
+
+fn failed(why: &str) -> Reply {
+    Reply::Ended(End::Failed(why.into()))
+}
+
+#[test]
+fn every_step_that_set_a_refused_sort_over_the_same_rows_fails_with_it() {
+    let mut world = World::file();
+    let first = world.step(rows(&[], Some("s")));
+    let other = world.step(rows(&[], Some("t")));
+    let again = world.step(rows(&[], Some("s")));
+    world.fail("no memory");
+    assert_eq!(*world.reply(again), failed("no memory"));
+    assert_eq!(*world.reply(first), failed("no memory"));
+    // The one between is asked now, taken from the file's opening.
+    assert_eq!(world.current, Some(other));
+    assert_eq!(world.log[other as usize].from, Some(0));
+    let started = world.started.len();
+
+    world.fail("too big");
+    assert_eq!(*world.reply(other), failed("too big"));
+    assert_eq!(world.current, Some(0));
+    assert_eq!(world.controller, Rows::default());
+    assert_eq!(world.started.len(), started);
+    assert_eq!(world.machine.stage(), Stage::AtRest);
+}
+
+#[test]
+fn a_step_that_set_a_refused_sort_over_other_rows_keeps_it() {
+    let mut world = World::file();
+    world.step(rows(&[], Some("s")));
+    world.step(rows(&[], Some("t")));
+    let filtered = world.step(rows(&["A"], Some("s")));
+    let clear = world.step(rows(&[], Some("t")));
+    world.step(rows(&[], Some("s")));
+    world.fail("no memory");
+    assert_eq!(world.current, Some(clear));
+    world.fail("too big");
+    // Back at the filter's: its rows under that sort weren't refused.
+    assert_eq!(world.current, Some(filtered));
+    assert_eq!(world.controller, rows(&["A"], Some("s")));
+    world.index_in(5);
+    world.copy_in();
+    assert_eq!(world.table, rows(&["A"], Some("s")));
+}
+
+#[test]
+fn a_step_that_carried_a_refused_sort_goes_on_without_it() {
+    let mut world = World::file();
+    let first = world.step(rows(&[], Some("s")));
+    let filtered = world.step(rows(&["A"], Some("s")));
+    world.step(rows(&["A"], Some("t")));
+    let clear = world.step(rows(&[], Some("t")));
+    world.step(rows(&[], Some("s")));
+    world.fail("no memory");
+    assert_eq!(*world.reply(first), failed("no memory"));
+    assert_eq!(world.log[filtered as usize].state, Some(rows(&["A"], None)));
+
+    // The other sort refused too: the clear falls back to no sort, never
+    // to the one refused before it.
+    let said = world.log.len();
+    world.fail("too big");
+    assert_eq!(world.current, Some(clear));
+    assert_eq!(world.controller, Rows::default());
+    assert_eq!(world.log.len(), said);
+    assert!(world.counted(clear, None));
+}
+
+#[test]
+fn a_going_back_to_a_sort_refused_since_is_refused_with_nothing_built() {
+    let mut world = World::sorted();
+    world.step(Rows::default());
+    let to = world.undo().expect("the sort's step");
+    world.step(rows(&[], Some("t")));
+    world.step(rows(&[], Some("s")));
+    world.fail("no memory");
+    let started = world.started.len();
+    world.fail("too big");
+    let refused = Reply::Added(Added::CouldntGoBack {
+        to,
+        why: "no memory".into(),
+    });
+    assert_eq!(world.log.last().map(|entry| &entry.reply), Some(&refused));
+    assert_eq!(world.started.len(), started);
+    assert_eq!(world.controller, Rows::default());
+    // The visitor's own way back to it asks again.
+    world.back(to);
+    world.copy_in();
+    assert_eq!(world.table, rows(&[], Some("s")));
+}
+
+/// A view opened sorted by `s`, that sort asked again over `t` and
+/// refused: `t` is being built.
+fn an_openings_sort_refused_under_another() -> World {
+    let mut world = World::view(false, false, rows(&[], Some("s")));
+    world.step(rows(&[], Some("t")));
+    world.step(rows(&[], Some("s")));
+    world.fail("no memory");
+    assert_eq!(world.controller, rows(&[], Some("t")));
+    world
+}
+
+#[test]
+fn an_openings_sort_refused_since_is_lost_with_nothing_built() {
+    let mut world = an_openings_sort_refused_under_another();
+    let started = world.started.len();
+    let job = world.job();
+    let effects = world.send(Event::Failed {
+        job,
+        why: "too big".into(),
+    });
+    assert_eq!(lost(&effects), Some(Lost::Sort(by("s"))));
+    assert_eq!(world.started.len(), started);
+    assert_eq!(world.table, Rows::default());
+    assert!(world.counted(0, None));
+}
+
+#[test]
+fn a_step_asks_a_refused_sort_again() {
+    let mut world = an_openings_sort_refused_under_another();
+    let sort = world.step(rows(&[], Some("s")));
+    world.copy_in();
+    assert_eq!(world.table, rows(&[], Some("s")));
+    assert!(world.counted(sort, None));
+}
+
+#[test]
+fn a_correction_asks_a_refused_sort_again() {
+    let mut world = an_openings_sort_refused_under_another();
+    world.send(Event::Lost { blamed: None });
+    world.send(Event::Reread {
+        dropped: Vec::new(),
+    });
+    world.send(Event::Restored);
+    world.fail("too big");
+    assert_eq!(world.controller, rows(&[], Some("s")));
+    world.copy_in();
+    assert_eq!(world.table, rows(&[], Some("s")));
+}
+
+#[test]
+fn a_sorts_stop_that_falls_back_to_one_refused_lands_the_rows_unsorted() {
+    let mut world = World::sorted();
+    let filtered = world.step(rows(&["A"], Some("s")));
+    let other = world.step(rows(&["A"], Some("t")));
+    world.step(rows(&["A"], Some("s")));
+    world.index_in(5);
+    world.fail("no memory");
+    assert_eq!(world.controller, rows(&["A"], Some("t")));
+    let started = world.started.len();
+    assert_eq!(world.stop_sort(), None);
+    // `check` holds that the copy stopped was given up.
+    assert!(world.stopped(other));
+    assert_eq!(world.started.len(), started);
+    assert_eq!(world.table, rows(&["A"], None));
+    assert!(world.counted(filtered, Some(5)));
+    assert_eq!(
+        world.log.last().map(|entry| &entry.reply),
+        Some(&Reply::Added(Added::CouldntKeepSort {
+            sort: by("s"),
+            why: "no memory".into()
+        }))
+    );
+}
+
+#[test]
+fn a_filter_added_again_since_outlives_the_sorts_step_that_added_it_first() {
+    // The sort asked twice, the filter cleared and added again between.
+    let mut world = World::file();
+    let first = world.step(rows(&["A"], Some("s")));
+    world.step(rows(&[], Some("t")));
+    let filtered = world.step(rows(&["A"], Some("t")));
+    world.step(rows(&["A"], Some("s")));
+    world.index_in(5);
+    world.fail("no memory");
+    assert_eq!(*world.reply(first), failed("no memory"));
+    assert_eq!(world.current, Some(filtered));
+    assert_eq!(world.controller, rows(&["A"], Some("t")));
+
+    // The same with the sort asked once, and carried.
+    let mut world = World::file();
+    let first = world.step(rows(&["A"], Some("s")));
+    let clear = world.step(rows(&[], Some("s")));
+    let filtered = world.step(rows(&["A"], Some("s")));
+    world.index_in(5);
+    world.fail("no memory");
+    assert_eq!(*world.reply(first), failed("no memory"));
+    assert_eq!(world.log[clear as usize].state, Some(Rows::default()));
+    assert_eq!(world.table, rows(&["A"], None));
+    assert!(world.counted(filtered, Some(5)));
+}
+
+#[test]
+fn a_filter_cleared_again_since_stays_cleared_when_the_sorts_step_fails() {
+    let mut world = World::file();
+    world.step(rows(&["A"], None));
+    world.index_in(5);
+    let first = world.step(rows(&[], Some("s")));
+    let filtered = world.step(rows(&["A"], Some("s")));
+    let clear = world.step(rows(&[], Some("s")));
+    world.fail("no memory");
+    assert_eq!(*world.reply(first), failed("no memory"));
+    assert_eq!(world.log[filtered as usize].state, Some(rows(&["A"], None)));
+    assert_eq!(world.current, Some(clear));
+    assert_eq!(world.table, Rows::default());
+}
+
+#[test]
+fn a_filter_a_refused_sorts_step_cleared_comes_back_for_the_steps_after() {
+    let mut world = World::file();
+    world.step(rows(&["A"], None));
+    world.index_in(5);
+    let both = world.step(rows(&[], Some("s")));
+    let hide = world.step(rows(&[], Some("s")));
+    let more = world.step(rows(&["B"], Some("s")));
+    world.index_in(3);
+    world.fail("no memory");
+    assert_eq!(*world.reply(both), failed("no memory"));
+    assert_eq!(world.log[hide as usize].state, Some(rows(&["A"], None)));
+    assert_eq!(world.current, Some(more));
+    assert_eq!(world.controller, rows(&["A", "B"], None));
+    world.index_in(2);
+    assert_eq!(world.table, rows(&["A", "B"], None));
+    assert!(world.counted(more, Some(2)));
+}

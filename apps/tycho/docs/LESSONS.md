@@ -2725,3 +2725,17 @@ Results: no results note (Tycho records no measurements).
 - **A pause switch guards what it was built for and little else.** Once the sample was a static asset, what a switch could stop had shrunk to one read for browsers without brotli, and each request it refused would still have been billed.
 
 Results: no results note (Tycho records no measurements).
+
+## A sort asked twice, and the rows' model run long (2026-12-26)
+
+**Surprises:**
+- **The rule was decided, written in the module's header, and gone from the code.** It was built on 2026-12-05 for the one way to meet it then, a sort typed over an arrow's, and went with the arrow's own path on 2026-12-22. The header went on saying it, and no named case held it.
+- **The fix as written down covered one of four.** Ending every step that set the sort leaves a going back, a view's opening, and a step that carried it, each found by writing the same sequence with a different first step, before any seed.
+- **The second fault was the model's.** The app's table drops its sort as DuckDB stops (`table::lose`); the model's fake table kept it.
+- **The model found a fault in the fix that 200,000 seeds before it hadn't.** A Stop, not only a failure, falls back to a refused sort, and the copy it stopped was never given up. A block of seeds passing is no reason to skip the next one.
+- **The code review found what the model couldn't see.** An action's failure took back a filter a later step had added again itself: every invariant held, since the log, the controller, and the table all agreed on the wrong rows. The model holds it now (a refused sort never undoes what a step that outlives it did to the filters), and that rule found one more within 60,000 seeds, older: a filter stopped came back when a sort after it was refused.
+- **Another older one came with the longer run:** a counted step, gone back to while its view was made again, lost its count when the view couldn't be.
+- **The diff's 47 mutants found one gap:** 42 caught, 3 that don't compile, and two that lived or timed out over one missing case (what a refused sort's step cleared comes back for the steps after it), both caught since. Six of the skips in `.cargo/mutants.toml` name a line of `rows.rs` and had moved with it.
+- **A worktree sharing the repo's `target/` replaced the test binary under a run of it.** Shards still to start ran the other commit's code or nothing. A long run of a built binary runs a copy of it.
+
+Results: no results note (Tycho records no measurements).

@@ -60,7 +60,8 @@
 //!    the engine runs, and none runs on after the drain.
 //! 5. **The log marks a stop once,** and no other event marks it. The
 //!    stop's words end only the blamed view's steps, and its build is not
-//!    run again unasked (a correction asks, as a step does).
+//!    run again unasked (a correction asks, as a step does, and so
+//!    does a filter's Stop, for the rows left).
 //! 6. **The page says what is so:** every view is down while the recovery
 //!    is, and none after; a view with no table draws no rows and one with
 //!    a table does; an unblamed view's replies don't change at the stop;
@@ -678,6 +679,9 @@ impl Model {
         if let Some(blamed) = &mut self.blamed {
             blamed.asked_again = true;
         }
+        for view in &mut self.views {
+            view.copies_refused.clear();
+        }
         let file = self.file_now();
         self.recover(recovery::Event::Correct { file }, false);
         assert!(
@@ -993,9 +997,16 @@ impl Model {
         }
     }
 
-    /// The visitor asked `view` for rows: a build it was blamed for may
-    /// be asked again.
+    /// The visitor asked `view` for rows: a build it was blamed for, and a
+    /// sort's copy refused, may be asked again.
     pub(super) fn asked_again(&mut self, view: usize) {
+        self.views[view].copies_refused.clear();
+        self.pressed(view);
+    }
+
+    /// The visitor pressed something of `view`'s that asks for rows: the
+    /// build it was blamed for may be asked again.
+    pub(super) fn pressed(&mut self, view: usize) {
         if let Some(blamed) = self.blamed.as_mut().filter(|blamed| blamed.view == view) {
             blamed.asked_again = true;
         }

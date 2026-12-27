@@ -2127,4 +2127,14 @@ fn a_blamed_copy_of_rows_built_again_fails_the_step_that_came_back_to_them() {
         Reply::Ended(End::Failed(STOPPED.into()))
     );
     assert_eq!(view.current, Some(other));
+
+    // The other's filter fails too: the rows rest, and "Try again" builds
+    // them, their copy refused before or not.
+    view.send(Event::Restored);
+    view.fail("no memory");
+    assert_eq!(view.machine.rest(), Some(&Rest::Failed(STOPPED.into())));
+    view.send(Event::TryAgain);
+    view.index_in(10);
+    view.copy_in();
+    assert_eq!(view.table, rows(&["A"], Some("s")));
 }

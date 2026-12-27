@@ -62,12 +62,16 @@
 //!   opening keeps its sort, for the way back to ask again). A step that
 //!   itself set the sort fails, whole: the steps after it lose what it
 //!   changed of the filters too (what it added goes, what it cleared comes
-//!   back), keeping their own, and what the entry left current asks is
+//!   back, unless one of them changed that filter again), keeping their own, and what the entry left current asks is
 //!   asked again: a duplicate whose own sort is refused goes back to its
-//!   opening's. Where an earlier waiting step asked the same sort over
-//!   the same rows, the copy refused is its own too, and it is answered
-//!   the same way at once: a build refused is never asked once more by
-//!   the step under the one it ended.
+//!   opening's. Every other waiting step that set the same sort over the
+//!   same rows fails with it, at once, wherever it is among them. One that
+//!   asks those rows otherwise (a going back, the view's opening, a step
+//!   that carried the sort) may have a step over it that can still be
+//!   had: it is answered as its copy's refusal, in the same words, if a
+//!   failure or a Stop falls back to it, with nothing built. So a copy refused is
+//!   never built again until the visitor asks for rows (a step, `undo`,
+//!   the way back, "Try again") or corrects how the file is read.
 //! - **Stop of the build** ends every waiting step, stopped; nothing is built
 //!   again. A view still counting its first rows closes.
 //! - **Stop of the sort:** the step that set it is said stopped, those after
@@ -391,6 +395,10 @@ pub enum End {
     Stopped,
     /// A refusal, in these words.
     Failed(String),
+    /// Its sort's copy was refused before, in these words, and another
+    /// step's failure or Stop fell back to it: said of the sort, whatever
+    /// the job that ended now was building.
+    Unsorted(String),
 }
 
 /// Where the rows the table takes come from.
@@ -694,19 +702,29 @@ impl Pending {
         self.sorts = rows.sort != before.sort;
     }
 
-    /// `filters`, a later step's, without what this step changed of them:
-    /// the filters before it that are still there or that it cleared, in
-    /// their order, then those added since that it didn't add.
-    fn without(&self, filters: &Filters) -> Filters {
+    /// The filters its step cleared.
+    fn cleared(&self) -> Filters {
+        self.before
+            .filters
+            .iter()
+            .filter(|filter| !self.rows.filters.contains(filter))
+            .cloned()
+            .collect()
+    }
+
+    /// `filters`, a later step's, without what this step changed of them
+    /// that no step since has changed itself (`added` and `cleared`): the
+    /// filters before it that are still there or that it cleared, in their
+    /// order, then those added since.
+    fn without(&self, filters: &Filters, added: &Filters, cleared: &Filters) -> Filters {
         let before = &self.before.filters;
-        let cleared = |kept: &Filter| !self.rows.filters.contains(kept);
         before
             .iter()
-            .filter(|kept| filters.contains(kept) || cleared(kept))
+            .filter(|kept| filters.contains(kept) || cleared.contains(kept))
             .chain(
                 filters
                     .iter()
-                    .filter(|added| !before.contains(added) && !self.added.contains(added)),
+                    .filter(|since| !before.contains(since) && !added.contains(since)),
             )
             .cloned()
             .collect()
@@ -797,6 +815,10 @@ pub struct Machine {
     /// They couldn't be built again: nothing is asked until the visitor
     /// does.
     rest: Option<Rest>,
+    /// The rows whose sort's copy was refused since the visitor last
+    /// asked, and why: never built again by a failure's or a Stop's
+    /// fallback.
+    sorts_refused: Vec<(Rows, String)>,
     /// Jobs with an id under this were the old engine's.
     old: u64,
 }
@@ -853,6 +875,7 @@ impl Machine {
             forgot: false,
             recount: false,
             rest: None,
+            sorts_refused: Vec::new(),
             old: 0,
         }
     }
@@ -1300,6 +1323,7 @@ impl Machine {
             Event::TryAgain => {
                 if self.rest().is_some() {
                     self.rest = None;
+                    self.sorts_refused.clear();
                     self.plan(&mut out);
                 }
             }
@@ -1381,6 +1405,7 @@ impl Machine {
         self.pending.push(step);
         self.asked = rows;
         self.rest = None;
+        self.sorts_refused.clear();
         self.plan(out);
     }
 
@@ -1428,6 +1453,7 @@ impl Machine {
         self.logged = rows.clone();
         self.asked = rows;
         self.rest = None;
+        self.sorts_refused.clear();
         self.plan(out);
     }
 
@@ -1651,6 +1677,7 @@ impl Machine {
         if !self.down {
             return;
         }
+        self.sorts_refused.clear();
         self.recount = true;
         for rows in [&mut self.shown, &mut self.asked, &mut self.logged] {
             rows.filters.retain(|filter| !dropped.contains(filter));
@@ -1742,6 +1769,7 @@ impl Machine {
             }
             // At rest nothing waits: the pending are settled as a land
             // settles them.
+            self.sorts_refused.clear();
             self.settle(out);
             return;
         }
@@ -1761,6 +1789,16 @@ impl Machine {
             } else {
                 Over::ToCome
             };
+            // Refused already, and a failure or a Stop fell back to it:
+            // answered with that refusal, not built once more. (Its rows
+            // can't land while a task makes them: answered once they're
+            // made.)
+            if !self.making
+                && let Some(why) = self.sort_refused()
+            {
+                self.give_up(out);
+                return self.sort_gone(over, why, out);
+            }
             let filters = self.asked.filters.clone();
             self.want(filters, Build::Copy { sort, over }, out);
             return;
@@ -1832,6 +1870,7 @@ impl Machine {
         self.forgot = false;
         self.recount = false;
         self.rest = None;
+        self.sorts_refused.clear();
         // At once, parked or not: a table not drawn changes nothing a
         // visitor sees, and the tables these rows replace go now.
         out.push(Effect::TableTakes {
@@ -1853,10 +1892,15 @@ impl Machine {
     /// Every pending entry is answered for good and leaves, the rows on
     /// screen being what's asked (they landed, or they were asked back):
     /// with their count where its filters are theirs, else not counted.
-    /// One that came back to other filters is left as it was. From here an
+    /// One that came back to other filters, or on a view whose rows can't
+    /// be made, is left as it was. From here an
     /// entry counts again only if `undo` or the way back makes it current.
     fn settle(&mut self, out: &mut Vec<Effect>) {
         for entry in std::mem::take(&mut self.pending) {
+            // Its view can't be made: one gone back to is left as it was.
+            if self.unmade && entry.came == Came::Back {
+                continue;
+            }
             let said = if entry.rows.filters == self.shown.filters {
                 self.on_screen()
             } else if entry.came == Came::Back {
@@ -1982,10 +2026,75 @@ impl Machine {
         self.sort_gone(over, why, out);
     }
 
+    /// Why the copy of the rows asked was refused, if it was since the
+    /// visitor last asked.
+    fn sort_refused(&self) -> Option<String> {
+        self.sorts_refused
+            .iter()
+            .find(|(rows, _)| *rows == self.asked)
+            .map(|(_, why)| why.clone())
+    }
+
+    /// The latest waiting step that set a sort and `is` so, as its place in
+    /// [`Machine::waiting`].
+    fn sort_setter(&self, is: impl Fn(&Rows) -> bool) -> Option<usize> {
+        self.waiting().iter().position(|&index| {
+            let entry = &self.pending[index];
+            entry.came == Came::Own && entry.sorts && is(&entry.rows)
+        })
+    }
+
+    /// The step at `at` of the waiting ones ends, the sort it set refused:
+    /// those after it keep their steps over the rows before it. What it
+    /// changed goes from those that carried it: its sort, each filter it
+    /// added, each it cleared. From a step that changed one of them again,
+    /// that one is that step's own, there and after it.
+    fn sort_step_failed(&mut self, at: usize, how: End, out: &mut Vec<Effect>) {
+        let waiting = self.waiting();
+        let asker = &self.pending[waiting[at]];
+        let id = asker.id;
+        let mut carried = true;
+        let (mut added, mut cleared) = (asker.added.clone(), asker.cleared());
+        let after: Vec<(EntryId, Rows)> = waiting[..at]
+            .iter()
+            .rev()
+            .map(|&index| &self.pending[index])
+            .map(|entry| {
+                carried &= !(entry.came == Came::Own && entry.sorts);
+                // Cleared since, or added back.
+                added.retain(|filter| entry.rows.filters.contains(filter));
+                cleared.retain(|filter| !entry.rows.filters.contains(filter));
+                let sort = if carried && entry.rows.sort == asker.rows.sort {
+                    asker.before.sort.clone()
+                } else {
+                    entry.rows.sort.clone()
+                };
+                // The same filters as the rows on screen keep the order
+                // they draw in there: no chip moves for rows that didn't
+                // change.
+                let filters = Some(asker.without(&entry.rows.filters, &added, &cleared))
+                    .filter(|filters| *filters != self.shown.filters)
+                    .unwrap_or_else(|| self.shown.filters.clone());
+                (entry.id, Rows { filters, sort })
+            })
+            .collect();
+        for (entry, rows) in after {
+            self.rebase(entry, rows, out);
+        }
+        self.end(id, how, out);
+    }
+
     /// [`Machine::sort_failed`], its line said.
     fn sort_gone(&mut self, over: Over, why: String, out: &mut Vec<Effect>) {
         let Some(sort) = self.asked.sort.clone() else {
             return self.plan(out);
+        };
+        // Refused before, or now.
+        let how = if self.sort_refused().is_some() {
+            End::Unsorted(why.clone())
+        } else {
+            self.sorts_refused.push((self.asked.clone(), why.clone()));
+            End::Failed(why.clone())
         };
         let waiting = self.waiting();
         let own = waiting
@@ -1998,39 +2107,18 @@ impl Machine {
             self.back_refused(why, out);
             return self.plan(out);
         }
-        // The latest waiting step that set this sort.
-        let asker = waiting.iter().position(|&index| {
-            let entry = &self.pending[index];
-            entry.came == Came::Own && entry.sorts && entry.rows.sort.as_ref() == Some(&sort)
-        });
+        let asker = self.sort_setter(|rows| rows.sort.as_ref() == Some(&sort));
         match (asker, over) {
             (Some(at), _) => {
-                let asker = &self.pending[waiting[at]];
-                let (id, before) = (asker.id, asker.before.sort.clone());
-                // Those after it keep their steps over the rows before it:
-                // its sort goes, and what it changed of the filters.
-                let after: Vec<(EntryId, Rows)> = waiting[..at]
-                    .iter()
-                    .map(|&index| &self.pending[index])
-                    .map(|entry| {
-                        let sort = if entry.rows.sort.as_ref() == Some(&sort) {
-                            before.clone()
-                        } else {
-                            entry.rows.sort.clone()
-                        };
-                        // The same filters as the rows on screen keep
-                        // the order they draw in there: no chip moves
-                        // for rows that didn't change.
-                        let filters = Some(asker.without(&entry.rows.filters))
-                            .filter(|filters| *filters != self.shown.filters)
-                            .unwrap_or_else(|| self.shown.filters.clone());
-                        (entry.id, Rows { filters, sort })
-                    })
-                    .collect();
-                for (entry, rows) in after {
-                    self.rebase(entry, rows, out);
+                // The latest that set this sort, and every other that set
+                // it over these same rows. One that asks them otherwise (a
+                // going back, the view's opening, a step that carried the
+                // sort) is answered if the log falls back to it (the plan).
+                let refused = self.asked.clone();
+                self.sort_step_failed(at, how.clone(), out);
+                while let Some(at) = self.sort_setter(|rows| *rows == refused) {
+                    self.sort_step_failed(at, how.clone(), out);
                 }
-                self.end(id, End::Failed(why.clone()), out);
                 self.follow(out);
                 self.plan(out);
             }
@@ -2474,7 +2562,8 @@ impl Machine {
         }
     }
 
-    /// Entry `id` keeps its step over `rows`.
+    /// Entry `id` keeps its step over `rows`, and what was taken from it
+    /// falls back to them.
     fn rebase(&mut self, id: EntryId, rows: Rows, out: &mut Vec<Effect>) {
         let Some(entry) = self.pending.iter_mut().find(|entry| entry.id == id) else {
             return;
@@ -2483,6 +2572,11 @@ impl Machine {
             return;
         }
         entry.rows = rows.clone();
+        for next in &mut self.pending {
+            if next.from == Some(id) {
+                next.before = rows.clone();
+            }
+        }
         if self.current == Some(id) {
             self.logged = rows.clone();
         }

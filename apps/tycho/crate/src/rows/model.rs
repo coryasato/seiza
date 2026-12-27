@@ -23,7 +23,8 @@
 //!   failure ([`Model::failed_to_screen`]): one that leaves the rows on
 //!   screen still to come, nothing asked beyond them and no step over
 //!   them but ones that changed none, leaves nothing waiting for other
-//!   rows;
+//!   rows. A sort's copy refused is never built again until the visitor
+//!   asks the view for rows or corrects the reading ([`Model::start`]);
 //! - [`Model::parked`]: a view parked and shown again around any stretch
 //!   of it ends where it would have without;
 //! - [`Model::undone`]: `undo` pressed again and again goes to an earlier
@@ -355,6 +356,20 @@ struct View {
     family: Option<usize>,
     /// Its pivot's values were read.
     spread: bool,
+    /// The sorts' copies refused since the visitor last asked it for rows.
+    copies_refused: Vec<Key>,
+}
+
+impl View {
+    /// What its table should draw: the rows the machine has as shown, or
+    /// none, in no order, since the engine stopped under them.
+    fn should_draw(&self) -> Rows {
+        if self.drawn {
+            self.machine.shown().clone()
+        } else {
+            Rows::default()
+        }
+    }
 }
 
 /// What a run reached.
@@ -620,6 +635,7 @@ impl Model {
                 plain: false,
                 family: None,
                 spread: false,
+                copies_refused: Vec::new(),
             }],
             log: vec![Logged {
                 reply: Reply::Said(Said::Rows(None)),
@@ -848,7 +864,7 @@ impl Model {
             // A view whose task made no rows draws none, whatever it asks.
             assert!(
                 view.machine.unmade
-                    || view.table == *view.machine.shown() && view.table == view.controller,
+                    || view.table == view.should_draw() && *view.machine.shown() == view.controller,
                 "drained: view {at}'s table, rows, and controller differ"
             );
         }
@@ -1345,6 +1361,7 @@ impl Model {
             // the file's, which no view shares.
             family: (making && !conditioned).then_some(view),
             spread: false,
+            copies_refused: Vec::new(),
         });
         self.send(view, Event::Opened { entry, rows });
     }
@@ -1393,6 +1410,7 @@ impl Model {
             plain: false,
             family: self.views[of].family,
             spread: true,
+            copies_refused: Vec::new(),
         });
         self.tally.shared += 1;
         self.send(view, Event::Made { count: None });
@@ -1503,6 +1521,9 @@ impl Model {
         let job = self.jobs.get_mut(&id).expect("a job the engine was asked");
         job.ran = Ran::Failed;
         let makes = job.makes.clone();
+        if let Makes::Copy(key) = &makes {
+            self.views[view].copies_refused.push(key.clone());
+        }
         // It built the rows that were on screen again.
         let shown = self.views[view].machine.shown();
         let rebuilt = again
@@ -1514,6 +1535,7 @@ impl Model {
             };
         self.answers.push((self.at, view, job.started));
         self.release(id);
+        let changed = self.changed_filters(view);
         self.send(
             view,
             Event::Failed {
@@ -1521,6 +1543,9 @@ impl Model {
                 why: why.into(),
             },
         );
+        if matches!(makes, Makes::Copy(_)) {
+            self.keep_their_filters(&changed);
+        }
         // A rebuild refused is not asked again with no press. (Held of
         // rows built again alone: a going back's index refused under a
         // step that keeps its filters is asked once more as that step
@@ -1529,6 +1554,42 @@ impl Model {
             assert!(
                 self.jobs[&next].makes != makes,
                 "a rebuild refused is asked again with no press: view {view}'s {makes:?}"
+            );
+        }
+    }
+
+    /// The filters each step waiting on `view` added itself, and those it
+    /// cleared.
+    fn changed_filters(&self, view: usize) -> Vec<(EntryId, Filters, Filters)> {
+        let but = |from: &Filters, not: &Filters| -> Filters {
+            let kept = from.iter().filter(|filter| !not.contains(filter));
+            kept.cloned().collect()
+        };
+        let machine = &self.views[view].machine;
+        let waiting = machine.waiting().into_iter();
+        waiting
+            .map(|index| &machine.pending[index])
+            .filter(|entry| entry.came == Came::Own)
+            .map(|entry| {
+                let (before, now) = (&entry.before.filters, &entry.rows.filters);
+                (entry.id, but(now, before), but(before, now))
+            })
+            .collect()
+    }
+
+    /// A sort refused takes what its own step changed, never what a step
+    /// that outlives it did to the filters itself.
+    fn keep_their_filters(&self, changed: &[(EntryId, Filters, Filters)]) {
+        for (id, added, cleared) in changed {
+            let Some(rows) = &self.log[*id as usize].state else {
+                continue;
+            };
+            assert!(
+                added.iter().all(|filter| rows.filters.contains(filter))
+                    && !cleared.iter().any(|filter| rows.filters.contains(filter)),
+                "a refused sort undid what entry {id} did to the filters itself: added \
+                 {added:?}, cleared {cleared:?}, now {:?}",
+                rows.filters
             );
         }
     }
@@ -1928,6 +1989,10 @@ impl Model {
         if asks {
             self.asked_again(view);
         }
+        // A filter's Stop asks for the rows the rest keep.
+        if matches!(event, Event::StopFilter { .. }) {
+            self.pressed(view);
+        }
         let rested = self.views[view].machine.rest().is_some();
         if matches!(event, Event::Lost { .. }) {
             self.views[view].lost = true;
@@ -2164,10 +2229,12 @@ impl Model {
                 self.tally.closed_itself += 1;
                 self.table_dropped(at);
             }
-            // As the table's source forgets: no `DROP`, no cancel. The
-            // engine's own tables went with it.
+            // As the table forgets (`crate::table::lose`): no `DROP`, no
+            // cancel, and it draws no rows, in no order. The engine's own
+            // tables went with it.
             Effect::Forgotten => {
                 let view = &mut self.views[at];
+                view.table = Rows::default();
                 view.table_index = None;
                 view.table_copy = None;
                 view.drawn = false;
@@ -2200,6 +2267,14 @@ impl Model {
             !self.unasked,
             "rows at rest are asked again with no press: view {view}'s {makes:?}"
         );
+        // Every waiting step that asked a sort's copy is answered by its
+        // refusal, so a later failure falls back to none that asks it.
+        if let Makes::Copy(key) = &makes {
+            assert!(
+                !self.views[view].copies_refused.contains(key),
+                "a sort refused is asked again with no press: view {view}'s {key:?}"
+            );
+        }
         self.tally.jobs += 1;
         let again = self.jobs.insert(
             job,
@@ -2483,10 +2558,10 @@ impl Model {
             // The table draws what the machine has as shown, through
             // tables built for it.
             let (rows, index, copy) = self.drawn(at);
+            let draws = view.should_draw();
             assert!(
-                rows == *machine.shown(),
-                "view {at}'s table doesn't draw what's shown: {rows:?}, {:?}",
-                machine.shown()
+                rows == draws,
+                "view {at}'s table doesn't draw what's shown: {rows:?}, {draws:?}"
             );
             // Rows with no table since the engine stopped read none.
             if !view.conditioned && view.drawn {
@@ -3253,6 +3328,134 @@ fn found_correct_stop_correct() {
         Do::Ready,
         Do::Reopened,
         Do::Correct,
+    ]);
+}
+
+/// A sort asked twice with another between: the copy DuckDB stopped on is
+/// both's, so the one between, refused in its turn, doesn't fall back to a
+/// step that asks it again (`docs/DECISIONS.md`, "Scope", 2026-12-05).
+#[test]
+fn found_sort_asked_twice_stop_fail() {
+    Model::always(&[
+        Do::Sort(0, Some("s")),
+        Do::Sort(0, Some("t")),
+        Do::Sort(0, Some("s")),
+        Do::Stop(Some(0)),
+        Do::Ready,
+        Do::Reopened,
+        Do::Fail(0),
+    ]);
+}
+
+/// The same, the first a going back.
+#[test]
+fn found_sort_gone_back_to_and_asked_again_stop_fail() {
+    Model::always(&[
+        Do::Sort(0, Some("s")),
+        Do::Land(0),
+        Do::Sort(0, None),
+        Do::Undo(0),
+        Do::Sort(0, Some("t")),
+        Do::Sort(0, Some("s")),
+        Do::Stop(Some(0)),
+        Do::Ready,
+        Do::Reopened,
+        Do::Fail(0),
+    ]);
+}
+
+/// The same, the first the view's opening.
+#[test]
+fn found_openings_sort_asked_again_stop_fail() {
+    Model::always(&[
+        Do::Open(false, false, None, Some("s")),
+        Do::Show(1),
+        Do::Sort(1, Some("t")),
+        Do::Sort(1, Some("s")),
+        Do::Stop(Some(1)),
+        Do::Ready,
+        Do::Reopened,
+        Do::Fail(1),
+    ]);
+}
+
+/// A sort's Stop falls back to one refused before it: its rows land
+/// unsorted, the copy stopped given up first.
+#[test]
+fn found_sort_stopped_over_one_refused() {
+    Model::always(&[
+        Do::Sort(0, Some("t")),
+        Do::Land(0),
+        Do::Swap(0, "A", "A"),
+        Do::Sort(0, Some("s")),
+        Do::FilterSort(0, "A", "t"),
+        Do::Land(0),
+        Do::Fail(0),
+        Do::StopSort(0, false),
+    ]);
+}
+
+/// A filter's Stop asks for the rest: rows DuckDB stopped on under another
+/// step are built after it (`docs/DECISIONS.md`, "Scope", 2026-12-26).
+#[test]
+fn found_filter_stopped_leaves_the_rows_duckdb_stopped_on() {
+    Model::always(&[
+        Do::Filter(0, "A"),
+        Do::Filter(0, "B"),
+        Do::ClearSort(0, "A", "t"),
+        Do::Stop(Some(0)),
+        Do::StopFilter(0, "A", false),
+    ]);
+}
+
+/// A view a task made, sorted, whose task fails as it is made again: a
+/// correction starts it over, its table drawing no sort since DuckDB
+/// stopped (`crate::table::lose`).
+#[test]
+fn found_sorted_view_unmade_after_a_stop_correct() {
+    Model::always(&[
+        Do::Open(true, true, None, Some("s")),
+        Do::Made(1),
+        Do::Show(1),
+        Do::Land(1),
+        Do::Stop(Some(0)),
+        Do::Ready,
+        Do::Reopened,
+        Do::Unmade(1),
+        Do::Correct,
+    ]);
+}
+
+/// A step's Stop rewrites the steps after it, and what each falls back to:
+/// the filter stopped doesn't come back with a sort refused later.
+#[test]
+fn found_filter_stopped_under_a_sort_that_fails() {
+    Model::always(&[
+        Do::Filter(0, "C"),
+        Do::Reorder(0),
+        Do::Sort(0, Some("s")),
+        Do::Filter(0, "A"),
+        Do::StopFilter(0, "C", false),
+        Do::Land(0),
+        Do::Fail(0),
+    ]);
+}
+
+/// A counted step gone back to while its view is made again keeps its
+/// reply where the view can't be.
+#[test]
+fn found_gone_back_to_as_its_view_cant_be_made_again() {
+    Model::always(&[
+        Do::Open(true, true, None, Some("s")),
+        Do::Clear(1, "Z"),
+        Do::Made(1),
+        Do::Unsorted(1),
+        Do::Show(1),
+        Do::Stop(Some(1)),
+        Do::Ready,
+        Do::Reopened,
+        Do::Back(1, 1),
+        Do::Unmade(1),
     ]);
 }
 
