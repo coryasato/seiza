@@ -1311,23 +1311,88 @@ async fn admit<R: Runner>(
 /// The engine is gone (`crate::rows::Effect::Forgotten`): everything the
 /// table held of it is forgotten with no word to DuckDB (the view's index
 /// and copy, each job's, built or building), and it draws no rows, in no
-/// order, until the next [`land`]. Its columns stay as they were.
+/// order, until the next [`land`]. Its columns stay as they were. Answers
+/// with where it stood, for [`give_back`] once the same rows are in; none
+/// where it drew none.
 pub fn lose<R: Runner>(
     table: &mut TallTableState<Rows<R>>,
     cx: &mut gpui_kit::Context<TallTableState<Rows<R>>>,
-) {
+) -> Option<Place> {
+    let mut place = (table.rows() > 0).then(|| Place {
+        rows: table.rows(),
+        top: table.visible_rows().start,
+        selection: table.selection(),
+        left: None,
+        columns: places(table),
+    });
     table.delegate_mut().view_mut().forget();
     table.delegate().held.borrow_mut().clear();
     // No sort, told as the one it was given: never an arrow's press.
     table.delegate_mut().reads.clear();
     let _ = table.set_sort(Vec::new(), cx);
     replace(table, 0, None, cx);
+    if let Some(place) = &mut place {
+        place.left = table.selection();
+    }
+    place
+}
+
+/// Where a table stood as the engine went ([`lose`]): its top row and its
+/// selection, named by row number, so they hold over the same rows in the
+/// same order alone, which whoever keeps it checks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Place {
+    rows: u64,
+    top: u64,
+    selection: Option<seiza_tall_table::TallTableSelection>,
+    /// What [`lose`] left selected (a range of whole columns stays): any
+    /// other selection since is the visitor's, and is kept.
+    left: Option<seiza_tall_table::TallTableSelection>,
+    /// The columns as drawn, which a selection names by place.
+    columns: Vec<(usize, bool)>,
+}
+
+/// Each place's column, and whether it's hidden.
+fn places<R: Runner>(table: &TallTableState<Rows<R>>) -> Vec<(usize, bool)> {
+    table
+        .order()
+        .iter()
+        .map(|&index| (index, table.columns()[index].is_hidden()))
+        .collect()
+}
+
+/// `table` has the rows back it had at `place`, in their order: its top row
+/// and its selection are given back. Nothing where the rows aren't as many;
+/// no selection where the visitor made one since, or moved the columns.
+pub fn give_back<R: Runner>(
+    table: &mut TallTableState<Rows<R>>,
+    place: &Place,
+    cx: &mut gpui_kit::Context<TallTableState<Rows<R>>>,
+) {
+    if table.rows() != place.rows {
+        return;
+    }
+    let now = table.selection();
+    let given = if now == place.left && places(table) == place.columns {
+        place.selection
+    } else {
+        now
+    };
+    // Already there (at the top, as rows land), nothing is read again. Not
+    // counted (`Rows::replaced`): each number is the same row's as before.
+    if table.visible_rows().start != place.top {
+        let (at, paging) = (seiza_tall_table::ViewAt::Row(place.top), table.paging());
+        table.replace_rows_with(place.rows, at, paging, cx);
+    }
+    // After the replace, which clears a range of rows.
+    table.set_selection(given, cx);
 }
 
 /// Replaces a table's rows outside [`land`] (a task's stored table or
 /// index given to its view, the engine gone): `rows` of them, at the top,
 /// at `paging` or the paging in effect. Every such replace goes through
-/// here, so [`Rows::replaced`] counts it.
+/// here, so [`Rows::replaced`] counts it, but [`give_back`]'s, of the same
+/// rows.
 pub fn replace<R: Runner>(
     table: &mut TallTableState<Rows<R>>,
     rows: u64,
@@ -1971,7 +2036,7 @@ mod tests {
         ColumnKind, Paging, Sort, SortDirection, TallTableColumn, TallTableEvent, TallTableState,
     };
 
-    use super::{CopyOf, Rows, SORT_ASKED, Source, Stored, Taking, land};
+    use super::{CopyOf, Place, Rows, SORT_ASKED, Source, Stored, Taking, land};
     use crate::rows::JobId;
 
     type Answer = Result<QueryResult, EngineError>;
@@ -2230,6 +2295,18 @@ mod tests {
 
         fn rows(&self, cx: &mut TestAppContext) -> u64 {
             self.table.read_with(cx, |table, _| table.rows())
+        }
+
+        fn top(&self, cx: &mut TestAppContext) -> u64 {
+            self.table
+                .read_with(cx, |table, _| table.visible_rows().start)
+        }
+
+        fn selection(
+            &self,
+            cx: &mut TestAppContext,
+        ) -> Option<seiza_tall_table::TallTableSelection> {
+            self.table.read_with(cx, |table, _| table.selection())
         }
 
         /// Starts `job`'s copy by `key` of `of`, left building.
@@ -3044,5 +3121,103 @@ mod tests {
         assert_eq!(bench.rows(cx), 0);
         assert_eq!(bench.pressed.borrow().len(), pressed);
         assert_eq!(bench.fake.sent.borrow().len(), sent);
+    }
+
+    /// The table loses its rows scrolled to `top` with rows 40 to 42
+    /// selected, and has `rows` rows back: with all 100, sorted as they were.
+    fn lost_and_back(bench: &Bench, rows: u64, cx: &mut TestAppContext) -> Place {
+        bench.sorted_by(1, BY_MASS(), 100, cx);
+        let place = bench.table.update(cx, |table, cx| {
+            let paging = table.paging();
+            table.replace_rows_with(100, seiza_tall_table::ViewAt::Row(30), paging, cx);
+            table.set_selection(Some(PICKED), cx);
+            super::lose(table, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(bench.rows(cx), 0);
+        assert_eq!(bench.selection(cx), None);
+        bench.table.update(cx, |table, cx| {
+            super::replace(table, rows, None, cx);
+        });
+        if rows == 100 {
+            bench.sorted_by(2, BY_MASS(), 100, cx);
+        }
+        place.expect("it drew rows")
+    }
+
+    const PICKED: seiza_tall_table::TallTableSelection =
+        seiza_tall_table::TallTableSelection::Rows {
+            anchor: (40, 0),
+            head: (42, 0),
+        };
+
+    #[gpui_kit::test]
+    fn a_table_given_its_rows_back_stands_where_it_stood(cx: &mut TestAppContext) {
+        let bench = bench(cx, 9);
+        let place = lost_and_back(&bench, 100, cx);
+        assert_eq!(bench.top(cx), 0);
+        bench
+            .table
+            .update(cx, |table, cx| super::give_back(table, &place, cx));
+        cx.run_until_parked();
+        assert_eq!(bench.top(cx), 30);
+        assert_eq!(bench.selection(cx), Some(PICKED));
+        assert_eq!(bench.sort(cx), [BY_MASS()], "its order kept");
+    }
+
+    #[gpui_kit::test]
+    fn a_table_that_stood_at_the_top_is_given_its_selection(cx: &mut TestAppContext) {
+        let bench = bench(cx, 9);
+        let place = Place {
+            top: 0,
+            ..lost_and_back(&bench, 100, cx)
+        };
+        bench
+            .table
+            .update(cx, |table, cx| super::give_back(table, &place, cx));
+        assert_eq!((bench.top(cx), bench.selection(cx)), (0, Some(PICKED)));
+    }
+
+    #[gpui_kit::test]
+    fn a_table_with_other_rows_is_given_no_place(cx: &mut TestAppContext) {
+        let bench = bench(cx, 9);
+        let place = lost_and_back(&bench, 90, cx);
+        bench
+            .table
+            .update(cx, |table, cx| super::give_back(table, &place, cx));
+        cx.run_until_parked();
+        assert_eq!((bench.top(cx), bench.selection(cx)), (0, None));
+    }
+
+    /// The visitor's own selection since is kept, and a range over columns
+    /// that moved isn't given back; the top row is, either way.
+    #[gpui_kit::test]
+    fn a_selection_made_since_is_kept(cx: &mut TestAppContext) {
+        let bench = bench(cx, 9);
+        let place = lost_and_back(&bench, 100, cx);
+        let since = seiza_tall_table::TallTableSelection::Rows {
+            anchor: (5, 0),
+            head: (5, 0),
+        };
+        bench.table.update(cx, |table, cx| {
+            table.set_selection(Some(since), cx);
+            super::give_back(table, &place, cx);
+        });
+        assert_eq!((bench.top(cx), bench.selection(cx)), (30, Some(since)));
+        bench.table.update(cx, |table, cx| {
+            table.set_selection(None, cx);
+            table.set_order(vec![2, 0, 1], cx);
+            super::give_back(table, &place, cx);
+        });
+        assert_eq!((bench.top(cx), bench.selection(cx)), (30, None));
+    }
+
+    /// Lost again before its rows were back, it names no new place: the
+    /// first stands.
+    #[gpui_kit::test]
+    fn a_table_with_no_rows_has_no_place(cx: &mut TestAppContext) {
+        let bench = bench(cx, 9);
+        assert!(bench.table.update(cx, super::lose).is_some());
+        assert_eq!(bench.table.update(cx, super::lose), None);
     }
 }

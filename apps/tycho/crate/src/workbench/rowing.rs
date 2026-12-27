@@ -220,6 +220,7 @@ impl Workbench {
                 effect => self.carry(view, effect, failed, cx),
             }
         }
+        self.place_back(view, cx);
         // What is kept of the view keeps what it lost to a failure.
         self.kept_rows_heard(view, landed.as_ref(), lost);
         // Once the event's effects are carried out, with the window: its
@@ -235,6 +236,34 @@ impl Workbench {
                 });
             });
         }
+    }
+
+    /// View `view`'s table has rows again after the engine stopped: where
+    /// they are the ones it drew then, it stands over them as it did (a
+    /// sort's order and a grouping's are total, so each number is the same
+    /// row's). Over any others it stays at the top, and the place goes.
+    fn place_back(&mut self, view: ViewId, cx: &mut Context<Self>) {
+        let Load::Open { views, .. } = &mut self.load else {
+            return;
+        };
+        let Some(slot) = views.get_mut(view) else {
+            return;
+        };
+        let machine = &slot.payload.machine;
+        if slot.payload.place.is_none() || machine.down() || machine.making() || machine.forgot() {
+            return;
+        }
+        let same = |(rows, _): &(Rows, crate::table::Place)| rows == machine.shown();
+        let Some((_, place)) = slot.payload.place.take().filter(same) else {
+            return;
+        };
+        let Some((table, _)) = parts(&self.load, view) else {
+            return;
+        };
+        table
+            .clone()
+            .update(cx, |table, cx| crate::table::give_back(table, &place, cx));
+        self.readout_rows_changed(view, cx);
     }
 
     /// Carries out one effect for view `view`.

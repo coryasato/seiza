@@ -123,3 +123,14 @@ Each change Tycho makes to the engine until M35 closes, one line: what it is, wh
   | TanStack contender, every level | | unchanged | none |
 
   Named for the re-measure: the GPUI contender's entry at each level. The observatory's check was not run.
+- **2026-12-26, a column's edge held across new columns** (Tycho's open questions; the tall table's `docs/DECISIONS.md`, "Features", 2026-12-26): `set_columns` carries a held `resize` drag on (`components/tall-table/src/state.rs`, `state/resize.rs`). **Code the GPUI contender calls, at the wide sheet's level alone** (the one level with `resize`): a drag keeps the pointer's x at each move, and a pinned column's limit is summed by a function of its own from the columns, the same figure. It never calls `set_columns`, so what a drag there draws is unchanged. At the other levels it calls nothing changed, and only the line numbers of panic sites below the lines added differ.
+
+  | What the observatory builds | Before | After | Difference |
+  |---|---|---|---|
+  | GPUI contender, the wasm (first paint), base | 9,233,091 B, SHA-256 `d58db17199ac2bbc…` | 9,233,091 B, SHA-256 `f1f94f03483c9585…` | the same size |
+  | GPUI contender, the wasm, wide | 9,307,264 B | 9,307,384 B, SHA-256 `e702f9fa40813375…` | +120 B raw |
+  | GPUI contender, the wasm, market, tail, and wall | 9,298,021 B, 9,301,716 B, 9,311,797 B | | the same sizes |
+  | GPUI contender, the entry, every level | | | the wasm's hashed name alone |
+  | TanStack contender, every level | | unchanged | none |
+
+  Named for the re-measure: the GPUI contender's wasm at the wide sheet's level, and its column drag. The observatory's check was not run.

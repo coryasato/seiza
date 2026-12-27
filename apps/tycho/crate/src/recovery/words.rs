@@ -163,16 +163,38 @@ pub fn restart_ask_afresh(file: &str) -> String {
     )
 }
 
+/// How long a task has gone unanswered: "45 s", from two minutes "2 min".
+fn for_long(seconds: u32) -> String {
+    if seconds < 120 {
+        format!("{seconds} s")
+    } else {
+        format!("{} min", seconds / 60)
+    }
+}
+
+/// The same on the task itself, under its name, in place of what it reads:
+/// the way to Restart DuckDB, which its own Stop can't replace.
+pub fn silent(seconds: u32, stopped: bool) -> String {
+    let long = for_long(seconds);
+    if stopped {
+        format!(
+            "Stopped, and DuckDB has had no answer for {long}. If it never answers, restart \
+             DuckDB in the Engine tab."
+        )
+    } else {
+        format!(
+            "No answer from DuckDB for {long}. A long build can take that long; if it never \
+             answers, restart DuckDB in the Engine tab."
+        )
+    }
+}
+
 /// A task that has had no answer for `seconds`, over Restart DuckDB: "The
 /// sort by rating has had no answer for 45 s. A long build can take that
 /// long; if it never answers, restart DuckDB." `stopped`: its Stop was
 /// pressed and DuckDB hasn't answered that either.
 pub fn unanswered(task: &str, seconds: u32, stopped: bool) -> String {
-    let long = if seconds < 120 {
-        format!("{seconds} s")
-    } else {
-        format!("{} min", seconds / 60)
-    };
+    let long = for_long(seconds);
     if stopped {
         format!(
             "{} was stopped, and DuckDB has had no answer for {long}. If it never answers, \
@@ -611,6 +633,19 @@ mod tests {
             unanswered("the sort by rating", 80, true),
             "The sort by rating was stopped, and DuckDB has had no answer for 80 s. If it never \
              answers, restart DuckDB."
+        );
+        assert_eq!(
+            silent(72, false),
+            "No answer from DuckDB for 72 s. A long build can take that long; if it never \
+             answers, restart DuckDB in the Engine tab."
+        );
+        // Seconds up to two minutes, then minutes.
+        assert!(silent(119, false).contains("for 119 s."));
+        assert!(silent(120, false).contains("for 2 min."));
+        assert_eq!(
+            silent(150, true),
+            "Stopped, and DuckDB has had no answer for 2 min. If it never answers, restart \
+             DuckDB in the Engine tab."
         );
     }
 

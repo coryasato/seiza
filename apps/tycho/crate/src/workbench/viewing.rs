@@ -57,6 +57,10 @@ pub(super) struct Slot {
     /// The engine stopped and its task isn't queued again yet: it is once
     /// the view is shown (`Workbench::holds`).
     pub(super) remaking: bool,
+    /// The rows its table drew as the engine stopped, and where it stood
+    /// over them: given back once the same rows are in
+    /// (`Workbench::place_back`).
+    pub(super) place: Option<(crate::rows::Rows, crate::table::Place)>,
     /// A grouped or pivoted view's totals row (`crate::totals`), from its
     /// rows' first making on; none for a view of the file's rows.
     pub(super) totals: Option<crate::totals::Totals>,
@@ -83,6 +87,7 @@ impl Slot {
             #[cfg(target_family = "wasm")]
             remake: None,
             remaking: false,
+            place: None,
             totals: None,
             readout: Default::default(),
         }

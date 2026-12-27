@@ -1133,6 +1133,7 @@ impl Workbench {
     /// Its entry says `said`, and its task's line with it.
     fn settle_export(&mut self, id: ExportId, entry: u32, said: Said) {
         if let Some(task) = self.exports.runs.get(&id).and_then(|run| run.task) {
+            let now = seiza::marks::now();
             match &said {
                 Said::Writing {
                     name,
@@ -1147,10 +1148,11 @@ impl Workbench {
                         task,
                         progress,
                         export::task_reads(name, *done, *estimate),
+                        now,
                     );
                 }
                 Said::Measuring { .. } | Said::Counting { .. } | Said::Saving { .. } => {
-                    self.tasks.set_progress(task, None, said.task_line());
+                    self.tasks.set_progress(task, None, said.task_line(), now);
                 }
                 _ => {}
             }

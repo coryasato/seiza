@@ -53,12 +53,15 @@ pub(super) struct Resizing {
     pub(super) column: usize,
     /// The pointer's x at the press, in window pixels.
     press_x: f32,
+    /// The pointer's x at its last move, in window pixels.
+    x: f32,
     /// The column's width at the press, as drawn.
     width: f32,
     /// Its set width at the press, as the host or a drag left it.
     was: Option<f32>,
     /// The widest a pinned column may go (`pin`): so wide that the run
-    /// reaches half the cells' width, as they were at the press.
+    /// reaches half the cells' width, as they were at the press, or at the
+    /// `set_columns` since.
     #[cfg(feature = "pin")]
     pin_limit: f32,
 }
@@ -118,28 +121,35 @@ impl<D: TallTableDelegate> TallTableState<D> {
             return;
         };
         let (laid_out, info) = (&self.columns[at], &self.column_info[column]);
-        // A pinned column's drag stops where the run would pass half the
-        // view, so its release unpins nothing (`pin`).
-        #[cfg(feature = "pin")]
-        let pin_limit = {
-            let place = self.place();
-            if place.holds(at) {
-                self.cells_width() / 2.0 - (place.edge - laid_out.width)
-            } else {
-                f32::INFINITY
-            }
-        };
         self.resizing = Some(Resizing {
             column,
             press_x: f32::from(x),
+            x: f32::from(x),
             width: laid_out.width,
             was: info.width,
             #[cfg(feature = "pin")]
-            pin_limit,
+            pin_limit: self.pin_limit(at),
         });
         // No tooltip until the release.
         self.hide_tooltip(cx);
         cx.notify();
+    }
+
+    /// The widest the column at place `at` may be dragged: a pinned one's
+    /// drag stops where the run would pass half the view, so its release
+    /// unpins nothing (`pin`).
+    #[cfg(feature = "pin")]
+    fn pin_limit(&self, at: usize) -> f32 {
+        if !self.place().holds(at) {
+            return f32::INFINITY;
+        }
+        // Summed here, not read from the place, whose edge stops at the
+        // view's: new columns may take the run past it (`rebase_resize`).
+        let run = self.pinned_in_effect().min(self.columns.len());
+        let edge = self.columns[..run]
+            .last()
+            .map_or(0.0, |column| column.x + column.width);
+        self.cells_width() / 2.0 - (edge - self.columns[at].width)
     }
 
     /// The pointer moved to `x` during a column drag: the width at the
@@ -148,9 +158,11 @@ impl<D: TallTableDelegate> TallTableState<D> {
     /// max (a kind's width, never clamped) holds until the pointer brings
     /// it inside, so it never jumps to the bound it's past.
     pub(super) fn resize_to(&mut self, x: Pixels, cx: &mut Context<Self>) {
-        let Some(resizing) = self.resizing else {
+        let Some(resizing) = self.resizing.as_mut() else {
             return;
         };
+        resizing.x = f32::from(x);
+        let resizing = *resizing;
         let sizes = self.sizes();
         let Some(info) = self.column_info.get_mut(resizing.column) else {
             return;
@@ -206,6 +218,75 @@ impl<D: TallTableDelegate> TallTableState<D> {
                 .get(resizing.column)
                 .is_some_and(|column| column.width != resizing.was),
         )
+    }
+
+    /// The held drag's column as `set_columns` finds it: its name, and the
+    /// width the drag has set.
+    pub(super) fn held_resize(&self) -> Option<(SharedString, Option<f32>)> {
+        let column = self.column_info.get(self.resizing?.column)?;
+        Some((column.name().clone(), column.width))
+    }
+
+    /// The drag held, over the columns `set_columns` just took: on where
+    /// `held`'s column is still at its index under its name, with a band,
+    /// else ended with no event. Its width stays the pointer's; the width
+    /// the host gave is what a release at the press's x goes back to, and
+    /// what a changed width is told from. Whether the drag had set a width,
+    /// for [`Self::rebase_resize`], once the columns are laid out.
+    pub(super) fn carry_resize(&mut self, held: Option<(SharedString, Option<f32>)>) -> bool {
+        let (Some(mut resizing), Some((name, width))) = (self.resizing.take(), held) else {
+            return false;
+        };
+        if !self.has_band(resizing.column) {
+            return false;
+        }
+        let sizes = self.sizes();
+        let info = &mut self.column_info[resizing.column];
+        if *info.name() != name {
+            return false;
+        }
+        let given = info.width;
+        let moved = width != resizing.was;
+        if moved {
+            info.width = width.map(|width| info.clamp_width(width, sizes));
+        }
+        resizing.was = given;
+        self.resizing = Some(resizing);
+        moved
+    }
+
+    /// The drag carried over new columns, now laid out: one that had set no
+    /// width (`moved` false) goes on from the width drawn now, where the
+    /// pointer is, so its next move doesn't jump back to the old one's. A
+    /// pinned column's limit is summed again over the new widths, and a
+    /// width past it brought in (`pin`); the run stays the press's until
+    /// the release, which computes it again.
+    pub(super) fn rebase_resize(&mut self, moved: bool) {
+        let Some(mut resizing) = self.resizing else {
+            return;
+        };
+        let Some(at) = self.place_of(resizing.column) else {
+            return;
+        };
+        if !moved {
+            resizing.width = self.columns[at].width;
+            resizing.press_x = resizing.x;
+        }
+        #[cfg(feature = "pin")]
+        {
+            resizing.pin_limit = self.pin_limit(at);
+            let most = resizing.pin_limit.max(resizing.width);
+            if moved && self.columns[at].width > most {
+                self.column_info[resizing.column].width = Some(most);
+                (self.columns, self.content_width) = self.glyphs.lay_out(
+                    &self.column_info,
+                    #[cfg(feature = "reorder")]
+                    &self.order,
+                    self.sizes(),
+                );
+            }
+        }
+        self.resizing = Some(resizing);
     }
 
     /// The button came up: if the column's width changed, the scroll is

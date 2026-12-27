@@ -2739,3 +2739,15 @@ Results: no results note (Tycho records no measurements).
 - **A worktree sharing the repo's `target/` replaced the test binary under a run of it.** Shards still to start ran the other commit's code or nothing. A long run of a built binary runs a copy of it.
 
 Results: no results note (Tycho records no measurements).
+
+## Three open questions: a view's place, a silent task, a held edge (2026-12-26)
+
+**Surprises:**
+- **The table can't be scrolled to a row without selecting it or replacing its rows.** `jump_to` marks and selects; `replace_rows` at a row doesn't, but clears a range of rows, so a place is given back in that order, the selection last. A native test found it the other way round.
+- **The question's own two answers were both worse than a third.** It asked whether the table ends the drag or Tycho waits for it; the drag's state names its column by index, which new columns seldom change, so it could simply go on.
+- **The measurement a question waited for had been made.** "A line measured against long commits" was open since 2026-12-04, and the Engine tab's 60 s was set from the longest builds the day after.
+- **"Has a line of its own" isn't "its bytes move".** The code review found an export writing in memory keeping its first line for good while DuckDB hung. What tells them apart is when the line last changed.
+- **A drag carried on has two starts.** The review again: the width at the press and the pinned columns' limit both belong to the layout the press was made on, so an edge held still jumped back at its first pixel, and a release could unpin a neighbor.
+- **The diff's 62 mutants found two gaps:** 54 caught, 6 that don't compile, and two boundaries, one given a test and one written out of the code (the table asked where it stands, not whether the place is past the top).
+
+Results: no results note (Tycho records no measurements).

@@ -968,6 +968,7 @@ impl Workbench {
                     whole,
                 }),
                 crate::remote::fetched(step, done, whole, &host),
+                seiza::marks::now(),
             );
         };
         say(self);

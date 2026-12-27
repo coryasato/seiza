@@ -619,18 +619,84 @@ fn a_text_fit_stays_within_the_max(cx: &mut TestAppContext) {
     assert_eq!(sheet.width(0), 1200.0, "a megabyte of text fits to the max");
 }
 
+/// New columns under a held drag (a file's column widened as it loads):
+/// the edge stays under the pointer, and the release reports its width.
 #[gpui_kit::test]
-fn set_columns_mid_drag_ends_it_quietly(cx: &mut TestAppContext) {
+fn set_columns_mid_drag_carries_it_on(cx: &mut TestAppContext) {
     let mut sheet = Sheet::open(cx, floats(3), 1000, third, u64::MAX);
     let edge = sheet.edge(0);
     sheet.press(edge, 1);
     sheet.drag_to(edge + point(px(40.), px(0.)));
-    sheet.update(|table, cx| table.set_columns(floats(3), cx));
-    assert!(!sheet.resizing());
+    // Its kind changed, and the width the host has for it with it.
+    let mut columns = floats(3);
+    columns[0] = TallTableColumn::new(columns[0].name().clone(), ColumnKind::Text).width(px(200.));
+    sheet.update(|table, cx| table.set_columns(columns, cx));
+    assert!(sheet.resizing());
+    assert_eq!(sheet.width(0), 160.0, "the pointer's, not the host's");
+    assert!(sheet.widths.borrow().is_empty(), "said at the release");
     sheet.drag_to(edge + point(px(80.), px(0.)));
-    sheet.release(edge + point(px(80.), px(0.)));
+    assert_eq!(sheet.width(0), 200.0);
+    sheet.drag_to(edge + point(px(90.), px(0.)));
+    sheet.release(edge + point(px(90.), px(0.)));
+    assert_eq!(sheet.width(0), 210.0);
+    assert_eq!(sheet.widths.borrow().len(), 1);
+}
+
+/// Back at the press's x after new columns, the width is the one the host
+/// gave with them, and nothing is reported.
+#[gpui_kit::test]
+fn a_carried_drag_back_at_its_press_is_the_hosts_width(cx: &mut TestAppContext) {
+    let mut sheet = Sheet::open(cx, floats(3), 1000, third, u64::MAX);
+    let edge = sheet.edge(0);
+    sheet.press(edge, 1);
+    sheet.drag_to(edge + point(px(40.), px(0.)));
+    let mut columns = floats(3);
+    columns[0] = columns[0].clone().width(px(300.));
+    sheet.update(|table, cx| table.set_columns(columns, cx));
+    sheet.drag_to(edge);
+    sheet.release(edge);
+    assert_eq!(sheet.width(0), 300.0);
     assert!(sheet.widths.borrow().is_empty());
-    assert_eq!(sheet.width(0), 120.0, "the host's columns, as passed");
+}
+
+/// A press that hasn't moved, over new columns that draw its column wider:
+/// the next pixel moves the edge a pixel, not back to the old width.
+#[gpui_kit::test]
+fn set_columns_under_a_still_press_moves_nothing(cx: &mut TestAppContext) {
+    let mut sheet = Sheet::open(cx, floats(3), 1000, third, u64::MAX);
+    let edge = sheet.edge(0);
+    sheet.press(edge, 1);
+    let mut columns = floats(3);
+    columns[0] = columns[0].clone().width(px(200.));
+    sheet.update(|table, cx| table.set_columns(columns, cx));
+    assert_eq!(sheet.width(0), 200.0);
+    sheet.drag_to(edge + point(px(1.), px(0.)));
+    assert_eq!(sheet.width(0), 201.0);
+    sheet.drag_to(edge);
+    sheet.release(edge);
+    assert_eq!(sheet.width(0), 200.0, "back at the press, the host's");
+    assert!(sheet.widths.borrow().is_empty());
+}
+
+/// Held by its index and its name: another column there, none, or one with
+/// no band ends the drag, with no event.
+#[gpui_kit::test]
+fn set_columns_mid_drag_without_its_column_ends_it(cx: &mut TestAppContext) {
+    let mut other = floats(3);
+    other[1] = TallTableColumn::new("other", ColumnKind::Float);
+    let mut fixed = floats(3);
+    fixed[1] = fixed[1].clone().resizable(false);
+    for columns in [other, floats(1), fixed] {
+        let mut sheet = Sheet::open(cx, floats(3), 1000, third, u64::MAX);
+        let edge = sheet.edge(1);
+        sheet.press(edge, 1);
+        sheet.drag_to(edge + point(px(40.), px(0.)));
+        sheet.update(|table, cx| table.set_columns(columns, cx));
+        assert!(!sheet.resizing());
+        sheet.drag_to(edge + point(px(80.), px(0.)));
+        sheet.release(edge + point(px(80.), px(0.)));
+        assert!(sheet.widths.borrow().is_empty());
+    }
 }
 
 #[gpui_kit::test]

@@ -2318,10 +2318,10 @@ impl Workbench {
     /// the table drawing no rows until its next land. A view whose rows a
     /// task made has them made again once it is shown.
     pub(super) fn forget_tables(&mut self, view: ViewId, cx: &mut Context<Self>) {
-        if let Some((table, _)) = self.view_parts(view) {
+        let place = self.view_parts(view).and_then(|(table, _)| {
             let table = table.clone();
-            table.update(cx, crate::table::lose);
-        }
+            table.update(cx, crate::table::lose)
+        });
         if let Load::Open { views, .. } = &mut self.load
             && let Some(slot) = views.get_mut(view)
         {
@@ -2332,6 +2332,10 @@ impl Workbench {
                 totals.event(crate::totals::Event::Forgotten);
             }
             slot.payload.remaking = slot.payload.remake.is_some() && slot.payload.failed.is_none();
+            // Lost again before its rows were back, the first place stands.
+            if let Some(place) = place {
+                slot.payload.place = Some((slot.payload.machine.shown().clone(), place));
+            }
         }
         self.readout_down(view, cx);
     }

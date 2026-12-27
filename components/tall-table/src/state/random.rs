@@ -2813,10 +2813,19 @@ impl Run {
                         format!("a press held on column {index}'s icon across set_columns"),
                     ));
                 }
-                // The widths are the new columns', as the host set them.
+                // The widths are the new columns', as the host set them,
                 #[cfg(feature = "resize")]
                 {
-                    self.heard.borrow_mut().widths = self.read(set_widths);
+                    // but for a held drag's, the pointer's until its
+                    // release: the host has the one it gave.
+                    let widths = self.read(|table| {
+                        let mut widths = set_widths(table);
+                        if let Some(resizing) = table.resizing {
+                            widths[resizing.column] = None;
+                        }
+                        widths
+                    });
+                    self.heard.borrow_mut().widths = widths;
                 }
                 // And their flags (`hide`): no `ColumnsHidden` says so.
                 #[cfg(feature = "hide")]

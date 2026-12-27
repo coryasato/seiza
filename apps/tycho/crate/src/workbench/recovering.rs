@@ -48,7 +48,7 @@ use crate::views::ViewId;
 /// (`docs/DECISIONS.md`, "Scope", 2026-12-04).
 const FINGERPRINT_BYTES: f64 = 65_536.0;
 
-/// How long a running task goes unanswered before the Engine tab says so:
+/// How long a running task goes unanswered before it and the Engine tab say so:
 /// [`recovery::UNANSWERED_MS`], or lower under a check's `?bench` and
 /// `?unanswered_ms=` (never higher).
 fn unanswered_ms() -> u32 {
@@ -223,8 +223,8 @@ pub(super) struct Recovering {
     /// notice says after "started again" (`remote::unchecked`).
     unchecked: Option<String>,
     closed: Option<Closed>,
-    /// Wakes the page while the running task goes unanswered, so the
-    /// Engine tab's line counts on.
+    /// Counts the running task's silence once it is long
+    /// (`Workbench::watch_unanswered`).
     unanswered: Option<Task<()>>,
     /// The events waiting for the one being carried out.
     queue: VecDeque<recovery::Event>,
@@ -1466,8 +1466,16 @@ impl Workbench {
                 }
             }
         }
-        for view in ids {
+        for &view in &ids {
             self.rows_event(view, crate::rows::Event::Lost { blamed: None }, cx);
+        }
+        // Read another way, a row's number may be another row's.
+        if let Load::Open { views, .. } = &mut self.load {
+            for view in ids {
+                if let Some(slot) = views.get_mut(view) {
+                    slot.payload.place = None;
+                }
+            }
         }
         self.copies.forget();
         self.rowing.forget_jobs();
@@ -1836,9 +1844,9 @@ impl Workbench {
 
     // The holder's part, as the model test's has it.
 
-    /// Task `id` started running: from [`recovery::UNANSWERED_MS`] on, the
-    /// page is woken every second while it still runs, for the Engine
-    /// tab's line.
+    /// Task `id` started running: from [`recovery::UNANSWERED_MS`] on, its
+    /// silence is counted every second while it still runs, for its own
+    /// line (`Tasks::set_silent`) and the Engine tab's.
     pub(super) fn watch_unanswered(&mut self, id: TaskId, cx: &mut Context<Self>) {
         self.recovering.unanswered = Some(cx.spawn(async move |this, cx| {
             let after = std::time::Duration::from_millis(unanswered_ms().into());
@@ -1846,7 +1854,8 @@ impl Workbench {
             loop {
                 let running = this
                     .update(cx, |this, cx| {
-                        let running = this.tasks.running().is_some_and(|task| task.id == id);
+                        let long = unanswered_ms().into();
+                        let running = this.tasks.set_silent(id, seiza::marks::now(), long);
                         if running {
                             cx.notify();
                         }
@@ -1902,11 +1911,10 @@ impl Workbench {
         .then_some(words::RESTARTING);
         // A task stopped and still unanswered keeps its place in the
         // queue: a stuck DuckDB never answers the Stop either.
-        let unanswered = self.tasks.running().and_then(|task| {
-            let since = seiza::marks::now() - task.started?;
-            (since >= f64::from(unanswered_ms()))
-                .then(|| words::unanswered(&task.noun, (since / 1000.0) as u32, task.stopping))
-        });
+        let unanswered = self
+            .tasks
+            .silent()
+            .map(|(task, seconds)| words::unanswered(&task.noun, seconds, task.stopping));
         Some(crate::frame::RestartView {
             asks,
             starting,
@@ -2009,9 +2017,16 @@ impl Workbench {
             tools.sort.is_some(),
             tools.grouped.is_some(),
         );
+        // Its build long unanswered says so, as any task's line does.
+        let shown = self.views()?.current();
+        let silence = self
+            .tasks
+            .silence()
+            .filter(|(task, _)| task.view == shown)
+            .map(|(_, line)| line);
         Some(crate::frame::RestView {
             label: said.label,
-            note: said.note,
+            note: silence.unwrap_or(said.note),
         })
     }
 

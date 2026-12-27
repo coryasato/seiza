@@ -26,6 +26,8 @@
 //    its entry, and the notice says what happened.
 // 2. `build`: a sort's copy is the build running: its step fails in the
 //    stop's words, once, and is not run again; the rest is as it was.
+//    Its rows stand where they stood, and so do a sorted view's and, once
+//    shown, a grouping's (`stands`).
 // 3. `starting`, `opening`, `restoring`: a second stop at that step closes
 //    the file, with the first screen's line and Retry, which starts DuckDB
 //    and opens nothing.
@@ -41,7 +43,9 @@
 //    again), `restart` (asked once in place, Cancel, the visitor's entry),
 //    `restarted` (Restart pressed by the gate as a build is sent: nothing
 //    failed, the build asked again), `wedge` (DuckDB's worker spun
-//    forever: the silence line, and Restart cures it), `refused` (a
+//    forever: the silence line, and Restart cures it), `rewedge` (the
+//    same as a view is built again after a stop, said on its haze),
+//    `refused` (a
 //    rebuild refused at its admission, `?peak_line_mib` lowered mid-run:
 //    it rests saying why, and Try again builds it once there's room),
 //    `typing` (a rebuild refused while the command bar is typed in: the
@@ -62,7 +66,7 @@
 // how long it is back after a stop (from the offer's press where it asks),
 // for the line between quick and slow. Printed, never judged.
 //
-// Usage: node apps/tycho/perf/recovery.ts [url] [--only rest,build,starting,opening,restoring,drawn,slow,close,rests,restart,restarted,wedge,refused,typing,pivot,silence,firstread,changed,reading] [--browsers chromium,firefox,webkit] [--time file,…]
+// Usage: node apps/tycho/perf/recovery.ts [url] [--only rest,build,stands,starting,opening,restoring,drawn,slow,close,rests,restart,restarted,wedge,rewedge,refused,typing,pivot,silence,firstread,changed,reading] [--browsers chromium,firefox,webkit] [--time file,…]
 
 import { copyFileSync, existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -138,7 +142,7 @@ type CheckGlobal = {
   __tychoWorkbench?: Probe;
   __tychoView?: { source: { name: string; read?: { as_text?: string[] } }; filters?: unknown[]; sort?: unknown } | null;
   __tychoViews?: { views: { id: number; name: string; waiting: boolean }[]; tasks: unknown[]; current: number };
-  __tychoTable?: { rows: number; loaded: number; pending: number; failed: number };
+  __tychoTable?: { rows: number; top: number; loaded: number; pending: number; failed: number; selection?: unknown };
   __tychoStopEngine?: () => void;
   __tychoGate?: (step: string) => void;
   /** DuckDB's worker, kept as it's made; the steps the gate was called
@@ -311,8 +315,36 @@ async function asItWas(page: Page, check: Check, before: { rows: number }): Prom
   check('no view says it waits', waiting.length === 0, waiting.join(', ') || 'none');
 }
 
+/** Where the shown table stands: its top row and its selection. */
+const place = (page: Page) =>
+  page.evaluate(() => {
+    const table = (globalThis as CheckGlobal).__tychoTable!;
+    return { top: Math.round(table.top), selection: JSON.stringify(table.selection ?? null) };
+  });
+
+/** The shown table brought to `row`, which it selects. */
+async function standAt(page: Page, row: number): Promise<{ top: number; selection: string }> {
+  await command(page, `jump ${row}`);
+  await idle(page);
+  const stands = await place(page);
+  if (stands.top === 0 || stands.selection === 'null') throw new Error(`jump ${row} left the table at ${JSON.stringify(stands)}`);
+  return stands;
+}
+
+/** The running task's own line, in the top bar's list, says its silence. */
+async function saysSilence(page: Page, check: Check): Promise<void> {
+  await page.click('header [data-tasks]');
+  const line = await page.waitForSelector('#tasks [data-task]', { timeout: STEP }).then((at) => at.innerText()).catch(() => '');
+  check('the task says it on its own line', /No answer from DuckDB for \d+ s\. A long build can take that long; if it never answers, restart DuckDB in the Engine tab\./.test(line), line.replace(/\s+/g, ' ') || 'no line');
+  await page.keyboard.press('Escape');
+}
+
+const samePlace = (a: { top: number; selection: string }, b: { top: number; selection: string }) => a.top === b.top && a.selection === b.selection;
+
 async function rest(page: Page, check: Check): Promise<void> {
-  const before = await openFiltered(page);
+  const opened = await openFiltered(page);
+  const stood = await standAt(page, 5000);
+  const before = { rows: opened.rows, entries: await entries(page) };
   await stopWorker(page);
   // Nothing pressed: the bridge's `stopped` is how the app hears it.
   await waitProbe(page, "w.recovery !== 'running'", STEP).catch(() => null);
@@ -321,6 +353,8 @@ async function rest(page: Page, check: Check): Promise<void> {
   const path = carried.slice(carried.indexOf('lose'));
   check('a stop at rest is heard at rest, and every step runs', ['lose', 'mark', 'retry:sent', 'open-file:sent', 'restore:sent', 'recovered'].every((step) => path.includes(step)), path.join(' → '));
   await asItWas(page, check, before);
+  const stands = await place(page);
+  check('the view stands where it stood, its selection kept', samePlace(stands, stood), `${JSON.stringify(stood)} → ${JSON.stringify(stands)}`);
   const after = await entries(page);
   const mark = after.at(-1) ?? '';
   check('the log gains one entry, the rest as they were', after.length === before.entries.length + 1 && before.entries.every((entry, at) => after[at] === entry), `${before.entries.length} → ${after.length}`);
@@ -333,10 +367,38 @@ async function rest(page: Page, check: Check): Promise<void> {
   const table = await page.evaluate(() => (globalThis as CheckGlobal).__tychoTable ?? null);
   const file = (await probe(page))?.rows;
   check('undo still goes back past the stop', table?.rows === file, `${table?.rows} of ${file} rows`);
+  const other = await place(page);
+  check('and other rows start at their top, nothing selected', other.top === 0 && other.selection === 'null', JSON.stringify(other));
+}
+
+/** A sorted view shown as DuckDB stops and a grouping's parked: each stands
+ *  where it stood once its rows are built again. */
+async function stands(page: Page, check: Check): Promise<void> {
+  await openFiltered(page);
+  await command(page, 'group country');
+  await page.waitForFunction(() => (globalThis as CheckGlobal).__tychoViews!.views.length === 2, null, { timeout: STEP });
+  await idle(page);
+  const grouped = await standAt(page, 60);
+  if (!(await page.$('section[aria-label=Views] li'))) await page.click('[data-action=columns]');
+  await showView(page, 0);
+  await idle(page);
+  await command(page, 'sort mass_kg desc');
+  await idle(page);
+  const sorted = await standAt(page, 7000);
+  await stopWorker(page);
+  await waitProbe(page, "w.recovery !== 'running'", STEP).catch(() => null);
+  await recovered(page);
+  const back = await place(page);
+  check('a sorted view stands where it stood', samePlace(back, sorted), `${JSON.stringify(sorted)} → ${JSON.stringify(back)}`);
+  await showView(page, 1);
+  await idle(page);
+  const groups = await place(page);
+  check("a grouping's, built again as it is shown, does too", samePlace(groups, grouped), `${JSON.stringify(grouped)} → ${JSON.stringify(groups)}`);
 }
 
 async function build(page: Page, check: Check): Promise<void> {
   const before = await openFiltered(page);
+  const stood = await standAt(page, 5000);
   await stopAt(page, 'build');
   await command(page, 'sort launch_date desc');
   await waitProbe(page, "w.recovery !== 'running'", STEP).catch(() => null);
@@ -347,6 +409,8 @@ async function build(page: Page, check: Check): Promise<void> {
   check("the step that was running says it failed, in the stop's words", /Couldn't sort: DuckDB stopped while it was built\./.test(sorted), sorted);
   const view = await page.evaluate(() => (globalThis as CheckGlobal).__tychoView ?? null);
   check('it is not run again: the view has no sort', !view?.sort, JSON.stringify(view?.sort ?? null));
+  const back = await place(page);
+  check('the rows it had stand where they stood', samePlace(back, stood), `${JSON.stringify(stood)} → ${JSON.stringify(back)}`);
   const carried = await steps(page);
   const rebuilt = carried.slice(carried.indexOf('lose')).filter((step) => step === 'build').length;
   // The rows' index, built again: never the copy.
@@ -634,23 +698,48 @@ async function restarted(page: Page, check: Check): Promise<void> {
   check('the notice says it started again', w?.notice === 'DuckDB started again.', String(w?.notice));
 }
 
+/** DuckDB's worker answers nothing from here on: the evaluation is left
+ *  pending, and ends with the worker. */
+function hang(page: Page): void {
+  const worker = page.workers().find((worker) => worker.url().startsWith('blob:'));
+  if (!worker) throw new Error(`no DuckDB worker among ${page.workers().length}`);
+  void worker.evaluate(() => {
+    for (;;) {
+      /* spin */
+    }
+  }).catch(() => null);
+}
+
+/** DuckDB hangs as a view is built again after a stop: the haze over it
+ *  says the silence, in place of what it kept, and Restart cures it. */
+async function rewedge(page: Page, check: Check): Promise<void> {
+  await refusable(page);
+  hang(page);
+  await showView(page, 1);
+  const says = /No answer from DuckDB for \d+ s\..*restart DuckDB in the Engine tab\./;
+  await page.waitForFunction((says) => new RegExp(says).test(document.querySelector('[data-task-haze=rebuild]')?.textContent ?? ''), says.source, { timeout: STEP }).catch(() => null);
+  const said = await haze(page);
+  check('the haze of a rebuild says the silence', said?.kind === 'rebuild' && /^Building All rows 2 again/.test(said.text) && says.test(said.text), JSON.stringify(said));
+  await panel(page, 'log', true);
+  await page.getByRole('tab', { name: 'Engine' }).click();
+  await page.click('[data-restart-button]');
+  await page.locator('[data-restart-ask] [data-action=restart-engine]').click();
+  await waitProbe(page, "w.recovery !== 'running'", STEP);
+  await recovered(page);
+  check('and Restart builds it', (await haze(page)) === null, JSON.stringify(await haze(page)));
+}
+
 /** A wedge (13): DuckDB's worker spins and never answers. Nothing restarts
  *  by itself; the Engine tab says the task has gone unanswered (the line
  *  lowered to a second by `?unanswered_ms`), and Restart cures it. */
 async function wedge(page: Page, check: Check): Promise<void> {
   const before = await openFiltered(page);
   await page.getByRole('tab', { name: 'Engine' }).click();
-  const worker = page.workers().find((worker) => worker.url().startsWith('blob:'));
-  if (!worker) throw new Error(`no DuckDB worker among ${page.workers().length}`);
-  // Never answers: the evaluation is left pending, and ends with the worker.
-  void worker.evaluate(() => {
-    for (;;) {
-      /* spin */
-    }
-  }).catch(() => null);
+  hang(page);
   await command(page, 'sort launch_date desc');
   const line = await page.waitForSelector('[data-unanswered]', { timeout: STEP }).then((at) => at.innerText()).catch(() => '');
   check('the tab says the task has gone unanswered', /^The sort by launch_date has had no answer for \d+ s\./.test(line.trim()), line.trim() || 'no line');
+  await saysSilence(page, check);
   check('nothing restarts by itself', (await probe(page))?.recovery === 'running', String((await probe(page))?.recovery));
   await page.click('[data-restart-button]');
   await page.locator('[data-restart-ask] [data-action=restart-engine]').click();
@@ -822,6 +911,7 @@ async function silence(page: Page, check: Check): Promise<void> {
   await command(page, 'sort full_name');
   const line = await page.waitForSelector('[data-unanswered]', { timeout: STEP }).then((at) => at.innerText()).catch(() => '');
   check('the tab says how long the task has gone unanswered', /^The sort by full_name has had no answer for \d+ s\. A long build can take that long; if it never answers, restart DuckDB\.$/.test(line.trim()), line.trim() || 'no line');
+  await saysSilence(page, check);
   await idle(page);
   check('and goes when it answers', (await page.locator('[data-unanswered]').count()) === 0, 'gone');
 }
@@ -947,6 +1037,7 @@ async function timeReloads(page: Page, file: string): Promise<string> {
 const SCENARIOS: { name: string; run: (page: Page, check: Check) => Promise<void>; params?: Record<string, string> }[] = [
   { name: 'rest', run: rest },
   { name: 'build', run: build },
+  { name: 'stands', run: stands },
   { name: 'starting', run: second('retry:sent', 'Starting', 'open-file') },
   { name: 'opening', run: second('open-file:sent', 'Opening', 'restore') },
   { name: 'restoring', run: second('restore:sent', 'Restoring', 'recovered') },
@@ -957,6 +1048,7 @@ const SCENARIOS: { name: string; run: (page: Page, check: Check) => Promise<void
   { name: 'restart', run: restart },
   { name: 'restarted', run: restarted },
   { name: 'wedge', run: wedge, params: { unanswered_ms: '1000' } },
+  { name: 'rewedge', run: rewedge, params: { unanswered_ms: '1000' } },
   { name: 'refused', run: refused },
   { name: 'typing', run: typing },
   { name: 'pivot', run: pivot },

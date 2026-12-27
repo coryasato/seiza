@@ -144,6 +144,9 @@ pub struct Task {
     /// What it reads, where its kind's own words don't say it (an export's
     /// file and size: `crate::export::task_reads`).
     pub reads: Option<String>,
+    /// When that line last changed, in ms from `timeOrigin`: bytes moving
+    /// on it speak for a task DuckDB hasn't answered yet.
+    pub moved: Option<f64>,
     /// What it would fetch of a remote file, asked before it starts; none
     /// once allowed, and for any task under the line.
     pub asks: Option<Asks>,
@@ -203,6 +206,16 @@ pub struct AskRef {
     pub bytes: u64,
 }
 
+/// A task running that DuckDB has long not answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Silent {
+    id: TaskId,
+    /// For how long.
+    seconds: u32,
+    /// Nothing on its own line has moved for long either.
+    still: bool,
+}
+
 /// The queue: the running task first, then the waiting, in the order
 /// asked.
 #[derive(Debug, Clone, Default)]
@@ -210,6 +223,8 @@ pub struct Tasks {
     list: Vec<Task>,
     next: TaskId,
     revision: u64,
+    /// The task running with no answer for long ([`Tasks::set_silent`]).
+    silent: Option<Silent>,
     /// The page's copy, as last written, and the revision it was written
     /// at (`written`).
     written: std::cell::RefCell<Option<(u64, Written)>>,
@@ -274,6 +289,7 @@ impl Tasks {
             table: None,
             progress: None,
             reads: None,
+            moved: None,
             asks: None,
             past_stop: false,
         });
@@ -322,15 +338,68 @@ impl Tasks {
     }
 
     /// Task `id`'s progress and its line under its name, as it writes
-    /// (an export's, `Kind::Export`).
-    pub fn set_progress(&mut self, id: TaskId, progress: Option<Progress>, reads: String) {
+    /// (an export's, `Kind::Export`) or fetches; `now` in ms from
+    /// `timeOrigin`.
+    pub fn set_progress(
+        &mut self,
+        id: TaskId,
+        progress: Option<Progress>,
+        reads: String,
+        now: f64,
+    ) {
         if let Some(task) = self.list.iter_mut().find(|task| task.id == id)
             && (task.progress != progress || task.reads.as_deref() != Some(reads.as_str()))
         {
             task.progress = progress;
             task.reads = Some(reads);
+            task.moved = Some(now);
+            if let Some(silent) = self.silent.as_mut().filter(|silent| silent.id == id) {
+                silent.still = false;
+            }
             self.revision += 1;
         }
+    }
+
+    /// Task `id`, if it runs, has had no answer from DuckDB since it
+    /// started, at `now` in ms from `timeOrigin`: counted once that is
+    /// `long` ms (`crate::recovery::UNANSWERED_MS`). Its own line says so
+    /// where nothing on it has moved for as long either. Whether it runs.
+    pub fn set_silent(&mut self, id: TaskId, now: f64, long: f64) -> bool {
+        let Some(task) = self.running().filter(|task| task.id == id) else {
+            return false;
+        };
+        let Some(started) = task.started else {
+            return false;
+        };
+        let silent = (now - started >= long).then(|| Silent {
+            id,
+            seconds: ((now - started) / 1000.0) as u32,
+            // Saving is the browser's, not DuckDB's.
+            still: !task.past_stop && now - task.moved.unwrap_or(started) >= long,
+        });
+        if silent.is_some() && self.silent != silent {
+            self.silent = silent;
+            self.revision += 1;
+        }
+        true
+    }
+
+    /// The task running that has long had no answer, and for how many
+    /// seconds.
+    pub fn silent(&self) -> Option<(&Task, u32)> {
+        let silent = self.silent?;
+        let task = self.running().filter(|task| task.id == silent.id)?;
+        Some((task, silent.seconds))
+    }
+
+    /// The task whose own line says its silence, nothing on it moving, and
+    /// the line.
+    pub fn silence(&self) -> Option<(&Task, String)> {
+        let (task, seconds) = self.silent()?;
+        self.silent?.still.then(|| {
+            let line = crate::recovery::words::silent(seconds, task.stopping);
+            (task, line)
+        })
     }
 
     /// Task `id`, running, is past its Stop (an export saving): its Stop
@@ -517,6 +586,7 @@ impl Tasks {
                 task.noun.clone()
             }
         });
+        let silence = self.silence().map(|(task, line)| (task.id, line));
         self.list
             .iter()
             .map(|task| TaskFacts {
@@ -534,11 +604,12 @@ impl Tasks {
                     (Some(noun), None) => Some(format!("Waiting for {noun}.")),
                     (None, None) => Some("Waiting its turn.".into()),
                 },
-                reads: match (&task.reads, &task.asks, task.stopping) {
-                    (_, _, true) => STOPPING.into(),
-                    (_, Some(asks), false) => asks.line.clone(),
-                    (Some(reads), None, false) => reads.clone(),
-                    (None, None, false) => reads(task.kind, task.rows),
+                reads: match (&silence, &task.reads, &task.asks, task.stopping) {
+                    (Some((id, line)), ..) if *id == task.id => line.clone(),
+                    (_, _, _, true) => STOPPING.into(),
+                    (_, _, Some(asks), false) => asks.line.clone(),
+                    (_, Some(reads), None, false) => reads.clone(),
+                    (_, None, None, false) => reads(task.kind, task.rows),
                 },
                 progress: task.progress.filter(|_| !task.stopping),
                 asks: task.asks.as_ref().map(|asks| asks.button.clone()),
@@ -1033,6 +1104,77 @@ mod tests {
     }
 
     #[test]
+    fn a_task_long_unanswered_says_so_on_its_own_line() {
+        const LONG: f64 = 60_000.0;
+        let mut tasks = Tasks::default();
+        let (a, _) = add(&mut tasks, Kind::Sort, 1, "the sort by mass");
+        let (b, _) = add(&mut tasks, Kind::Sort, 2, "the sort by name");
+        // One that waits has asked DuckDB nothing.
+        assert!(!tasks.set_silent(a, 60_000.0, LONG));
+        tasks.start_next(1_000.0);
+        let before = tasks.revision();
+        assert!(!tasks.set_silent(b, 61_000.0, LONG));
+        assert!(tasks.set_silent(a, 60_999.0, LONG), "it runs");
+        assert!(tasks.silent().is_none(), "not long yet");
+        assert_eq!(tasks.revision(), before);
+        tasks.set_silent(a, 61_000.0, LONG);
+        assert!(
+            tasks.revision() > before,
+            "the page's copy is written again"
+        );
+        let said = tasks.revision();
+        tasks.set_silent(a, 61_400.0, LONG);
+        assert_eq!(tasks.revision(), said, "the same second says nothing new");
+        assert_eq!(
+            tasks.silent().map(|(task, for_)| (task.id, for_)),
+            Some((a, 60))
+        );
+        assert_eq!(tasks.silence().map(|(task, _)| task.id), Some(a));
+        let facts = tasks.facts();
+        assert!(
+            facts[0]
+                .reads
+                .starts_with("No answer from DuckDB for 60 s.")
+        );
+        assert!(facts[1].reads.starts_with("Copies the 10 rows"));
+        // Stopped, and still nothing.
+        tasks.stop(a);
+        assert!(tasks.facts()[0].reads.starts_with("Stopped, and DuckDB"));
+        // The next one's silence is its own.
+        tasks.remove(a);
+        tasks.start_next(70_000.0);
+        assert!(tasks.silent().is_none() && tasks.silence().is_none());
+        assert!(tasks.facts()[0].reads.starts_with("Copies the 10 rows"));
+    }
+
+    #[test]
+    fn a_line_that_moves_speaks_for_a_silent_task_until_it_stops_moving() {
+        const LONG: f64 = 60_000.0;
+        let line = |tasks: &Tasks| tasks.facts()[0].reads.clone();
+        let mut tasks = Tasks::default();
+        let (a, _) = add(&mut tasks, Kind::Export, 1, "the export of x.csv");
+        tasks.start_next(0.0);
+        tasks.set_progress(a, None, "3 MB so far".into(), 50_000.0);
+        tasks.set_silent(a, 60_000.0, LONG);
+        assert_eq!(line(&tasks), "3 MB so far");
+        assert!(tasks.silent().is_some(), "the Engine tab says it");
+        assert!(tasks.silence().is_none());
+        // The same line again is no move.
+        tasks.set_progress(a, None, "3 MB so far".into(), 100_000.0);
+        tasks.set_silent(a, 109_000.0, LONG);
+        assert_eq!(line(&tasks), "3 MB so far");
+        tasks.set_silent(a, 110_000.0, LONG);
+        assert!(line(&tasks).starts_with("No answer from DuckDB for 110 s."));
+        // It moves again: its line is back at once.
+        tasks.set_progress(a, None, "4 MB so far".into(), 110_500.0);
+        assert_eq!(line(&tasks), "4 MB so far");
+        // Saving, it waits for the browser, not DuckDB.
+        tasks.past_stop(a);
+        tasks.set_silent(a, 300_000.0, LONG);
+        assert_eq!(line(&tasks), "4 MB so far");
+    }
+
+    #[test]
     fn a_task_asking_first_waits_for_its_press_and_the_rest_go_ahead() {
         let mut tasks = Tasks::default();
         let (a, _) = add(&mut tasks, Kind::Filter, 1, "by size");
@@ -1174,6 +1316,7 @@ mod tests {
                 whole: 8_000_000,
             }),
             "Writes gcat-all-rows.csv · 3.4 of about 8 MB".into(),
+            0.0,
         );
         assert!(tasks.revision() > revision);
         let facts = tasks.facts();
@@ -1197,6 +1340,7 @@ mod tests {
                 whole: 8_000_000,
             }),
             "Writes gcat-all-rows.csv · 3.4 of about 8 MB".into(),
+            0.0,
         );
         assert_eq!(tasks.revision(), revision);
         // Past DuckDB, saving, it has no Stop, and still holds the queue;

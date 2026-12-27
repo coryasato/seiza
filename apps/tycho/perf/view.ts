@@ -14,7 +14,9 @@
 //    column is text and keeps its place, its width, and the pin. The view
 //    must still have the number type when the arrangement is done, or the
 //    run proves nothing and fails. The edge is dragged once the row count
-//    has passed the gutter's last widening (`GUTTER_SETTLED`).
+//    has passed the gutter's last widening (`GUTTER_SETTLED`). Another
+//    column's edge is held as the widening lands, dragged on, and released:
+//    its width is the release's.
 //
 // Every press waits until its point is the table's canvas (`hoverCanvas`):
 // the view is published before the page's frame leaves the first screen.
@@ -408,7 +410,26 @@ async function csvRun(page: Page, csv: string): Promise<Outcome[]> {
     detail: `${first?.name} first, a ${first?.type} (code a ${codeType} at the open) at ${first?.width ?? 'its kind\'s'} px, the load ${ingest} at ${arranged?.source.rows} rows`,
   });
 
+  // `name`'s edge, held as the widening chunk gives the table its columns
+  // again: the drag goes on, and its release is the view's width.
+  const l = await layout(page);
+  const held = l.columns[2]!;
+  const band = { x: l.left + held.x + held.width - 0.5, y: headerY(l) };
+  await hoverCanvas(page, band);
+  await page.mouse.down();
+  await page.mouse.move(band.x + WIDER / 2, band.y, { steps: DRAG_MOVES });
+  const holding = await page.evaluate(() => (globalThis as CheckGlobal).__tychoView?.columns[0]?.type ?? null);
+
   await page.waitForFunction(() => (globalThis as CheckGlobal).__tychoWorkbench?.ingest !== 'loading', undefined, { timeout: TIMEOUT });
+  await viewWhere(page, "v.columns[0].type === 'VARCHAR'");
+  await page.mouse.move(band.x + WIDER, band.y, { steps: DRAG_MOVES });
+  await page.mouse.up();
+  const dragged = (await viewWhere(page, 'v.columns[2].width !== undefined'))?.columns[2];
+  outcomes.push({
+    what: 'an edge held as a column widened is where it was released',
+    ok: holding === codeType && dragged?.name === 'name' && dragged.width !== undefined && Math.abs(dragged.width - (held.width + WIDER)) <= 1,
+    detail: `held while code was a ${holding}; ${dragged?.name} from ${held.width} to ${dragged?.width ?? 'its kind\'s'} px`,
+  });
   const done = await viewWhere(page, "v.columns.some((column) => column.name === 'code' && column.type === 'VARCHAR')");
   const code = done?.columns[0];
   outcomes.push({

@@ -1300,7 +1300,10 @@ impl<D: TallTableDelegate> TallTableState<D> {
     ///
     /// With `resize`, the widths are what `columns` set
     /// (`TallTableColumn::width`): a host keeping widths passes them back.
-    /// A column drag in progress ends, with no event.
+    /// A column drag in progress carries on where its column is still at its
+    /// index under its name, with a band: at the width under the pointer,
+    /// over the width `columns` set, reported at its release as ever.
+    /// Otherwise it ends, with no event.
     ///
     /// With `select`, the selection is cleared (a host keeping it calls
     /// `set_selection` after). With `copy`, a copy running is cancelled.
@@ -1347,6 +1350,8 @@ impl<D: TallTableDelegate> TallTableState<D> {
             self.forget_pressed_icon();
             columns
         };
+        #[cfg(feature = "resize")]
+        let held = self.held_resize();
         self.column_info = columns;
         // A suffix the glyphs didn't shape: read them again at the next
         // render, which lays the columns out by it (`format`).
@@ -1359,15 +1364,15 @@ impl<D: TallTableDelegate> TallTableState<D> {
         #[cfg(feature = "format")]
         self.reset_as_written();
         #[cfg(feature = "resize")]
-        {
-            self.resizing = None;
-        }
+        let moved = self.carry_resize(held);
         #[cfg(feature = "select")]
         self.clear_selection_for_columns(cx);
         #[cfg(feature = "sort")]
         self.keep_sort(sorted, cx);
         // The count is kept, the run computed over the new columns (`pin`).
         self.lay_out(cx);
+        #[cfg(feature = "resize")]
+        self.rebase_resize(moved);
         // The order reset (`reorder`), after `lay_out`'s `Pinned`, as a
         // move's.
         #[cfg(feature = "reorder")]

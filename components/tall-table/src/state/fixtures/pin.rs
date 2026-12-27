@@ -683,6 +683,63 @@ mod resize {
         assert_eq!(*sheet.pinned.borrow(), vec![2]);
     }
 
+    /// New columns under a held drag, the other pinned one wider: the drag
+    /// stops at the half as it is now, so the release still unpins nothing.
+    #[gpui_kit::test]
+    fn new_columns_mid_drag_move_the_stop(cx: &mut TestAppContext) {
+        let mut sheet = Sheet::open(cx, 1440., 30, 2);
+        let half = sheet.read(|table| table.cells_width()) / 2.0;
+        let edge = sheet.header_at(240.0 - 0.5);
+        sheet.press(edge);
+        sheet.drag_to(edge + point(px(10.), px(0.)));
+        let mut columns = super::columns(30);
+        columns[0] = columns[0].clone().width(px(300.));
+        sheet.update(|table, cx| table.set_columns(columns, cx));
+        assert_eq!(sheet.read(|table| table.columns[1].width), 130.0);
+        sheet.drag_to(edge + point(px(5000.), px(0.)));
+        assert_eq!(sheet.read(|table| table.columns[1].width), half - 300.0);
+        sheet.release(edge + point(px(5000.), px(0.)));
+        assert_eq!(sheet.read(|table| table.pinned_in_effect()), 2);
+        assert_eq!(*sheet.pinned.borrow(), vec![2]);
+    }
+
+    /// Already dragged past that stop as the new columns come, the column
+    /// is brought in to it at once: released with no further move, the run
+    /// holds.
+    #[gpui_kit::test]
+    fn new_columns_mid_drag_bring_a_wide_one_in(cx: &mut TestAppContext) {
+        let mut sheet = Sheet::open(cx, 1440., 30, 2);
+        let half = sheet.read(|table| table.cells_width()) / 2.0;
+        let edge = sheet.header_at(240.0 - 0.5);
+        let far = edge + point(px(5000.), px(0.));
+        sheet.press(edge);
+        sheet.drag_to(far);
+        let mut columns = super::columns(30);
+        columns[0] = columns[0].clone().width(px(300.));
+        sheet.update(|table, cx| table.set_columns(columns, cx));
+        assert_eq!(sheet.read(|table| table.columns[1].width), half - 300.0);
+        sheet.release(far);
+        assert_eq!(sheet.read(|table| table.pinned_in_effect()), 2);
+        assert_eq!(*sheet.pinned.borrow(), vec![2]);
+    }
+
+    /// The other pinned column alone past the half: the held one is never
+    /// made narrower than it was for it, and the release unpins.
+    #[gpui_kit::test]
+    fn new_columns_past_the_half_leave_the_held_width(cx: &mut TestAppContext) {
+        let mut sheet = Sheet::open(cx, 1440., 30, 2);
+        let edge = sheet.header_at(240.0 - 0.5);
+        sheet.press(edge);
+        let mut columns = super::columns(30);
+        columns[0] = columns[0].clone().width(px(1190.));
+        columns[1] = columns[1].clone().width(px(1190.));
+        sheet.update(|table, cx| table.set_columns(columns, cx));
+        sheet.drag_to(edge + point(px(50.), px(0.)));
+        assert_eq!(sheet.read(|table| table.columns[1].width), 1190.0);
+        sheet.release(edge + point(px(50.), px(0.)));
+        assert_eq!(sheet.read(|table| table.pinned_in_effect()), 0);
+    }
+
     #[gpui_kit::test]
     fn a_view_narrowed_during_a_drag_holds_the_run(cx: &mut TestAppContext) {
         let mut sheet = Sheet::open(cx, 1440., 30, 2);
