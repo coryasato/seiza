@@ -152,7 +152,8 @@
 //!   visitor asked for isn't reported yet.
 //! - **It answered after all** ([`Event::Answered`], a step of the start):
 //!   silent no longer, the answer taken as any. So it is at Ready, at
-//!   Unstarted, and at a stop.
+//!   Unstarted, and at a stop. Unstarted also forgets a press whose stop
+//!   isn't reported: the start failed first, so there was none to stop.
 //! - **Retry** ([`Event::Retry`], the status bar's). On a start gone
 //!   silent, a stop the visitor makes, as Restart's
 //!   ([`Effect::StopEngine`]), with nothing to ask first; the silence ends
@@ -423,6 +424,12 @@ impl Recovery {
         &self.state
     }
 
+    /// A press's stop isn't reported yet, for the model's test.
+    #[cfg(test)]
+    pub(crate) fn pressed(&self) -> bool {
+        self.pressed.is_some()
+    }
+
     /// The engine's start has gone silent: Retry stops it and starts
     /// another.
     pub fn silent(&self) -> bool {
@@ -459,6 +466,11 @@ impl Recovery {
             Event::Answered | Event::Ready | Event::Unstarted | Event::Stopped { .. }
         ) {
             self.silent = false;
+        }
+        // The start failed as it was pressed: no stop of it is reported, so
+        // the press ends here, or it would claim the next start's stop.
+        if matches!(event, Event::Unstarted) {
+            self.pressed = None;
         }
         self.state = match (state, event) {
             // The engine stopped.

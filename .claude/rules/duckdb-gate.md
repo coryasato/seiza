@@ -24,6 +24,7 @@ Where the engine is checked by itself, in a browser. This rule loads when a file
 ## Gotchas
 
 - **A worker script that doesn't parse fails with a message in Chromium alone** ("Uncaught SyntaxError: …"); Firefox and WebKit fire `error` with none, so the load fails as "DuckDB's worker failed to load". And DuckDB-Wasm logs a failed worker itself ("error in duckdb worker"), which the `broken` case expects.
-- **DuckDB sends an untyped `NULL` as an int32 column,** so the Arrow reader's `null` type isn't reached from SQL.
+- **A test of a memory limit is a query the spill would save.** A sorted copy of 3 million rows is refused at 128 MB with the spill off and finishes with it on; a `GROUP BY` of 3 million is refused either way, and proves nothing.
+- **What a failed read answers next is chance** (three wordings of Thrift's, by what lay in the heap): the `unread` case takes any, and holds that the client calls it a read failure (`readFailure` on the host's rejections).
 - **Firefox logs a worker's uncaught error as an object,** which Playwright prints as `JSHandle@object`: expected in the cases that throw in the worker, and only before their retry.
 - **The Trusted Types control fails in all three browsers** (Chromium, Firefox, and WebKit each refuse the worker's address under the policy without `?trusted`); a browser without Trusted Types would pass it saying so.

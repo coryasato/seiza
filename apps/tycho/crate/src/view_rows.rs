@@ -799,6 +799,9 @@ pub struct ViewRows<Q, R: Runner> {
     tables: Rc<Cell<u32>>,
     next_request: u64,
     requests: Requests<R::Id>,
+    /// A read was refused since the source's name was set
+    /// ([`ViewRows::refused`]).
+    refused: Rc<Cell<bool>>,
     listener: Option<Listener>,
     turns: Option<TurnListener>,
 }
@@ -857,6 +860,7 @@ impl<Q: RowSource + Clone + 'static, R: Runner> ViewRows<Q, R> {
             tables: Rc::new(Cell::new(0)),
             next_request: 0,
             requests: Rc::default(),
+            refused: Rc::default(),
             listener: None,
             turns: None,
         }
@@ -913,6 +917,19 @@ impl<Q: RowSource + Clone + 'static, R: Runner> ViewRows<Q, R> {
     /// What a page reads in place of some columns ([`ViewRows::set_texts`]).
     pub fn texts(&self) -> Option<&str> {
         self.texts.as_deref()
+    }
+
+    /// Whether a read under the source's present name was refused: its
+    /// host's failure, or a dropped file the browser can't read. What the
+    /// next reads of that name say may be the refusal's, not the file's
+    /// (`crate::register_again`).
+    pub fn refused(&self) -> bool {
+        self.refused.get()
+    }
+
+    /// The source has a new name: nothing was refused under it yet.
+    pub fn named_again(&self) {
+        self.refused.set(false);
     }
 
     /// For a source that changes (a CSV growing, a file registered again):
@@ -1084,6 +1101,7 @@ impl<Q: RowSource + Clone + 'static, R: Runner> ViewRows<Q, R> {
         self.copies.forget();
         self.set_order(None);
         self.filter = None;
+        self.named_again();
     }
 
     /// Reads the view's rows `rows` as a page does, outside the table (a
@@ -1197,6 +1215,7 @@ impl<Q: RowSource + Clone + 'static, R: Runner> ViewRows<Q, R> {
         let reader = Reader {
             runner: self.runner.clone(),
             request,
+            refused: self.refused.clone(),
         };
         // Written now: the source may change before the read is sent.
         let texts = self
@@ -1981,6 +2000,8 @@ type Write = Box<dyn FnOnce(&str) -> String>;
 struct Reader<R: Runner> {
     runner: R,
     request: Rc<Request<R::Id>>,
+    /// The view's own ([`ViewRows::refused`]).
+    refused: Rc<Cell<bool>>,
 }
 
 impl<R: Runner> Reader<R> {
@@ -1992,7 +2013,12 @@ impl<R: Runner> Reader<R> {
         self.request.sent.set(Some(id));
         let answer = answer.await;
         self.request.sent.set(None);
-        answer.map_err(page_error)
+        answer.map_err(|error| {
+            if error.is_read_failure() && !error.is_misread() {
+                self.refused.set(true);
+            }
+            page_error(error)
+        })
     }
 }
 
@@ -2062,6 +2088,7 @@ fn uncopied<R: Runner>(runner: R, readers: Readers) -> Uncopied {
                 cancelled: Cell::new(false),
                 sent: Cell::new(None),
             }),
+            refused: Rc::default(),
         };
         Box::pin(async move {
             let (kind, numbered) = from?;
@@ -2152,6 +2179,7 @@ impl<Q: RowSource + Clone, R: Runner> TallTableDelegate for ViewRows<Q, R> {
         let reader = Reader {
             runner: self.runner.clone(),
             request,
+            refused: self.refused.clone(),
         };
         let kind = self.kind();
         let gate = self.order.as_ref().map(|order| order.copy.gate.clone());
@@ -4715,6 +4743,29 @@ mod tests {
                 .iter()
                 .all(|sql| !sql.starts_with("DROP") && !sql.contains("view.v1"))
         );
+    }
+
+    #[gpui_kit::test]
+    fn a_read_refused_is_kept_till_the_source_is_named_again(cx: &mut TestAppContext) {
+        let fake = Fake::default();
+        let mut view = view(&fake);
+        let mut fails = |words: &str| {
+            fake.answer("PAGE", Err(EngineError::Engine(words.into())));
+            let page = cx.update(|cx| view.load_page(0..10, cx).1);
+            let Err(PageError::Failed { read_failure, .. }) = block_on(page) else {
+                panic!("the page is read: {words}");
+            };
+            (read_failure, view.refused())
+        };
+        const MISREAD: &str = "Invalid Error: don't know what type: ";
+        assert_eq!(fails("Binder Error: no column"), (false, false));
+        // The file's own bytes, as far as this name says.
+        assert_eq!(fails(MISREAD), (true, false));
+        assert_eq!(fails("Error: Range request for http://x"), (true, true));
+        // The refusal's, from then on.
+        assert_eq!(fails(MISREAD), (true, true));
+        view.named_again();
+        assert!(!view.refused());
     }
 
     #[gpui_kit::test]

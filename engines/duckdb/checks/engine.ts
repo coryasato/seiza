@@ -13,7 +13,14 @@
 //   text; a result of several batches; a failed query in DuckDB's words; a
 //   background query; a long query stopped within 200 ms of its cancel and
 //   a query after it; an answer dropped unanswered (its query canceled, by
-//   its id), and one kept (it runs).
+//   its id), and one kept (it runs); and nothing of DuckDB's in the
+//   origin's private file system (`opfs` disabled; Chromium and Firefox).
+// - memory: under a small `memory_limit`, a query that needs more is refused
+//   as out of memory, never spilled (`spill` off), and the engine goes on.
+// - unread: a URL whose host fails one range read: the query refused as a
+//   read failure (`EngineError::is_read_failure`); the host well again, the
+//   same name refused still, in Thrift's words, a read failure too; and the
+//   address registered under a new name reads.
 // - files: a Parquet file written by a `COPY` and read out (`readFile`),
 //   dropped (`dropFile`: then no longer read out), a name DuckDB doesn't
 //   hold dropped without an error; its bytes registered as a dropped `File`
@@ -38,6 +45,9 @@
 //   the function made: one stop again, no engine started before the retry.
 // - chunk: the engine's chunk refused: `Failed`, the client down and
 //   refusing calls without reaching the bridge; let through, a retry loads.
+// - unable: a browser without wasm exceptions (`WebAssembly.validate` made to
+//   refuse the module DuckDB-Wasm tries them with): `Failed` in words that
+//   name the browser, no worker made, and the same after a retry.
 // - stopped: the worker throws with nothing in flight: Rust hears at its
 //   next call (refused as stopped), one stop reported, no engine started
 //   until the retry.
@@ -106,6 +116,8 @@ const FIRST_FRAME_MARK = 'gpui:first-frame';
 const ENGINE_CHUNK = /\/assets\/engine-[\w-]+\.js(\?|$)/;
 /** Cancel must stop a query within this long, as Tycho's self-test holds it. */
 const CANCEL_BUDGET_MS = 200;
+/** What a browser without wasm exceptions is told (`engine.ts`). */
+const UNABLE = "This browser can't run DuckDB: it has no WebAssembly exception handling";
 const LONG_SQL = 'SELECT count(*) FROM range(10000000000)';
 
 // --- The server -----------------------------------------------------------
@@ -120,6 +132,8 @@ interface DataRequest {
 /** Files the cases put up, by name, and every request of them. */
 const data = new Map<string, Uint8Array>();
 const dataLog: DataRequest[] = [];
+/** Files whose ranged `GET`s are answered 503, their `HEAD`s as ever. */
+const unread = new Set<string>();
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -147,6 +161,11 @@ function serveData(req: IncomingMessage, res: ServerResponse, name: string): voi
     entry.status = 200;
     res.writeHead(200, { ...headers, 'Content-Length': bytes.length });
     res.end(req.method === 'HEAD' ? undefined : bytes);
+    return;
+  }
+  if (req.method === 'GET' && unread.has(name)) {
+    entry.status = 503;
+    res.writeHead(503).end();
     return;
   }
   const first = Number(range[1]);
@@ -211,7 +230,7 @@ interface Answered {
   rows: string[][];
 }
 
-type Refused = { refused: string; message: string };
+type Refused = { refused: string; message: string; readFailure?: boolean };
 
 type HostGlobal = {
   __duckdbHost?: {
@@ -239,6 +258,8 @@ type HostGlobal = {
   __duckdbHostSlices?: number;
   /** Error events the page's workers have dispatched (`countWorkerErrors`). */
   __checkWorkerErrors?: number;
+  /** Times the page was asked whether it has wasm exceptions (`takeExceptions`). */
+  __checkExceptionsAsked?: number;
   /** Bytes a case keeps on the page between steps. */
   __checkBytes?: Uint8Array;
 };
@@ -303,11 +324,13 @@ const ask = (page: Page, sql: string, background = false): Promise<Answered | Re
       try {
         return await (globalThis as HostGlobal).__duckdbHost!.query(sql, background).answer;
       } catch (error) {
-        return { refused: error instanceof Error ? error.name : 'unknown', message: error instanceof Error ? error.message : String(error) };
+        return { refused: error instanceof Error ? error.name : 'unknown', message: error instanceof Error ? error.message : String(error), readFailure: (error as { readFailure?: boolean } | null)?.readFailure };
       }
     },
     { sql, background },
   );
+
+const browserName = (page: Page) => page.context().browser()?.browserType().name();
 
 const cells = (answer: Answered | Refused): string => ('refused' in answer ? `${answer.refused}: ${answer.message.split('\n')[0]}` : answer.rows.map((row) => row.join(', ')).join(' | '));
 
@@ -406,8 +429,8 @@ async function throwInWorker(page: Page): Promise<void> {
 /** A row of every type the Arrow reader reads (each width and unit), then
  *  the ones it names without reading. `[column SQL, Arrow type, text]`. */
 const TYPES: [string, string, string][] = [
-  // DuckDB sends an untyped NULL as an int32 column.
-  ['NULL AS n', 'int32', 'NULL'],
+  // DuckDB sends an untyped NULL as Arrow's null type.
+  ['NULL AS n', 'null', 'NULL'],
   ['true AS b', 'bool', 'true'],
   ['-8::TINYINT AS i8', 'int8', '-8'],
   ['-300::SMALLINT AS i16', 'int16', '-300'],
@@ -538,6 +561,44 @@ async function startCase(page: Page): Promise<Outcome[]> {
   const keptCancel = after.some((call) => call.call === 'cancel' && call.id === kept.id);
   outcomes.push({ what: 'a kept answer dropped runs its query', ok: kept.outcome === 'ok' && !keptCancel, detail: `query ${kept.id}: ${kept.outcome}; ${keptCancel ? 'a cancel sent' : 'no cancel sent'}` });
   outcomes.push(await fortyTwo(page, 'a query after both answers'));
+  outcomes.push(await nothingStored(page));
+  return outcomes;
+}
+
+/** What the origin's private file system holds: nothing, on an origin of
+ *  this script's own, unless DuckDB mounted it (`opfs`). */
+async function nothingStored(page: Page): Promise<Outcome> {
+  if (browserName(page) === 'webkit') return { what: 'nothing of DuckDB\'s in the origin\'s storage: not in WebKit (a Playwright context is a private window with no storage)', ok: true, detail: 'left out' };
+  const held = await page.evaluate(async () => {
+    const names: string[] = [];
+    const walk = async (directory: FileSystemDirectoryHandle, under: string): Promise<void> => {
+      // `values()` is missing from this project's DOM types.
+      for await (const entry of (directory as unknown as { values(): AsyncIterable<FileSystemHandle> }).values()) {
+        names.push(`${under}${entry.name}`);
+        if (entry.kind === 'directory') await walk(entry as FileSystemDirectoryHandle, `${under}${entry.name}/`);
+      }
+    };
+    await walk(await navigator.storage.getDirectory(), '');
+    return names;
+  });
+  return { what: 'nothing of DuckDB\'s in the origin\'s storage', ok: held.length === 0, detail: held.join(', ') || 'empty' };
+}
+
+/** A sorted copy that 128 MB doesn't hold and 512 MB does; with the spill
+ *  on, 128 MB is enough. (A `GROUP BY` of 3 million is no test of it: its
+ *  hash table is refused at 128 MB either way.) */
+const SORTED_COPY = 'CREATE TABLE sorted AS SELECT i, hash(i) AS h FROM range(3000000) t(i) ORDER BY h';
+
+async function memoryCase(page: Page): Promise<Outcome[]> {
+  const outcomes: Outcome[] = [];
+  await waitEvent(page, 'ParquetReady');
+  const limited = await ask(page, "SET GLOBAL memory_limit = '128MB'");
+  outcomes.push({ what: 'the memory limit is set small', ok: !('refused' in limited), detail: 'refused' in limited ? cells(limited) : '128 MB' });
+  outcomes.push(await refuses(page, 'a query over it is refused as out of memory, never spilled', SORTED_COPY, 'Engine', /Out of Memory/));
+  outcomes.push(await fortyTwo(page, 'the engine goes on'));
+  // The control: with room it answers, so the refusal was the limit's.
+  await ask(page, "SET GLOBAL memory_limit = '512MB'");
+  outcomes.push(await reads(page, 'the control: with room, the same query answers', SORTED_COPY, ['3000000']));
   return outcomes;
 }
 
@@ -549,7 +610,7 @@ const TALLIED = [String(ROWS), SUM, 'row 999'];
 
 /** Writes the rows to `name` with a `COPY`, reads the file out, and keeps
  *  its bytes on the page: `{ size, magic }`, or the refusal. */
-const writeAndReadOut = (page: Page, name: string): Promise<{ size: number; magic: string } | Refused> =>
+const writeAndReadOut = (page: Page, name: string, sql = ROWS_SQL): Promise<{ size: number; magic: string } | Refused> =>
   page.evaluate(
     async ({ name, sql }) => {
       const g = globalThis as HostGlobal;
@@ -564,7 +625,7 @@ const writeAndReadOut = (page: Page, name: string): Promise<{ size: number; magi
         return { refused: error instanceof Error ? error.name : 'unknown', message: error instanceof Error ? error.message : String(error) };
       }
     },
-    { name, sql: ROWS_SQL },
+    { name, sql },
   );
 
 /** A host call that answers nothing: `ok`, or its refusal. */
@@ -579,6 +640,24 @@ const tried = (page: Page, call: 'dropFile' | 'readFile', name: string) =>
       }
     },
     { call, name },
+  );
+
+/** Puts the page's kept bytes up on this script's server as `name`. */
+async function putUp(page: Page, name: string): Promise<void> {
+  data.set(name, Uint8Array.from(await page.evaluate(() => Array.from((globalThis as HostGlobal).__checkBytes!))));
+}
+
+/** Registers the file put up as `path` as `name`, by its URL. */
+const registerUrl = (page: Page, name: string, path: string) =>
+  page.evaluate(
+    async ({ name, path }) => {
+      try {
+        return await (globalThis as HostGlobal).__duckdbHost!.register(name, new URL(`/data/${path}`, location.href).href);
+      } catch (error) {
+        return { refused: error instanceof Error ? error.name : 'unknown', message: error instanceof Error ? error.message : String(error) };
+      }
+    },
+    { name, path },
   );
 
 /** Registers the page's kept bytes as a dropped `File`. */
@@ -614,15 +693,9 @@ async function filesCase(page: Page): Promise<Outcome[]> {
   outcomes.push(await reads(page, 'the dropped File reads', TALLY('dropped.parquet'), TALLIED));
 
   // By its URL: the bytes put up on this script's server.
-  data.set('made.parquet', Uint8Array.from(await page.evaluate(() => Array.from((globalThis as HostGlobal).__checkBytes!))));
+  await putUp(page, 'made.parquet');
   dataLog.length = 0;
-  const remote = await page.evaluate(async () => {
-    try {
-      return await (globalThis as HostGlobal).__duckdbHost!.register('remote.parquet', new URL('/data/made.parquet', location.href).href);
-    } catch (error) {
-      return { refused: error instanceof Error ? error.name : 'unknown', message: error instanceof Error ? error.message : String(error) };
-    }
-  });
+  const remote = await registerUrl(page, 'remote.parquet', 'made.parquet');
   const asRegistered = dataLog.length;
   // wait: fixed, no request of it may come in this span
   await page.waitForTimeout(300);
@@ -642,8 +715,7 @@ async function filesCase(page: Page): Promise<Outcome[]> {
 
   // A handle DuckDB takes as it is: a file of the origin's private file
   // system, written in place.
-  const browser = page.context().browser()?.browserType().name();
-  if (browser === 'webkit') {
+  if (browserName(page) === 'webkit') {
     outcomes.push({ what: 'a handle registered and written: not in WebKit (a Playwright context is a private window with no storage, and Safari posts no handle to a worker)', ok: true, detail: 'left out' });
     return outcomes;
   }
@@ -678,6 +750,39 @@ async function filesCase(page: Page): Promise<Outcome[]> {
     ok: handled.failed === null && handled.magic === 'PAR1…PAR1' && handled.size === written.size,
     detail: handled.failed ?? `${handled.size} bytes, ${handled.magic}`,
   });
+  return outcomes;
+}
+
+/** `sql` is refused, and the client calls it a read failure: one a file
+ *  registered again under a new name can cure. */
+async function failsToRead(page: Page, what: string, sql: string, message: RegExp): Promise<Outcome> {
+  const answer = await ask(page, sql);
+  const ok = 'refused' in answer && answer.refused === 'Engine' && answer.readFailure === true && message.test(answer.message);
+  return { what, ok, detail: `${cells(answer)}${'refused' in answer ? ` (${answer.readFailure ? 'a read failure' : 'no read failure'})` : ''}` };
+}
+
+/** A file its open doesn't read whole: about 2 MB, most of it text that
+ *  doesn't compress, so a query over its rows asks its host again. */
+const LARGE_ROWS = 60_000;
+const LARGE_SQL = `SELECT i AS n, md5(i::VARCHAR) AS s FROM range(${LARGE_ROWS}) t(i)`;
+const LARGE_TALLY = (name: string) => `SELECT count(s) AS rows, sum(n) AS total, max(length(s)) AS longest FROM '${name}'`;
+const LARGE_TALLIED = [String(LARGE_ROWS), String((LARGE_ROWS * (LARGE_ROWS - 1)) / 2), '32'];
+
+async function unreadCase(page: Page): Promise<Outcome[]> {
+  const outcomes: Outcome[] = [];
+  await waitEvent(page, 'ParquetReady');
+  const written = await writeAndReadOut(page, 'made.parquet', LARGE_SQL);
+  if ('refused' in written) return [{ what: 'a file to serve is written', ok: false, detail: cells(written) }];
+  await putUp(page, 'unread.parquet');
+  await registerUrl(page, 'unread-1.parquet', 'unread.parquet');
+  // The footer alone, so what fails after is a read of its rows.
+  outcomes.push(await reads(page, 'the file opens', "SELECT count(*) AS n FROM 'unread-1.parquet'", [String(LARGE_ROWS)]));
+  unread.add('unread.parquet');
+  outcomes.push(await failsToRead(page, 'a range read its host refuses is a read failure', LARGE_TALLY('unread-1.parquet'), /Range request for/));
+  unread.delete('unread.parquet');
+  outcomes.push(await failsToRead(page, 'the host well again, the name still fails, in Thrift\'s words, and is known for one', LARGE_TALLY('unread-1.parquet'), /TProtocolException|don't know what type:|invalid TType/));
+  await registerUrl(page, 'unread-2.parquet', 'unread.parquet');
+  outcomes.push(await reads(page, 'the same address under a new name reads', LARGE_TALLY('unread-2.parquet'), LARGE_TALLIED));
   return outcomes;
 }
 
@@ -802,6 +907,44 @@ async function chunkCase(page: Page): Promise<Outcome[]> {
   await page.context().unroute(ENGINE_CHUNK);
   outcomes.push(await retry(page));
   outcomes.push(await fortyTwo(page));
+  return outcomes;
+}
+
+/** The module DuckDB-Wasm tries wasm exceptions with (`selectBundle`, by
+ *  wasm-feature-detect): one `try` with a `catch_all`. */
+const EXCEPTIONS_PROBE = [0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 10, 8, 1, 6, 0, 6, 64, 25, 11, 11];
+
+/** Makes the browser one without wasm exceptions: that module, and no
+ *  other, is no longer valid. Counted, so a DuckDB-Wasm that asks another
+ *  way fails the case rather than passing it by. */
+async function takeExceptions(context: BrowserContext): Promise<void> {
+  await context.addInitScript((probe) => {
+    const g = globalThis as HostGlobal;
+    g.__checkExceptionsAsked = 0;
+    const validate = WebAssembly.validate.bind(WebAssembly);
+    WebAssembly.validate = (source, ...rest) => {
+      const bytes = ArrayBuffer.isView(source) ? new Uint8Array(source.buffer, source.byteOffset, source.byteLength) : new Uint8Array(source);
+      if (bytes.length !== probe.length || !probe.every((byte, at) => bytes[at] === byte)) return validate(source, ...rest);
+      g.__checkExceptionsAsked = (g.__checkExceptionsAsked ?? 0) + 1;
+      return false;
+    };
+  }, EXCEPTIONS_PROBE);
+}
+
+async function unableCase(page: Page): Promise<Outcome[]> {
+  const outcomes: Outcome[] = [];
+  await waitStatus(page, 'failed');
+  const shown = await status(page);
+  const asked = await page.evaluate(() => (globalThis as HostGlobal).__checkExceptionsAsked ?? 0);
+  outcomes.push({ what: 'without wasm exceptions: Failed, in words that name the browser', ok: asked > 0 && shown?.message === UNABLE, detail: `asked ${asked} time(s); ${shown?.name}: ${shown?.message}` });
+  const order = heard(await hostLog(page)).join(', ');
+  outcomes.push({ what: 'the events and the status of a failed load', ok: order === 'status:loading, event:Loading, event:Failed, status:failed', detail: order });
+  await page.evaluate(() => (globalThis as HostGlobal).__duckdbHost!.retry());
+  await waitEvent(page, 'Failed', 1);
+  await waitStatus(page, 'failed');
+  const again = await status(page);
+  const workers = page.workers().filter((worker) => worker.url().startsWith('blob:')).length;
+  outcomes.push({ what: 'a retry says the same, and no worker is ever made', ok: again?.message === UNABLE && workers === 0, detail: `${again?.name}: ${again?.message}; ${workers} workers` });
   return outcomes;
 }
 
@@ -1159,11 +1302,17 @@ const BROKEN_POLICY = /TrustedScriptURL|Trusted Type|trusted-types|Content.Secur
  *  with no message where the browser gives a script that didn't parse none. */
 const BROKEN_PLUGIN = /test: the |plugin "|SyntaxError|Unexpected|error in duckdb worker|^Event$|^ErrorEvent$|^JSHandle@object$|Uncaught/;
 
+/** The refused read, as DuckDB-Wasm logs it and as WebKit does. */
+const BROKEN_READ = /Range request for \S+\/data\/unread\.parquet|status of 503/;
+
 const CASES: { name: string; query: string; run: (page: Page) => Promise<Outcome[]>; before?: (context: BrowserContext) => Promise<void>; expected?: RegExp }[] = [
   { name: 'start', query: '', run: startCase },
+  { name: 'memory', query: '', run: memoryCase },
   { name: 'files', query: '', run: filesCase },
+  { name: 'unread', query: '', run: unreadCase, expected: BROKEN_READ },
   { name: 'host', query: '', run: hostCase, expected: BROKEN_WORKER },
   { name: 'chunk', query: '', run: chunkCase, before: refuseChunk, expected: BROKEN_CHUNK },
+  { name: 'unable', query: '', run: unableCase, before: takeExceptions },
   { name: 'stopped', query: '', run: (page) => stoppedCase(page, false), expected: BROKEN_WORKER },
   { name: 'heard', query: '?heard', run: (page) => stoppedCase(page, true), expected: BROKEN_WORKER },
   { name: 'asked', query: '', run: askedCase, expected: BROKEN_WORKER },

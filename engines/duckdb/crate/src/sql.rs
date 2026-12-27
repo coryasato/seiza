@@ -59,9 +59,10 @@ pub fn name_starts(name: &str, prefix: &str) -> bool {
 
 /// Whether `condition` holds for a row, as a value a Parquet scan can't
 /// push down: `CASE WHEN … THEN true ELSE false END`, never NULL. Keep the
-/// rows where it's true rather than writing `condition` in a `WHERE`: in
-/// DuckDB-Wasm a text comparison pushed into a Parquet scan runs about 10×
-/// slower (`docs/DECISIONS.md`, "Table source", 2026-11-27).
+/// rows where it's true rather than writing `condition` in a `WHERE`: on
+/// DuckDB-Wasm 1.32.0 a text comparison pushed into a Parquet scan ran about
+/// 10× slower. On DuckDB 2.0 it doesn't; the form is right on both
+/// (`docs/DECISIONS.md`, "Table source", 2026-11-27).
 pub fn keep_case(condition: &str) -> String {
     format!("CASE WHEN {condition} THEN true ELSE false END")
 }
@@ -76,7 +77,7 @@ const FLAT_UNION: usize = 16;
 /// a chain as one level per part, and in WebKit a chain of 72 ran out of
 /// stack ("Maximum call stack size exceeded"; Chromium, about 768), where a
 /// tree of 2,048 read in both (`docs/DECISIONS.md`, "Engine and bridge",
-/// 2026-12-09). Empty for no parts.
+/// 2026-12-09). On DuckDB 2.0 a chain of 2,000 read in WebKit; the tree stays. Empty for no parts.
 pub fn union_all(parts: &[String]) -> String {
     balanced(parts, " UNION ALL ", "SELECT * FROM (")
 }

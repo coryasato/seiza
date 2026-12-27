@@ -43,7 +43,9 @@ test:
 # The engine in its bare host's release build, in Chromium, Firefox, and
 # WebKit, through the Rust client (checks/engine.ts's header lists every
 # case): a start and its events, every type the Arrow reader reads, a
-# cancel, an answer dropped and one kept, a file written and read out
+# cancel, an answer dropped and one kept, nothing kept in the origin's
+# storage, a query over its memory limit refused, a URL's failed read known
+# for one, a browser without wasm exceptions told so, a file written and read out
 # (`readFile`, `dropFile`), a dropped `File` and a URL registered and read,
 # a handle registered and written, `Engine::host_call`,
 # the engine's chunk refused, its worker stopped (heard at the next call,

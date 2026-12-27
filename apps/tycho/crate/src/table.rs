@@ -1977,10 +1977,15 @@ pub fn retyped(
 
 /// Reads a Parquet table's rows from `name` from now on (the same file,
 /// registered again), and loads the pages whose reads failed again.
-pub fn read_from(table: &mut RowTable, name: String, cx: &mut gpui_kit::Context<RowTable>) {
+pub fn read_from<R: Runner>(
+    table: &mut TallTableState<Rows<R>>,
+    name: String,
+    cx: &mut gpui_kit::Context<TallTableState<Rows<R>>>,
+) {
     if let Source::Parquet(parquet) = &mut *table.delegate_mut().query_mut() {
         parquet.set_name(name);
     }
+    table.delegate().view().named_again();
     table.retry_failed(cx);
 }
 
@@ -2087,7 +2092,8 @@ mod tests {
 
     /// DuckDB as the view's builds meet it: a sort's copy held until the
     /// test releases it, an index built at once with `index_rows` rows,
-    /// the memory read small, anything else answered with nothing.
+    /// the memory read small, a file named `refused.parquet` refused its
+    /// reads, anything else answered with nothing.
     #[derive(Clone, Default)]
     struct Fake {
         sent: Rc<RefCell<Vec<String>>>,
@@ -2146,6 +2152,10 @@ mod tests {
                         move || fake.cancel(id),
                     ),
                 );
+            }
+            if sql.contains("refused.parquet") {
+                let error = EngineError::Engine("Error: Range request for http://x".into());
+                return (id, seiza_duckdb::Answer::uncancelable(async { Err(error) }));
             }
             let answer = if sql == seiza_duckdb::sql::MEMORY_SQL {
                 ints("bytes", vec![Some(10)])
@@ -2710,6 +2720,30 @@ mod tests {
             table.delegate_mut().read_whole(3, Vec::new(), cx).is_none()
         });
         assert!(none);
+    }
+
+    /// A file registered again: the pages that failed are read from its new
+    /// name, under which nothing was refused.
+    #[gpui_kit::test]
+    fn a_file_read_from_a_new_name_reads_what_failed_again(cx: &mut TestAppContext) {
+        use super::Parquet;
+
+        let file = Parquet::new("tycho/refused.parquet", 100, Some(1_000), false, None);
+        let bench = bench_over(cx, Source::Parquet(file));
+        cx.run_until_parked();
+        let failed = |cx: &mut TestAppContext| {
+            bench.table.read_with(cx, |table, _| {
+                (table.has_failed_reads(), table.delegate().view().refused())
+            })
+        };
+        assert_eq!(failed(cx), (true, true));
+        bench.table.update(cx, |table, cx| {
+            super::read_from(table, "tycho/refused-r1.parquet".into(), cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(failed(cx), (false, false));
+        let sent = bench.fake.sent.borrow();
+        assert!(sent.last().unwrap().contains("refused-r1.parquet"));
     }
 
     /// A remote file's row is read whole only under a live grant of its row

@@ -12,7 +12,8 @@
 //!   copies, tasks, the file's registration.
 //! - **Blames:** a stop names the view whose build the queue ran, or none.
 //! - **Fails to start or to lock** ([`Do::Unstarted`]), and is retried
-//!   ([`Do::Retry`]).
+//!   ([`Do::Retry`]); with a press's stop asked, that stop is never
+//!   reported.
 //! - **Goes silent as it starts** ([`Do::Silent`], while it loads), and
 //!   answers a step after all ([`Do::Answered`]) or never: a drain presses
 //!   Retry on a start still silent.
@@ -235,6 +236,8 @@ pub(super) struct Reached {
     restarts: u64,
     /// Retry pressed on a start gone silent.
     silent_retries: u64,
+    /// A start that failed with a press's stop asked and not reported.
+    presses_overtaken: u64,
     offered: u64,
     marks: u64,
     /// The notice after: "DuckDB … was started again".
@@ -272,6 +275,7 @@ impl Reached {
         self.second += other.second;
         self.restarts += other.restarts;
         self.silent_retries += other.silent_retries;
+        self.presses_overtaken += other.presses_overtaken;
         self.offered += other.offered;
         self.marks += other.marks;
         self.said_after += other.said_after;
@@ -289,7 +293,8 @@ impl Reached {
     pub(super) fn said(&self) -> String {
         let mut said = format!(
             "the engine stopped {} times ({} with a build blamed, {} a second stop, {} the \
-             visitor's restart), {} wedged, {} silent starts retried; recovery offered {} times, the log marked {}, \"started \
+             visitor's restart), {} wedged, {} silent starts retried, {} \
+             presses overtaken by a failed start; recovery offered {} times, the log marked {}, \"started \
              again\" said {}; a file in its first read opened afresh {} times; tasks queued again \
              {}, steps refused while down {}, rows at rest {} times and tried again {}, an old \
              engine's answers {}; a stop compared with none {} times ({} blamed)\n",
@@ -299,6 +304,7 @@ impl Reached {
             self.restarts,
             self.wedges,
             self.silent_retries,
+            self.presses_overtaken,
             self.offered,
             self.marks,
             self.said_after,
@@ -360,6 +366,10 @@ impl Reached {
         assert!(
             self.silent_retries > 0,
             "Retry never pressed on a start gone silent"
+        );
+        assert!(
+            self.presses_overtaken > 0,
+            "no start failed with a press's stop asked"
         );
         for (why, count) in WHYS.iter().zip(&self.closed) {
             assert!(*count > 0, "the file never closed: {why}");
@@ -763,6 +773,9 @@ impl Model {
             self.recover(recovery::Event::Ready, false);
         } else {
             self.engine.up = Up::Down;
+            // Failed as a press asked its stop: none is reported.
+            let pressed = std::mem::take(&mut self.engine.stopping);
+            self.tally.reached.presses_overtaken += u64::from(pressed);
             self.recover(recovery::Event::Unstarted, false);
         }
     }
@@ -999,6 +1012,11 @@ impl Model {
         assert!(
             self.engine.up != Up::Down || *state != State::Running,
             "the engine is down and the state is Running: nothing says so"
+        );
+        assert!(
+            self.recovery.pressed() == self.engine.stopping,
+            "a press waits for a stop that isn't coming, or a stop asked has no press: in {:?}",
+            self.recovery.state()
         );
         assert!(
             !self.recovery.silent() || (self.engine.up == Up::Loading && !self.engine.stopping),

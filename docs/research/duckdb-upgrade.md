@@ -61,7 +61,7 @@ Parquet, JSON, and Excel load before the lock and read a file each, on both vers
 | A `COPY` to a handle with a temp file leaves it empty | **Changed:** the file is written |
 | `copyFileToBuffer` of an unknown name answers one byte | Stays |
 | A name given a second URL, no `Last-Modified`, answers the first file | Stays |
-| A failed range read breaks the file's name | Stays, **in other words:** "don't know what type:", where 1.32.0 says "TProtocolException" |
+| A failed range read breaks the file's name | Stays, **in other words:** "don't know what type:", where 1.32.0 says "TProtocolException" (*found as it was built, 2026-12-27:* any of three, "invalid TType" the third, by what lay in the heap) |
 | No ICU | Stays |
 | A page by row number costs time for every row group | Faster: 0.08 s from 0.49 on the 1 GB file, the bytes the same (1.4 MB) |
 

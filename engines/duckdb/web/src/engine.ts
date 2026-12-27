@@ -5,15 +5,14 @@
  *
  * The bundles are self-hosted (Vite emits them into our dist/), never loaded
  * from a CDN: they must work under COEP, and load time must not depend on a
- * third party. `selectBundle` picks EH (wasm exceptions) where the browser
- * supports it, MVP otherwise. The COI (threads) bundle isn't used.
+ * third party. The bundle is `base` (one thread), which needs wasm
+ * exceptions: a browser without them has none to fall back to, and is told
+ * so (`pickBundle`). The `threads` one isn't used.
  */
 
-import { AsyncDuckDB, DuckDBDataProtocol, selectBundle, VoidLogger } from '@duckdb/duckdb-wasm';
-import ehWorker from '@duckdb/duckdb-wasm/dist/duckdb-browser-eh.worker.js?url';
-import mvpWorker from '@duckdb/duckdb-wasm/dist/duckdb-browser-mvp.worker.js?url';
-import ehModule from '@duckdb/duckdb-wasm/dist/duckdb-eh.wasm?url';
-import mvpModule from '@duckdb/duckdb-wasm/dist/duckdb-mvp.wasm?url';
+import { AsyncDuckDB, DuckDBDataProtocol, selectBundle, VoidLogger, type DuckDBBundle } from '@duckdb/duckdb-wasm';
+import baseWorker from '@duckdb/duckdb-wasm/dist/duckdb-browser-base.worker.js?url';
+import baseModule from '@duckdb/duckdb-wasm/dist/duckdb-base.wasm?url';
 import type { FileInfo } from './bridge.ts';
 import { extensionDir } from './extensions.ts';
 import { TRUSTED_TYPES_POLICIES } from './trusted-types.ts';
@@ -31,11 +30,10 @@ export const ENGINE_START_MARK = 'duckdb:engine-start';
 export const ENGINE_READY_MARK = 'duckdb:engine-ready';
 
 /**
- * HTTP files are read by byte range, never downloaded whole. With DuckDB-Wasm
- * 1.32.0's defaults, a URL is sized by a `bytes=0-0` GET whose answer it then
- * misreads (it looks for the total in Content-Length, not Content-Range), so
- * it falls back to downloading the entire file: all 34 MB of the asteroid
- * sample to show its schema. With these settings it sizes the file with a
+ * HTTP files are read by byte range, never downloaded whole. DuckDB-Wasm's
+ * own defaults may fetch a file whole: 1.32.0's any file (all 34 MB of the
+ * asteroid sample to show its schema), 1.33.1-dev136.0's a small or
+ * compressible one. With these settings it sizes the file with a
  * ranged HEAD (a 206, its `Content-Length` the size) and reads only what
  * queries need; a server without range support fails instead of silently
  * downloading everything, and so does a host whose HEAD isn't a 206 (the
@@ -43,6 +41,18 @@ export const ENGINE_READY_MARK = 'duckdb:engine-ready';
  * from a plugin's fragment). See docs/DECISIONS.md, "Engine and bridge".
  */
 const RANGE_READS_ONLY = { reliableHeadRequests: true, allowFullHTTPReads: false, forceFullHTTPReads: false };
+
+/**
+ * What DuckDB-Wasm 1.33.1-dev136.0 would do unasked, turned off
+ * (docs/DECISIONS.md, "Engine and bridge", 2026-12-27). `opfs`: `db.open`
+ * mounts the origin's private file system, for a database in memory too,
+ * and leaves files of its own there, where a host may keep its; two opened
+ * at once on one origin can fail (duckdb-wasm #2303). `spill`: what doesn't
+ * fit DuckDB's memory limit goes to `js_buffer://tmp`, in the tab's memory
+ * outside the wasm heap, where nothing counts it; off, such a query is
+ * refused as out of memory.
+ */
+const NOTHING_KEPT = { opfs: { disabled: true }, spill: false };
 
 /** What `registerFile` takes: a dropped `File` (or a `Blob` cut from one)
  *  or a URL's address, each to read, or a handle DuckDB takes as it is
@@ -251,6 +261,21 @@ function pluginList(given: unknown): EnginePlugin[] {
 
 const words = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
+/** The load's failure in a browser without wasm exceptions. */
+const NO_WASM_EXCEPTIONS = "This browser can't run DuckDB: it has no WebAssembly exception handling";
+
+/** DuckDB-Wasm's `base` bundle, and it alone: given `threads` as well,
+ *  `selectBundle` picks that one on any cross-origin isolated page. It
+ *  rejects only for a browser without wasm exceptions, which every bundle
+ *  needs, so the failure names the browser: no retry there can help. */
+async function pickBundle(): Promise<DuckDBBundle> {
+  try {
+    return await selectBundle({ base: { mainModule: baseModule, mainWorker: baseWorker } });
+  } catch (error) {
+    throw new Error(NO_WASM_EXCEPTIONS, { cause: error });
+  }
+}
+
 /** Starts DuckDB. If its worker stops after loading, the engine is dead,
  *  and every call rejects with `ENGINE_STOPPED` (bridge.ts then forgets it).
  *  `stopping`, aborted, stops it at any point, loading or loaded: the load
@@ -273,10 +298,7 @@ export async function startEngine(options: EngineOptions = {}, stopping?: AbortS
   loading.catch(() => {}); // Reported where it's awaited, below.
   // Before anything loads, so a bad name fails here, not at the first LOAD.
   const extensions = `${extensionBase(options.extensionBase)}${extensionDir(options.extensionDir)}`;
-  const bundle = await selectBundle({
-    mvp: { mainModule: mvpModule, mainWorker: mvpWorker },
-    eh: { mainModule: ehModule, mainWorker: ehWorker },
-  });
+  const bundle = await pickBundle();
   // A stop asked while the host's chunk is still on its way ends the wait.
   const stopAsked = new Promise<never>((_, reject) => stopping?.addEventListener('abort', () => reject(stopError(STOP_ASKED)), { once: true }));
   stopAsked.catch(() => {});
@@ -379,6 +401,7 @@ export async function startEngine(options: EngineOptions = {}, stopping?: AbortS
         await db.instantiate(mainModule, null, loading && (({ bytesLoaded }) => loading(bytesLoaded)));
         await db.open({
           filesystem: RANGE_READS_ONLY,
+          ...NOTHING_KEPT,
           ...(options.sliceMs === undefined ? {} : { query: { queryPollingInterval: options.sliceMs } }),
         });
         // DuckDB is open: each plugin says its fragment is in place, or
@@ -438,12 +461,13 @@ export async function startEngine(options: EngineOptions = {}, stopping?: AbortS
     readFile: (name) =>
       guard(
         (async () => {
-          // Asked of a name DuckDB doesn't hold, DuckDB-Wasm 1.32.0's
+          // Asked of a name DuckDB doesn't hold, DuckDB-Wasm's
           // `copyFileToBuffer` makes a one-byte file under it and answers
-          // that byte. `globFiles` reads its argument as a pattern, but
-          // DuckDB-Wasm's file system knows `*` alone (`?`, `[`, and `]`
-          // are themselves), and a name's own `*` matches itself: the name
-          // is always among the answer if it's held, and looked for there.
+          // that byte (1.32.0's and 1.33.1-dev136.0's both). `globFiles`
+          // reads its argument as a pattern, but DuckDB-Wasm's file system
+          // knows `*` alone (`?`, `[`, and `]` are themselves), and a name's
+          // own `*` matches itself: the name is always among the answer if
+          // it's held, and looked for there.
           const held = await db.globFiles(name);
           if (!held.some((file) => file.fileName === name)) throw new Error(`DuckDB holds no file named "${name}"`);
           return db.copyFileToBuffer(name);
@@ -463,8 +487,8 @@ export async function startEngine(options: EngineOptions = {}, stopping?: AbortS
  *
  * Autoload is off: an extension loads only through an explicit `LOAD`, which
  * Rust sends one at a time (`Engine::load_parquet`). Two failing loads of one
- * extension at once crash DuckDB-Wasm 1.32.0's worker without an error event,
- * and with autoload on, any query could start one. A query that needs an
+ * extension at once crashed DuckDB-Wasm 1.32.0's worker without an error event
+ * (not settled on 1.33.1-dev136.0), and with autoload on, any query could start one. A query that needs an
  * extension nobody loaded fails with a clear error instead.
  */
 async function useSelfHostedExtensions(db: AsyncDuckDB, path: string): Promise<void> {
@@ -489,9 +513,10 @@ async function useSelfHostedExtensions(db: AsyncDuckDB, path: string): Promise<v
  * script, imported last. Nothing else: with no plugin the worker holds
  * nothing of a host's.
  *
- * DuckDB-Wasm 1.32.0 doesn't reject `instantiate` when its worker fails: a
- * worker script that doesn't load, or a wasm fetch that fails (DuckDB fetches
- * it in a promise nothing awaits), would leave the load pending forever and
+ * DuckDB-Wasm doesn't reject `instantiate` when its worker fails (found on
+ * 1.32.0; duckdb-wasm #2320, open): a worker script that doesn't load, or a
+ * wasm fetch that fails (DuckDB fetches it in a promise nothing awaits),
+ * would leave the load pending forever and
  * the UI on "Engine loading…". Both now fire `error` on the `Worker`. The
  * wrapper is a blob: URL, not a Vite worker entry, because Vite's dev server
  * serves workers as ES modules, and those can't `importScripts`. With
@@ -580,12 +605,13 @@ const ROLL_BACK_CANCELED = 'SELECT 1';
  * holds waits there).
  *
  * A canceled query's connection runs one more statement before it's
- * closed. DuckDB-Wasm 1.32.0's `cancelPendingQuery` drops the pending
- * result and leaves the query's transaction open, and `disconnect` doesn't
- * end it: a canceled `CREATE TABLE … AS` then holds a write transaction
- * on its database for the rest of the session, under which nothing there is
- * checkpointed, so every later table is stored uncompressed and none is
- * freed when it's dropped. The connection's next statement makes DuckDB
+ * closed. DuckDB-Wasm 1.32.0's `cancelPendingQuery` dropped the pending
+ * result and left the query's transaction open, and `disconnect` didn't
+ * end it: a canceled `CREATE TABLE … AS` then held a write transaction
+ * on its database for the rest of the session, under which nothing there was
+ * checkpointed, so every later table was stored uncompressed and none was
+ * freed when it was dropped. 1.33.1-dev136.0 rolls it back unasked; the
+ * statement stays until a change of its own takes it out. The connection's next statement makes DuckDB
  * clean up the canceled one first, rolling it back (`docs/DECISIONS.md`,
  * "Engine and bridge"). So does a query its scheduler cut short, with no
  * cancel (a `between` that rejected between two slices): it's canceled in

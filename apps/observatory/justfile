@@ -56,12 +56,11 @@ gpui-dev level="base": (gpui-wasm "debug" level) gpui-extensions
 
 # The GPUI contender's release build at a feature level (`base`, `wide`, `market`):
 # wasm (+ wasm-opt), Vite build into web/dist/ (the base) or
-# web/dist-<level>/, then asset sizes. DuckDB's two wasm bundles are over
-# Cloudflare's 25 MiB asset limit, so the deploy uploads only their brotli
-# and gzip copies.
+# web/dist-<level>/, then asset sizes. DuckDB's wasm is over Cloudflare's
+# 25 MiB asset limit, so the deploy uploads only its brotli and gzip copies.
 gpui-build level="base": (gpui-wasm "release" level) gpui-extensions
     npm run build --workspace @seiza/observatory-tall-table-gpui {{ if level == "base" { "" } else { "-- --mode " + level } }}
-    node {{root}}/shared-web/scripts/asset-sizes.ts {{gpui_web}}/dist{{ if level == "base" { "" } else { "-" + level } }} --compressed duckdb-eh --compressed duckdb-mvp
+    node {{root}}/shared-web/scripts/asset-sizes.ts {{gpui_web}}/dist{{ if level == "base" { "" } else { "-" + level } }} --compressed duckdb-base
 
 # Serve the GPUI contender's release build at a level (brotli, as production will), with the data files.
 gpui-preview level="base":
@@ -103,7 +102,7 @@ tanstack-dev level="base": tanstack-extensions
 # DuckDB's JS reaches a first-paint chunk (contenders/engine.ts).
 tanstack-build level="base": tanstack-extensions
     npm run build --workspace @seiza/observatory-tall-table-tanstack {{ if level == "base" { "" } else { "-- --mode " + level } }}
-    node {{root}}/shared-web/scripts/asset-sizes.ts {{tanstack_web}}/dist{{ if level == "base" { "" } else { "-" + level } }} --compressed duckdb-eh --compressed duckdb-mvp
+    node {{root}}/shared-web/scripts/asset-sizes.ts {{tanstack_web}}/dist{{ if level == "base" { "" } else { "-" + level } }} --compressed duckdb-base
 
 # Serve the TanStack contender's release build at a level (brotli), with the data files.
 tanstack-preview level="base":

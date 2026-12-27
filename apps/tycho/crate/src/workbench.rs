@@ -3630,7 +3630,7 @@ impl Workbench {
                     })
                     .detach();
                 }
-                TallTableEvent::ReadFailed if current => this.register_again(cx),
+                TallTableEvent::ReadFailed if current => this.read_failed(cx),
                 _ => {}
             }
         })
@@ -4265,7 +4265,21 @@ impl Workbench {
         .detach();
     }
 
-    /// A page read of the open Parquet file failed: registers the file
+    /// A page read of the open Parquet file failed: whether one was refused
+    /// under the file's present name is told to the machine, which lets a
+    /// file be whose own bytes are bad, then the file is registered again
+    /// as it says.
+    #[cfg(target_family = "wasm")]
+    fn read_failed(&mut self, cx: &mut Context<Self>) {
+        let refused = self
+            .file_tables(cx)
+            .iter()
+            .any(|table| table.read(cx).delegate().view().refused());
+        self.again.read_failed(refused, seiza::marks::now());
+        self.register_again(cx);
+    }
+
+    /// The open Parquet file has failed reads: registers the file
     /// again under a new SQL name, then has the table read from it. After a
     /// failed HTTP range read, DuckDB-Wasm reads those bytes wrong under
     /// that name for good ("TProtocolException: Invalid data"), network or

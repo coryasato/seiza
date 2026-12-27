@@ -1418,6 +1418,28 @@ fn a_silent_start_that_ends_by_itself_is_taken_as_any() {
 }
 
 #[test]
+fn a_press_as_the_start_fails_is_forgotten_with_it() {
+    for press in [recovery::Event::Retry, recovery::Event::Restart] {
+        let mut page = Recovery::new();
+        goes_silent(&mut page);
+        assert_eq!(page.handle(press), [recovery::Effect::StopEngine]);
+        // The load failed first: its stop is never reported.
+        assert!(page.handle(recovery::Event::Unstarted).is_empty());
+        assert_eq!(*page.state(), State::Closed(Why::Unstarted));
+        assert_eq!(
+            page.handle(recovery::Event::Retry),
+            [recovery::Effect::Retry]
+        );
+        // The next start goes silent in its turn, and says so.
+        goes_silent(&mut page);
+        assert!(page.handle(recovery::Event::Ready).is_empty());
+        // A stop later is DuckDB's own, never the visitor's.
+        assert!(page.handle(stopped_bare()).is_empty());
+        assert_eq!(*page.state(), State::Closed(Why::Stopped));
+    }
+}
+
+#[test]
 fn retry_on_a_silent_start_from_closed_stops_it_first() {
     // Retry pressed after a close, and that start goes silent.
     for press in [recovery::Event::Retry, recovery::Event::Restart] {

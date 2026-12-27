@@ -24,4 +24,10 @@ One entry per milestone of the engine's own ([`../PLAN.md`](../PLAN.md)), writte
 - **The setting that looked risky was how it already runs.** A checkpoint at every commit read as bringing a wedge back; it is what 1.32.0 does today, under the lanes built for it. A new default is compared with what's in the tree, not only with its own faults.
 - **"The page would stay at loading" was worse than it read.** "Restart DuckDB" can stop a stalled load, but it's drawn only with a file open, so the first screen, where a first start stalls, has no way out.
 
-The findings, both parts: [`docs/research/duckdb-upgrade.md`](../../../docs/research/duckdb-upgrade.md).
+## M2 part B: the core moved (2026-12-27)
+
+- **A new wording found once isn't the wording.** The trial read "don't know what type:" for a file broken by a failed read, and the plan was to add it. Breaking files over and over gave two more, because the words come from whatever bytes lay in the heap. A text matched in code is first provoked many times, in more than one build.
+- **A check of a setting is run with the setting taken out.** The first test of the spill being off, a `GROUP BY` far over the limit, was refused with the spill on as well, on one 64 MiB allocation. A sorted copy tells the two apart.
+- **A model that can't reach a fault passes with it in.** The code review found a Retry pressed as the start fails, never forgotten; the recovery's model always reported a press's stop, so it never met one. It needed the step made likely, and what must hold said of the press itself, before it failed without the fix.
+
+The findings of M1, parts A and B: [`docs/research/duckdb-upgrade.md`](../../../docs/research/duckdb-upgrade.md).

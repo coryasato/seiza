@@ -244,17 +244,29 @@ impl std::error::Error for EngineError {}
 impl EngineError {
     /// Whether DuckDB failed to read the file's bytes, which registering it
     /// again under a new name can fix: a failed HTTP range read, the Thrift
-    /// errors every later read of those bytes gives under the old name,
-    /// or a dropped file the browser can no longer read. Not a query
+    /// errors every later read of those bytes gives under the old name, or a
+    /// dropped file the browser can no longer read. Not a query
     /// or decode error, nor a stopped engine: registering again can't help.
     pub fn is_read_failure(&self) -> bool {
-        const SIGNS: [&str; 4] = [
-            "Range request for",
+        self.is_misread() || self.says(&["Range request for", "NotReadableError", "NotFoundError"])
+    }
+
+    /// The read failure that may be the file's own: Thrift couldn't parse
+    /// the bytes. They are what a failed read left in the heap, or, with no
+    /// failed read before them, the file's, and then a new name reads them
+    /// no better.
+    pub fn is_misread(&self) -> bool {
+        // DuckDB parses what lay in the heap where a failed read's bytes
+        // should be, so which of the three comes is chance.
+        self.says(&[
             "TProtocolException",
-            "NotReadableError",
-            "NotFoundError",
-        ];
-        matches!(self, Self::Engine(message) if SIGNS.iter().any(|sign| message.contains(sign)))
+            "don't know what type:",
+            "invalid TType",
+        ])
+    }
+
+    fn says(&self, signs: &[&str]) -> bool {
+        matches!(self, Self::Engine(message) if signs.iter().any(|sign| message.contains(sign)))
     }
 }
 
@@ -267,8 +279,16 @@ mod tests {
         let engine = |message: &str| EngineError::Engine(message.into());
         assert!(engine("Invalid Error: Error: Range request for http://x/data/a.parquet failed with error: NetworkError").is_read_failure());
         assert!(engine("Invalid Error: TProtocolException: Invalid data").is_read_failure());
+        assert!(engine("Invalid Error: don't know what type: \u{f}").is_read_failure());
+        assert!(engine("Invalid Error: invalid TType").is_read_failure());
         assert!(engine("NotReadableError: The requested file could not be read").is_read_failure());
         assert!(!engine("Binder Error: column \"x\" not found").is_read_failure());
+        // Thrift's alone may be the file's own bytes.
+        assert!(engine("Invalid Error: TProtocolException: Invalid data").is_misread());
+        assert!(engine("Invalid Error: don't know what type: \u{f}").is_misread());
+        assert!(engine("Invalid Error: invalid TType").is_misread());
+        assert!(!engine("Invalid Error: Error: Range request for http://x/data/a.parquet failed with error: NetworkError").is_misread());
+        assert!(!engine("NotReadableError: The requested file could not be read").is_misread());
         assert!(!EngineError::Stopped("Range request for".into()).is_read_failure());
         assert!(!EngineError::Cancelled.is_read_failure());
     }

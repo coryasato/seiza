@@ -262,9 +262,10 @@ impl Engine {
     /// extension. A success is remembered; after a failure, the next call
     /// tries again.
     ///
-    /// DuckDB-Wasm 1.32.0 crashes inside its worker ("table index is out of
-    /// bounds") when two loads of an extension fail at once, and no worker
-    /// error fires, so every later query hangs. Found by testing: with the
+    /// DuckDB-Wasm 1.32.0 crashed inside its worker ("table index is out of
+    /// bounds") when two loads of an extension failed at once, and no worker
+    /// error fired, so every later query hung (not settled on
+    /// 1.33.1-dev136.0). Found by testing: with the
     /// extension unreachable, a sample click racing the prefetch hung the
     /// retry in 4 of 8 runs. Only one attempt ever runs at a time here.
     pub fn load_parquet(&self) -> impl Future<Output = Result<(), EngineError>> + 'static {

@@ -20,6 +20,13 @@
 //! - **Gone:** the host answered a status trying again won't change
 //!   (`crate::remote::gone`): nothing tries again, "Try now" included.
 //!
+//! **A file whose own bytes are bad is let be.** A read that fails in
+//! Thrift's words with no read refused before it under that name
+//! ([`Again::read_failed`]) is the file's fault, or a refusal no view of
+//! its rows heard: a new name tells them apart. After [`MOST_MISREAD`]
+//! names in a row nothing tries again, and the rows keep DuckDB's words,
+//! until a read is refused or the file closes.
+//!
 //! Every registration carries the epoch it started in; the file's close and
 //! its reopen after a stop start a new one ([`Again::reset`]), so a late
 //! answer touches nothing. No GPUI, no engine: the workbench keeps the
@@ -28,6 +35,14 @@
 /// Tries in a row the host may leave unanswered before the next waits for
 /// "Try now": 5 + 10 + 20 + 40 + 60 s between the six, about 2 min 15 s.
 pub const MOST_TRIES: u32 = 6;
+
+/// Names in a row whose first failed read is Thrift's, none refused, before
+/// the file's own bytes are taken for bad: the name it was opened under and
+/// two more.
+pub const MOST_MISREAD: u32 = 3;
+
+/// A name that read well for this long isn't one of those in a row.
+const READ_WELL_MS: f64 = 60_000.0;
 
 /// How long after the `done`th registration the next may start: 5 s,
 /// doubling to a minute.
@@ -74,6 +89,12 @@ pub struct Again {
     epoch: u32,
     /// The tries are counted: a file from a URL ([`Again::limit`]).
     limited: bool,
+    /// No read has failed under the present name yet.
+    unread: bool,
+    /// When the present name was registered; none for the open's.
+    named: Option<f64>,
+    /// Names in a row misread from the first failure on.
+    misread: u32,
 }
 
 impl Default for Again {
@@ -85,6 +106,9 @@ impl Default for Again {
             last: None,
             epoch: 0,
             limited: false,
+            unread: true,
+            named: None,
+            misread: 0,
         }
     }
 }
@@ -124,11 +148,37 @@ impl Again {
         (!self.spent()).then(|| window_ms(self.names))
     }
 
+    /// A read of the file's rows failed at `now`: `refused`, one was
+    /// refused under the present name (its host's failure, a dropped file
+    /// the browser can't read), so Thrift's words after it are the
+    /// refusal's; else they may be the file's own. Heard before
+    /// [`Again::due`].
+    pub fn read_failed(&mut self, refused: bool, now: f64) {
+        let first = std::mem::replace(&mut self.unread, false);
+        if refused {
+            self.misread = 0;
+        } else if first {
+            if self.named.is_some_and(|named| now - named >= READ_WELL_MS) {
+                self.misread = 0;
+            }
+            self.misread += 1;
+        }
+    }
+
+    /// The file's own bytes are bad: no name reads them.
+    pub fn broken(&self) -> bool {
+        self.misread >= MOST_MISREAD
+    }
+
     /// Whether `failed` (a table of the file's rows has failed reads) makes
     /// a try due at `now`, and what to do.
     pub fn due(&mut self, now: f64, failed: bool) -> Do {
         match self.state {
             State::Out | State::Gone => return Do::Nothing,
+            _ if self.broken() => {
+                self.state = State::Idle;
+                return Do::Nothing;
+            }
             _ if self.spent() => {
                 self.state = State::Waiting { at: None };
                 return if failed { Do::Spent } else { Do::Nothing };
@@ -177,6 +227,8 @@ impl Again {
         }
         if ok {
             self.unanswered = 0;
+            self.unread = true;
+            self.named = Some(now);
             self.state = State::Idle;
         } else {
             self.unanswered += 1;
@@ -320,6 +372,73 @@ mod tests {
         assert_eq!(again.state(), State::Waiting { at: None });
         assert_eq!(again.due(now + 120_000.0, true), Do::Spent);
         assert!(matches!(again.try_now(now, true), Do::Register { .. }));
+    }
+
+    /// Registers as due at `now`, answered at once.
+    fn registers(again: &mut Again, now: f64) {
+        let Do::Register { epoch, .. } = again.due(now, true) else {
+            panic!("a try due at {now}: {again:?}");
+        };
+        assert!(again.answered(epoch, true, now));
+    }
+
+    /// A file whose own bytes are bad fails so under every name: it is let
+    /// be after two more, not registered once a minute.
+    #[test]
+    fn a_file_misread_under_every_name_is_let_be() {
+        for mut again in [Again::default(), limited()] {
+            again.read_failed(false, 0.0);
+            registers(&mut again, 0.0);
+            again.read_failed(false, 100.0);
+            // More of its reads fail under the one name: counted once.
+            again.read_failed(false, 200.0);
+            assert!(!again.broken());
+            registers(&mut again, 5_000.0);
+            again.read_failed(false, 5_100.0);
+            assert!(again.broken());
+            assert_eq!(again.due(3_600_000.0, true), Do::Nothing);
+            assert_eq!(again.state(), State::Idle);
+            assert_eq!(again.names(), 2);
+            // A read refused after all: a new name may cure that.
+            again.read_failed(true, 3_600_000.0);
+            assert!(matches!(
+                again.due(3_600_000.0, true),
+                Do::Register { name: 3, .. }
+            ));
+            // Another file starts over.
+            again.reset();
+            assert!(!again.broken());
+        }
+    }
+
+    /// Reads refused under each name, or a name that read well for a
+    /// minute, are never the file's own bytes.
+    #[test]
+    fn a_refused_read_or_a_name_that_read_well_starts_the_count_over() {
+        let mut refused = Again::default();
+        let mut well = Again::default();
+        let mut now = 0.0;
+        for _ in 0..MOST_MISREAD * 2 {
+            refused.read_failed(true, now);
+            // Thrift's words follow the refusal, under the same name.
+            refused.read_failed(true, now);
+            registers(&mut refused, now);
+            well.read_failed(false, now);
+            registers(&mut well, now);
+            now += READ_WELL_MS;
+        }
+        assert!(!refused.broken() && !well.broken());
+        // Under the minute is in a row.
+        let mut short = Again::default();
+        now = 0.0;
+        for _ in 0..MOST_MISREAD - 1 {
+            short.read_failed(false, now);
+            registers(&mut short, now);
+            now += READ_WELL_MS - 1.0;
+        }
+        assert!(!short.broken());
+        short.read_failed(false, now);
+        assert!(short.broken());
     }
 
     /// A dropped file has no host and no notice: its tries aren't counted.

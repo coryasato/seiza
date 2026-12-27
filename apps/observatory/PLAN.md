@@ -71,7 +71,7 @@ The observatory stood still while Tycho was rebuilt. It catches up **right after
 
 DuckDB-Wasm 1.32.0 → 1.33.1-dev136.0, on DuckDB 2.0.1 (root `docs/DECISIONS.md`, "Toolchain and build", 2026-12-27). Both contenders load the engine's core, so it reaches both sides alike. The engine's M2 leaves both building and linting on it, with a line in the drift note; the rest is here.
 
-- [ ] **The bundles' names,** `eh` and `mvp` now `base` alone (the extensions' folder stays `wasm_eh`, and `wasm_mvp` goes), where this app spells them and the engine's M2 didn't need to: `perf/engine-files.ts`, the justfile's `--compressed` lists, `perf/bytes.json`, and the Worker's paths (`worker/src/files.ts`, `duckdb/v<version>/…`); and the bundle, compressed, still under the 25 MiB static-asset limit (6.3 MiB in the trial).
+- [ ] **The bundles' names,** `eh` and `mvp` now `base` alone (the extensions' folder stays `wasm_eh`, and `wasm_mvp` goes), where this app spells them and the engine's M2 didn't need to: `perf/engine-files.ts`, `perf/bytes.json`, and the Worker's paths (`worker/src/files.ts`, `duckdb/v<version>/…`); and the bundle, compressed, still under the 25 MiB static-asset limit (6.3 MiB in the trial).
 - [ ] **Both contenders load the same bundle,** `base`, and `just observatory engine-files` passes. It isn't the threaded one, so the comparison is the one the page describes.
 - [ ] **apache-arrow** stays 17 on TanStack's side, which dev136 still asks for.
 - [ ] **Native DuckDB in `data/`** (`@duckdb/node-api`) moves to 2.0.1-r.2. The data files stay as they are, unless one is built again for a reason of its own.

@@ -58,6 +58,7 @@
 
 import { chromium, firefox, webkit, type BrowserContext, type BrowserType, type Page, type Worker } from '@playwright/test';
 import { createServer, request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
 
@@ -386,7 +387,7 @@ async function holdAnswers(matching: RegExp): Promise<Holding> {
     const forward = () => {
       // Its worker was stopped meanwhile: no one to answer.
       if (res.destroyed) return;
-      const sent = httpRequest({ host: url.hostname, port: url.port, path: req.url, method: req.method, headers: { ...req.headers, host: url.host } }, (answer) => {
+      const sent = (url.protocol === 'https:' ? httpsRequest : httpRequest)({ host: url.hostname, port: url.port, path: req.url, method: req.method, headers: { ...req.headers, host: url.host } }, (answer) => {
         res.writeHead(answer.statusCode ?? 502, answer.headers);
         answer.pipe(res);
       });
@@ -399,7 +400,8 @@ async function holdAnswers(matching: RegExp): Promise<Holding> {
     waiting.push(forward);
   });
   await new Promise<void>((done, failed) => server.once('error', failed).listen(0, 'localhost', done));
-  const at = new URL(url);
+  // The script's own address, whatever `url`'s is (a deployed one's https).
+  const at = new URL(url.pathname + url.search, 'http://localhost');
   at.port = String((server.address() as AddressInfo).port);
   at.searchParams.set('silent_start_ms', String(SILENT_MS));
   const holding: Holding = {

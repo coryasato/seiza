@@ -2836,7 +2836,9 @@ impl Rng {
         let engine = &model.engine;
         let state = model.recovery.state();
         let next = if engine.stopping {
-            Some(Do::Heard)
+            // Or the start fails before the press reaches it.
+            let fails = engine.up == Up::Loading && self.one_in(2);
+            Some(if fails { Do::Unstarted } else { Do::Heard })
         } else if matches!(state, State::Stopped(_)) {
             Some(if self.one_in(5) {
                 Do::CloseFile

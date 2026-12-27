@@ -144,3 +144,16 @@ Each change Tycho makes to the engine until M35 closes, one line: what it is, wh
   | TanStack contender, every level | | unchanged | none |
 
   Nothing new is named for the re-measure. The observatory's check was not run.
+- **2026-12-27, DuckDB-Wasm 1.32.0 → 1.33.1-dev136.0** (DuckDB 1.4.3 → 2.0.1; the engine's M2 part B; root `docs/DECISIONS.md`, "Toolchain and build", 2026-12-27): **every file of DuckDB's changes, on both sides alike.** One bundle, `base`, in place of `eh` and `mvp`; `db.open` told `opfs: { disabled: true }` and `spill: false`; the Parquet extension v2.0.1, `wasm_eh` alone. Rust changed by one function the GPUI contender calls: `EngineError::is_read_failure` knows two more of Thrift's words, and asks for the three through `is_misread`. The justfile's `--compressed` lists name `duckdb-base`; no other file of the observatory's was edited. `just observatory bytes`' files (brotli at quality 11; Apple M1, macOS 26.6, machine `local`):
+
+  | What the observatory builds | Before | After | Difference |
+  |---|---|---|---|
+  | Both, DuckDB's wasm, every level | `duckdb-eh`, `duckdb-mvp` | `duckdb-base`, 33,728,679 B, 5,636 KiB brotli | one file for two |
+  | Both, DuckDB's worker, every level | `browser-eh`, `browser-mvp` | `browser-base`, 796,726 B, 158 KiB brotli | one file for two |
+  | Both, the Parquet extension, every level | `v1.4.3/wasm_eh`, `wasm_mvp` | `v2.0.1/wasm_eh`, 3,332,851 B, 543 KiB brotli | one file for two |
+  | GPUI contender, the engine's chunk, base | 199,499 B | 199,449 B, 40,252 B brotli | −50 B raw |
+  | TanStack contender, the engine's chunk, base | 29,984 B | 29,934 B, 8,191 B brotli | −50 B raw |
+  | GPUI contender, the wasm (first paint), base | 9,233,091 B, SHA-256 `f1f94f03483c9585…` | 9,233,175 B, 2,476,053 B brotli, SHA-256 `6df2e164650d3bc2…` | +84 B raw |
+  | GPUI contender, the wasm, wide, market, tail, and wall | 9,307,384 B, 9,298,021 B, 9,301,716 B, 9,311,797 B | 9,307,469 B, 9,298,100 B, 9,301,798 B, 9,311,879 B | +79 to +85 B raw |
+
+  Named for the re-measure: every scenario, since every page is read through DuckDB. A checkout built before the bump keeps the old extensions in each contender's `public/duckdb/v1.4.3/` (gitignored), which Vite copies into the build; this one's were deleted and every build made again. The observatory's check was not run.

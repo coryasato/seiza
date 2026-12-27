@@ -175,7 +175,8 @@ fn engine() -> Result<Engine, JsValue> {
         .ok_or_else(|| js_sys::Error::new("the host hasn't started").into())
 }
 
-/// An `Error` named for the variant, its message the error's own words.
+/// An `Error` named for the variant, its message the error's own words, and
+/// `readFailure`, [`EngineError::is_read_failure`]'s answer.
 fn rejection(error: EngineError) -> JsValue {
     let name = match &error {
         EngineError::Cancelled => "Cancelled",
@@ -185,6 +186,7 @@ fn rejection(error: EngineError) -> JsValue {
     };
     let rejection = js_sys::Error::new(&error.to_string());
     rejection.set_name(name);
+    set(&rejection, "readFailure", error.is_read_failure());
     rejection.into()
 }
 
