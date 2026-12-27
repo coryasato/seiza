@@ -113,12 +113,53 @@ Its two scripts (`data/gaia.ts`, `data/stars.ts`) run native DuckDB, reading and
 - **What it lacks is a promise.** No release notes, no fixes to that build, and a fix only by moving to the next one, with whatever else landed that week. Each move is a bump, with its checks.
 - **The way back is a revert.** Nothing an app keeps is in DuckDB's own format: Tycho's databases are in memory, and its exports are CSV, Parquet, and JSON Lines. (2.0's database files can't be opened by 1.4; we write none.) With the private file system left unmounted, DuckDB should leave nothing in the visitor's storage either; a deploy that mounted it would leave a folder there that a revert doesn't remove. The old bundles stay in R2 until the new deploy is checked.
 
+## A spill to disk
+
+Where DuckDB puts what doesn't fit its memory limit, and whether the browser's private file system (OPFS) could hold it. Read 2026-12-27 in upstream's source and log; nothing run.
+
+- **On 1.32.0 it can't:** DuckDB names its temp files in the middle of a query, and the runtime has no handle for them (#2061); files registered ahead got past that and then crashed (#2271).
+- **On 2.0 the default is the tab's memory, outside the wasm heap** (`js_buffer://tmp`). It gets past DuckDB's limit and the heap's 4 GiB, not past what the tab may use. Upstream's own figures, single-threaded in Chrome on a 36 GB machine: TPC-H at scale 2 with no spill, 14 with it, 10.7 GB in those buffers; scale 16 stopped at Chrome's limit with a clean error (`12139576`).
+- **Upstream built the spill to OPFS first and replaced it** (`89b7e0eb`, then `764992ba`): that file system isn't always there, and each session churned its files. `temporaryDirectory` can still name a place in it, but no test of upstream's does, and the handling of temp files as temporary went with the change.
+- **What it would gain:** the one spill that leaves the tab's memory alone, so the one that could matter on a phone or a small laptop.
+- **What it would cost:** the private file system mounted, so #2303's fix first; nothing in a private window of Firefox or Safari, so the default kept as well; at most 64 files a query; likely slower; and pieces of a visitor's file on their disk, left there by a killed tab until the next start, which Tycho's "Kept on this device" would have to say.
+
+**So: the default spill first.** This one is tried only if that costs the tab too much, and dropped at the first fault.
+
+## Haybarn, a fallback
+
+Query.Farm's rebuild of DuckDB, with patches, a signing key, and extensions of its own; its browser package is `@haybarn/haybarn-wasm` (MIT). Read 2026-12-27 at 2.0.1-rc3, on DuckDB 2.0.1 as dev136 is. **Set aside, not ruled out.** The calls are nearly the same, so a trial is mostly the package swapped and the extensions fetched from its server.
+
+**When to try it:**
+
+- **Threads are wanted and dev136's threaded bundle can't load our extensions.** Haybarn publishes shared-memory extensions and fixed several hangs of a `LOAD` there. DuckDB's own 2.0.1 ones read as fixed too; neither was run.
+- **A large extension is wanted** (`spatial`: 4.8 MB compressed). Its `prefetchExtensions()` downloads, hashes, and compiles extensions side by side before the first `LOAD`. Its own figures for five extensions on an Apple M3: 3.4 s on DuckDB-Wasm dev114, 2.2 s on Haybarn, 0.9 s with the prefetch.
+
+**Why not now:**
+
+- **It starts faster and weighs more.** Timed here on an Apple laptop: headless Chromium, 9 fresh browsers each, files served locally, so the download is left out.
+
+| | dev136 | Haybarn | with its prefetch |
+|---|---|---|---|
+| The first query | 355 ms | 304 ms | 300 ms |
+| Parquet, JSON, and Excel loaded too | 525 ms | 413 ms | 369 ms |
+| The engine's wasm, brotli 9 | 6.23 MiB | 6.99 MiB | the same |
+| Parquet and JSON, brotli 9 | 0.78 MiB | 0.92 MiB | the same |
+
+  By those figures a first visit is slower on it under about 50 Mbps; a slower processor moves that its way.
+- **It has no `opfs.disabled`:** it left upstream on 2026-10-22, before that setting. Given the setting, it still made a `duckdb` folder in the origin's storage, where dev136 made none; so #2303 probably reaches it (not tried).
+- **It is small:** nearly all one developer's work, and release candidates only.
+- **It ties us to its extensions:** DuckDB's own don't load in it by default.
+- Its remote-read features (HTTP/2, `If-Match`, `Retry-After`) are in its `httpfs`, which no app loads.
+
+Not compared: query speed, memory, Firefox, Safari. Two of its ideas don't need it: the engine's [`PLAN.md`](../../engines/duckdb/PLAN.md), "A faster start".
+
 ## To try
 
 What reading couldn't settle is marked *to try* above; the trial's checks are in the engine's [`PLAN.md`](../../engines/duckdb/PLAN.md).
 
 ## Sources
 
-- duckdb-wasm: the repository at `d30fb3ae`; issues and pull requests 1916, 2041, 2267, 2277, 2297, 2303, 2306, 2320, 2327, 2331, 2332, 2334, 2335, 2340, 2348, 2352.
+- duckdb-wasm: the repository at `d30fb3ae`; issues and pull requests 1916, 2041, 2061, 2267, 2271, 2277, 2297, 2303, 2306, 2320, 2327, 2331, 2332, 2334, 2335, 2340, 2348, 2352.
 - DuckDB: [2.0.0's announcement](https://duckdb.org/2026/10/21/announcing-duckdb-200), [1.5.0's](https://duckdb.org/2026/03/09/announcing-duckdb-150), [the 2.0 migration guide](https://duckdb.org/docs/2.0/operations_manual/migration), [the release calendar](https://duckdb.org/release_calendar.html).
+- Haybarn: [its 2.0 post](https://query.farm/blog/haybarn-2-0), [its startup post](https://query.farm/blog/duckdb-wasm-startup-time/), [its fork's notes](https://github.com/Query-farm-haybarn/haybarn-wasm/blob/haybarn-2.0/HAYBARN.md).
 - npm's record of `@duckdb/duckdb-wasm` and `@duckdb/node-api`; `extensions.duckdb.org`'s answers.
