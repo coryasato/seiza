@@ -177,9 +177,10 @@ Each in Chrome, Firefox, and Safari unless it names one. Claude gives each as a 
 
 ### Found
 
-1. **A file on the visitor's own machine, refused in words that don't fit** (C2). Safari blocks `http://localhost` from an `https:` page, and Tycho said the site didn't answer or lets no other site read it; Chrome's and Firefox's permission refused, or left unanswered for 20 s, read as wrongly. *Fixed here* (the owner's choice): for `localhost` and `127.0.0.1` both lines say what the browser does (`crate/src/remote.rs`, `refusal`), and `README.md` says Safari refuses it. `just tycho remote --only failures,stall` holds both lines in three browsers, on the release build. Not yet deployed.
+1. **A file on the visitor's own machine, refused in words that don't fit** (C2). Safari blocks `http://localhost` from an `https:` page, and Tycho said the site didn't answer or lets no other site read it; Chrome's and Firefox's permission refused, or left unanswered for 20 s, read as wrongly. *Fixed here* (the owner's choice): for `localhost` and `127.0.0.1` both lines say what the browser does (`crate/src/remote.rs`, `refusal`), and `README.md` says Safari refuses it. `just tycho remote --only failures,stall` holds both lines in three browsers, on the release build.
    - One line of that run failed in WebKit: a page error from Playwright's own click script (`expectHitTarget`), after every step had passed. `stall` was run in WebKit six times more, three of them beside the other two browsers, and passed each time.
    - After the code review: Safari's rule is said of an `http://` address alone, since one over `https://` gets the same words, and the general words for a host that doesn't answer in time are held whole by the native test. `just tycho lint`, the release build, the size gate (3149.4 KiB brotli, of 3350.0), and `just tycho worker-check` pass, and the same scenarios of `remote` in three browsers. The part's mutants: 7, 6 caught and 1 that doesn't compile.
+   - *Deployed 2026-12-26,* from `d0574311`: the deploy's own check of production passes, and B3's again: `smoke` in both states, `engine`, and the sweep's jobs, in three browsers, every value the file's. Playwright's WebKit, asked for `http://localhost:4296` on the live page, is refused in the new words. Not looked at again in Safari itself.
 
 ---
 
