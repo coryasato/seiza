@@ -85,7 +85,7 @@ seiza/
   .claude/skills/       # milestone (open, plan in parts, close), split-claude-md
   .github/workflows/    # tycho-models.yml: Tycho's model tests, nightly (apps/tycho/perf/CLAUDE.md)
   shared/               # crate `seiza`: bootstrap, window root, perf panel, marks (shared/CLAUDE.md)
-  shared-web/           # the JS hosts' shared half: bootstrap, Vite config (COOP/COEP, the fonts at `/fonts/`), the placeholder shell, prerender, fonts/, scripts/ (asset sizes, the report, check-terms, word counts), perf/ (the harness)
+  shared-web/           # the JS hosts' shared half: bootstrap, Vite config (COOP/COEP, the fonts at `/fonts/`), the placeholder shell, prerender, fonts/, scripts/ (asset sizes, the report, check-terms, word counts, clean-temp), perf/ (the harness)
   site/ui/              # `@seiza/site-ui`, the apex site's shell (site/ui/CLAUDE.md)
   components/tall-table/ # `seiza-tall-table` (components/tall-table/CLAUDE.md)
   engines/duckdb/       # DuckDB-Wasm: crate/ and web/, its bare host (host/) and its own browser checks (checks/) (engines/duckdb/CLAUDE.md)
@@ -104,6 +104,7 @@ just tall-table <recipe>   # the tall table's bare host: build, size, perf (its 
 just duckdb <recipe>       # the engine's own gate, in its bare host: check (lint, test, build, browsers) (its CLAUDE.md)
 just kirkwood <recipe>     # the showcase: dev, build, worker, deploy, deployed, test, see, lint (no check, perf, or report)
 just <app> report          # every app but a showcase and Tycho: the numbers in its README, its PLAN.md, and the root README's headlines, from perf/budgets.json and perf/results/
+just clean-temp            # removes this session's temp folder, ~/.cache/seiza-tmp/<session id>, and nothing outside it
 ```
 
 ## Measurement protocol
@@ -141,5 +142,6 @@ A new app starts from `docs/templates/app/`; a new component or engine, from `do
 ## Working agreements for Claude Code
 
 - **One milestone at a time.** At its start, restate its "done when" checks; at its end, show the evidence for each (numbers, trace excerpts, screenshots). Planning it in parts (one session each), naming a component's milestones and commits, and closing it before the next one starts: the `milestone` skill.
+- **Throwaway files go in the session's own folder, `~/.cache/seiza-tmp/$CLAUDE_CODE_SESSION_ID`,** every recipe's `TMPDIR` (the root `justfile`): run checks through `just`, never a script by itself, and put a session's bulky work (a copy of the repo, an install to try) there too. Once a session's runs are done, run `just clean-temp`, that command alone and whole (it's what the owner's permission rule allows), and say what went; what a later part needs is moved out first. It deletes nothing while one of the session's own runs or servers is up, and never touches another session's folder: it lists those over a week old, for the owner to rule on. A `/clear` starts a new id, so clean before one.
 - Tick `PLAN.md`'s checks as they pass, with their evidence; log each decision in `docs/DECISIONS.md` as it lands.
 - **Before any run expected to take over 20 minutes** (a perf suite, a measurement matrix, a size run with `--against`), stop and ask whether a code review will run first, **only if the session has changed code the review hasn't seen.** The user reviews every coding session's changes (`/code-review`), and a fix after the review would make the long run's numbers stale. A session that opens on reviewed code (a part that measures what an earlier part built) runs its long runs without asking, and asks only once it changes code. Tests, lint, and smoke checks don't need the question.
