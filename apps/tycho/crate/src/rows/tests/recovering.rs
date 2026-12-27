@@ -758,6 +758,31 @@ fn a_rebuild_stopped_rests_the_same() {
 }
 
 #[test]
+fn try_again_while_a_task_makes_the_rows_again_waits_for_it_then_builds() {
+    // Seed 270065068. A task's view opened sorted, landed, and lost with
+    // the engine: its sort's Stop rests it while its task still makes its
+    // table again. "Try again" has nothing to ask DuckDB yet, so the view
+    // waits again, and the sort is built once the table is made.
+    let mut view = World::view(false, true, rows(&[], Some("s")));
+    view.send(Event::Made { count: None });
+    view.copy_in();
+    let mut bench = Bench::new(vec![view]);
+    bench.restarted();
+    let view = &mut bench.views[0];
+    assert!(view.machine.making && view.running.is_empty());
+    assert_eq!(view.stop_sort(), None);
+    assert_eq!(view.machine.rest(), Some(&Rest::Stopped));
+    assert!(!view.machine.waits());
+    view.send(Event::TryAgain);
+    assert_eq!(view.machine.rest(), None);
+    assert!(view.machine.waits() && view.running.is_empty());
+    view.send(Event::Made { count: None });
+    view.copy_in();
+    assert!(view.drawn);
+    assert_eq!(view.table, rows(&[], Some("s")));
+}
+
+#[test]
 fn a_sorts_stop_over_rows_built_again_is_the_builds() {
     let mut bench = Bench::new(vec![World::sorted()]);
     bench.restarted();
@@ -932,7 +957,13 @@ fn a_stop_with_no_file_open_closes_nothing_and_a_restart_there_starts_again() {
     );
     // Its stop is no failure: DuckDB starts again, and the page says so.
     assert_eq!(recovery.handle(none), [recovery::Effect::Retry]);
-    assert_eq!(*recovery.state(), State::Restarting { reopen: false });
+    assert_eq!(
+        *recovery.state(),
+        State::Restarting {
+            reopen: false,
+            said: true
+        }
+    );
     assert_eq!(
         recovery.handle(recovery::Event::Ready),
         [recovery::Effect::Recovered {
@@ -952,7 +983,13 @@ fn restart_during_a_files_first_read_reads_it_again_and_never_closes_it() {
     let mut recovery = Recovery::new();
     recovery.handle(recovery::Event::Restart);
     assert_eq!(recovery.handle(reading.clone()), [recovery::Effect::Retry]);
-    assert_eq!(*recovery.state(), State::Restarting { reopen: true });
+    assert_eq!(
+        *recovery.state(),
+        State::Restarting {
+            reopen: true,
+            said: true
+        }
+    );
     assert_eq!(
         recovery.handle(recovery::Event::Ready),
         [
@@ -1000,13 +1037,11 @@ fn restart_from_the_first_screen_after_a_close_restarts_and_says_so() {
         file: File::None,
     };
     assert_eq!(recovery.handle(none.clone()), [recovery::Effect::Retry]);
-    // A stop that isn't the visitor's while it starts closes, as ever; a
-    // restart pressed again there starts it again.
+    // A stop that isn't the visitor's while it starts has nothing to
+    // close; a restart pressed again there starts it again.
     let mut again = recovery.clone();
-    assert_eq!(
-        again.handle(none.clone()),
-        [recovery::Effect::Close { why: Why::Twice }]
-    );
+    assert!(again.handle(none.clone()).is_empty());
+    assert_eq!(*again.state(), State::Closed(Why::Stopped));
     recovery.handle(recovery::Event::Restart);
     assert_eq!(recovery.handle(none), [recovery::Effect::Retry]);
     assert_eq!(recovery.handle(recovery::Event::Ready), said);
@@ -1117,6 +1152,7 @@ fn every_other_cell_of_the_recoverys_table_is_nothing() {
                 E::Settled,
                 E::Replaced,
                 E::Retry,
+                E::Answered,
                 E::Correct { file: File::None },
             ],
         ),
@@ -1129,6 +1165,8 @@ fn every_other_cell_of_the_recoverys_table_is_nothing() {
                 E::Changed,
                 E::Settled,
                 E::Retry,
+                E::Silent,
+                E::Answered,
             ],
         ),
         (
@@ -1143,6 +1181,8 @@ fn every_other_cell_of_the_recoverys_table_is_nothing() {
                 E::Unopened(FULL.into()),
                 E::Settled,
                 E::Retry,
+                E::Silent,
+                E::Answered,
             ],
         ),
         (
@@ -1155,6 +1195,7 @@ fn every_other_cell_of_the_recoverys_table_is_nothing() {
                 E::Unopened(FULL.into()),
                 E::Settled,
                 E::Retry,
+                E::Answered,
             ],
         ),
         (
@@ -1166,6 +1207,8 @@ fn every_other_cell_of_the_recoverys_table_is_nothing() {
                 E::Unstarted,
                 E::Settled,
                 E::Retry,
+                E::Silent,
+                E::Answered,
             ],
         ),
         (
@@ -1179,10 +1222,15 @@ fn every_other_cell_of_the_recoverys_table_is_nothing() {
                 E::Changed,
                 E::Unopened(FULL.into()),
                 E::Retry,
+                E::Silent,
+                E::Answered,
             ],
         ),
         (
-            State::Restarting { reopen: true },
+            State::Restarting {
+                reopen: true,
+                said: true,
+            },
             vec![
                 correct.clone(),
                 E::ReadAgain,
@@ -1191,6 +1239,7 @@ fn every_other_cell_of_the_recoverys_table_is_nothing() {
                 E::Unopened(FULL.into()),
                 E::Settled,
                 E::Retry,
+                E::Answered,
             ],
         ),
         (
@@ -1204,6 +1253,7 @@ fn every_other_cell_of_the_recoverys_table_is_nothing() {
                 E::Unopened(FULL.into()),
                 E::Settled,
                 E::Replaced,
+                E::Answered,
             ],
         ),
         (
@@ -1214,6 +1264,8 @@ fn every_other_cell_of_the_recoverys_table_is_nothing() {
                 E::Ready,
                 E::Settled,
                 E::Retry,
+                E::Silent,
+                E::Answered,
             ],
         ),
         (
@@ -1225,6 +1277,8 @@ fn every_other_cell_of_the_recoverys_table_is_nothing() {
                 E::Changed,
                 E::Settled,
                 E::Retry,
+                E::Silent,
+                E::Answered,
             ],
         ),
     ];
@@ -1236,8 +1290,254 @@ fn every_other_cell_of_the_recoverys_table_is_nothing() {
                 "{event:?} in {state:?}"
             );
             assert_eq!(*recovery.state(), state, "{event:?} in {state:?}");
+            assert!(!recovery.silent(), "{event:?} in {state:?}");
         }
     }
+}
+
+// The engine's start gone silent (`docs/DECISIONS.md`, "Scope",
+// 2026-12-27, "A start that goes silent…").
+
+/// The engine's stop, with nothing open.
+fn stopped_bare() -> recovery::Event {
+    recovery::Event::Stopped {
+        blamed: None,
+        file: File::None,
+    }
+}
+
+/// Sends `recovery` the silence, which starts and stops nothing.
+fn goes_silent(recovery: &mut Recovery) {
+    let state = recovery.state().clone();
+    assert!(recovery.handle(recovery::Event::Silent).is_empty());
+    assert!(recovery.silent(), "not silent in {state:?}");
+    assert_eq!(*recovery.state(), state);
+}
+
+#[test]
+fn retry_on_a_first_start_gone_silent_starts_another_and_says_nothing_after() {
+    // No file open, or one chosen and held for the start (which a stop is
+    // told of as none open), in either state of the page.
+    let mut page = Recovery::new();
+    goes_silent(&mut page);
+    assert_eq!(
+        page.handle(recovery::Event::Retry),
+        [recovery::Effect::StopEngine]
+    );
+    assert!(!page.silent());
+    // A second press before the stop is reported, or the clock's.
+    assert!(page.handle(recovery::Event::Retry).is_empty());
+    assert!(page.handle(recovery::Event::Silent).is_empty());
+    assert!(!page.silent());
+    // The stop is the visitor's: never "DuckDB stopped".
+    assert_eq!(page.handle(stopped_bare()), [recovery::Effect::Retry]);
+    assert_eq!(
+        *page.state(),
+        State::Restarting {
+            reopen: false,
+            said: false
+        }
+    );
+    // A second press while the new one starts, with nothing silent.
+    assert!(page.handle(recovery::Event::Retry).is_empty());
+    // It goes silent in its turn, and again.
+    for _ in 0..2 {
+        goes_silent(&mut page);
+        assert_eq!(
+            page.handle(recovery::Event::Retry),
+            [recovery::Effect::StopEngine]
+        );
+        assert_eq!(page.handle(stopped_bare()), [recovery::Effect::Retry]);
+    }
+    // Up: the status bar's own words, and no notice.
+    assert!(page.handle(recovery::Event::Ready).is_empty());
+    assert_eq!(*page.state(), State::Running);
+}
+
+#[test]
+fn a_restart_that_fails_closes_only_a_file_it_was_to_open_afresh() {
+    // `reopen`: false with no file open, or one held for the engine, which
+    // a close would let go: it waits on for the next Retry.
+    for (event, why, closes) in [
+        (recovery::Event::Unstarted, Why::Unstarted, Why::Unstarted),
+        (stopped_bare(), Why::Stopped, Why::Twice),
+    ] {
+        for said in [false, true] {
+            let restarting = |reopen| Recovery::in_state(State::Restarting { reopen, said });
+            let mut held = restarting(false);
+            assert!(held.handle(event.clone()).is_empty());
+            assert_eq!(*held.state(), State::Closed(why.clone()));
+            assert_eq!(
+                held.handle(recovery::Event::Retry),
+                [recovery::Effect::Retry]
+            );
+            assert!(held.handle(recovery::Event::Ready).is_empty());
+            assert_eq!(*held.state(), State::Running);
+
+            let mut afresh = restarting(true);
+            assert_eq!(
+                afresh.handle(event.clone()),
+                [recovery::Effect::Close {
+                    why: closes.clone()
+                }]
+            );
+            assert_eq!(*afresh.state(), State::Closed(closes.clone()));
+        }
+    }
+}
+
+#[test]
+fn a_silent_start_that_ends_by_itself_is_taken_as_any() {
+    // A slow answer, unpressed.
+    let mut page = Recovery::new();
+    goes_silent(&mut page);
+    assert!(page.handle(recovery::Event::Answered).is_empty());
+    assert!(!page.silent());
+    assert!(page.handle(recovery::Event::Retry).is_empty());
+    goes_silent(&mut page);
+    assert!(page.handle(recovery::Event::Ready).is_empty());
+    assert!(!page.silent());
+    assert_eq!(*page.state(), State::Running);
+
+    // It failed: Retry is a failed start's, and stops nothing.
+    let mut page = Recovery::new();
+    goes_silent(&mut page);
+    page.handle(recovery::Event::Unstarted);
+    assert!(!page.silent());
+    assert_eq!(
+        page.handle(recovery::Event::Retry),
+        [recovery::Effect::Retry]
+    );
+
+    // It stopped, unasked: the same.
+    let mut page = Recovery::new();
+    goes_silent(&mut page);
+    assert!(page.handle(stopped_bare()).is_empty());
+    assert!(!page.silent());
+    assert_eq!(*page.state(), State::Closed(Why::Stopped));
+}
+
+#[test]
+fn retry_on_a_silent_start_from_closed_stops_it_first() {
+    // Retry pressed after a close, and that start goes silent.
+    for press in [recovery::Event::Retry, recovery::Event::Restart] {
+        let mut page = Recovery::in_state(State::Closed(Why::Twice));
+        assert_eq!(
+            page.handle(recovery::Event::Retry),
+            [recovery::Effect::Retry]
+        );
+        goes_silent(&mut page);
+        assert_eq!(
+            page.handle(press.clone()),
+            [recovery::Effect::StopEngine],
+            "{press:?}"
+        );
+        assert!(!page.silent());
+        assert_eq!(page.handle(stopped_bare()), [recovery::Effect::Retry]);
+        // Restart says so once DuckDB is up; Retry doesn't.
+        let said = press == recovery::Event::Restart;
+        assert_eq!(
+            *page.state(),
+            State::Restarting {
+                reopen: false,
+                said
+            }
+        );
+        assert_eq!(page.handle(recovery::Event::Ready).len(), usize::from(said));
+    }
+}
+
+#[test]
+fn retry_on_a_silent_restart_keeps_what_the_restart_promised() {
+    // Restart during a file's first read: opened afresh, and said.
+    let mut page = Recovery::new();
+    page.handle(recovery::Event::Restart);
+    page.handle(recovery::Event::Stopped {
+        blamed: None,
+        file: File::Reading,
+    });
+    goes_silent(&mut page);
+    page.handle(recovery::Event::Retry);
+    assert_eq!(page.handle(stopped_bare()), [recovery::Effect::Retry]);
+    assert_eq!(
+        page.handle(recovery::Event::Ready),
+        [
+            recovery::Effect::OpenAfresh,
+            recovery::Effect::Recovered {
+                blamed: None,
+                by_visitor: true
+            }
+        ]
+    );
+
+    // Restart pressed over a Retry not reported yet, or the other way:
+    // one stop, and Restart's word is kept.
+    for presses in [
+        [recovery::Event::Retry, recovery::Event::Restart],
+        [recovery::Event::Restart, recovery::Event::Retry],
+    ] {
+        let mut page = Recovery::new();
+        goes_silent(&mut page);
+        for press in presses {
+            page.handle(press);
+        }
+        page.handle(stopped_bare());
+        assert_eq!(
+            *page.state(),
+            State::Restarting {
+                reopen: false,
+                said: true
+            }
+        );
+    }
+}
+
+#[test]
+fn retry_while_recovery_starts_silently_starts_it_over_and_keeps_the_file() {
+    // Slow to open too: the press asks nothing more.
+    let mut bench = Bench::slow(vec![filtered()]);
+    bench.stop(None);
+    bench.send(recovery::Event::ReadAgain);
+    goes_silent(&mut bench.recovery);
+    assert_eq!(
+        bench.send(recovery::Event::Retry),
+        [recovery::Effect::StopEngine]
+    );
+    assert_eq!(
+        bench.stop(None),
+        [
+            recovery::Effect::Lose { blamed: None },
+            recovery::Effect::Mark { by_visitor: true },
+            recovery::Effect::Retry,
+        ]
+    );
+    bench.back();
+    bench.views[0].index_in(10);
+    assert_eq!(bench.views[0].table, rows(&["A"], None));
+    assert_eq!(
+        bench.send(recovery::Event::Settled),
+        [recovery::Effect::Recovered {
+            blamed: None,
+            by_visitor: true
+        }]
+    );
+}
+
+#[test]
+fn another_file_opened_as_a_start_is_silent_leaves_it_silent() {
+    let mut bench = Bench::new(vec![filtered()]);
+    bench.stop(None);
+    goes_silent(&mut bench.recovery);
+    // The file is held for the same start, which hasn't answered.
+    assert!(bench.send(recovery::Event::Replaced).is_empty());
+    assert_eq!(*bench.recovery.state(), State::Running);
+    assert!(bench.recovery.silent());
+    assert_eq!(
+        bench.send(recovery::Event::Retry),
+        [recovery::Effect::StopEngine]
+    );
+    assert_eq!(bench.send(stopped_bare()), [recovery::Effect::Retry]);
+    assert!(bench.send(recovery::Event::Ready).is_empty());
 }
 
 // A correction to how the CSV is read (`docs/DECISIONS.md`, "Scope",
@@ -1503,7 +1803,47 @@ fn restart_during_a_corrections_read_reads_with_the_correction() {
         file: File::Reading,
     };
     assert_eq!(recovery.handle(stopped), [recovery::Effect::Retry]);
-    assert_eq!(*recovery.state(), State::Restarting { reopen: true });
+    assert_eq!(
+        *recovery.state(),
+        State::Restarting {
+            reopen: true,
+            said: true
+        }
+    );
+}
+
+#[test]
+fn a_press_while_a_corrections_read_is_recovered_keeps_the_correction() {
+    // While DuckDB starts, as the file opens, and as its rows are built:
+    // the file comes back with the columns the correction makes, never as
+    // one that changed.
+    for steps in 0..3 {
+        let mut bench = Bench::new(vec![filtered()]);
+        bench.correct();
+        bench.stop(None);
+        if steps >= 1 {
+            bench.send(recovery::Event::Ready);
+        }
+        if steps >= 2 {
+            bench.send(recovery::Event::Opened(shape(90)));
+        }
+        if steps == 0 {
+            goes_silent(&mut bench.recovery);
+            bench.send(recovery::Event::Retry);
+        } else {
+            bench.send(recovery::Event::Restart);
+        }
+        bench.stop(None);
+        assert!(
+            matches!(bench.recovery.state(), State::Starting(stop) if stop.corrected && stop.by_visitor),
+            "after {steps} steps"
+        );
+        bench.send(recovery::Event::Ready);
+        assert_eq!(
+            bench.send(recovery::Event::Opened(shape(90))),
+            [recovery::Effect::Restore]
+        );
+    }
 }
 
 #[test]
@@ -1673,7 +2013,13 @@ fn an_engine_that_wont_start_with_no_recovery_under_way_closes_nothing_and_leave
         bench.send(recovery::Event::Restart),
         [recovery::Effect::Retry]
     );
-    assert_eq!(*bench.recovery.state(), State::Restarting { reopen: false });
+    assert_eq!(
+        *bench.recovery.state(),
+        State::Restarting {
+            reopen: false,
+            said: true
+        }
+    );
 }
 
 #[test]

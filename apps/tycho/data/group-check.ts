@@ -465,7 +465,7 @@ interface TotalsByHand {
   value?: string;
 }
 const EVERY = ['count(*)', 'share', 'sum(mass_kg)', 'avg(mass_kg)', 'min(launch_date)', 'max(launch_date)', 'count(orbit)', 'count(DISTINCT vehicle)', 'median(mass_kg)'];
-const yearOf = (column: string): string => `date_trunc('year', ${column})`;
+const yearOf = (column: string): string => `CAST(date_trunc('year', ${column}) AS DATE)`;
 const TOTALS_BY_HAND: Record<string, TotalsByHand> = {
   'country, every summary': { keys: ['country'], totals: EVERY },
   'country, every summary, count > 20': { keys: ['country'], typed: 'n > 20', totals: EVERY },
@@ -480,7 +480,7 @@ const TOTALS_BY_HAND: Record<string, TotalsByHand> = {
     totals: ['count(*)', 'share', 'sum(mass_kg)', 'max(end_date)'],
   },
   // UTC: the zoned time read as the timestamp it was made from.
-  'zoned by day, avg, count > 30': { keys: ["date_trunc('day', launch_time)"], typed: 'n > 30', totals: ['count(*)', 'share', 'avg(inclination_deg)'] },
+  'zoned by day, avg, count > 30': { keys: ["CAST(date_trunc('day', launch_time) AS DATE)"], typed: 'n > 30', totals: ['count(*)', 'share', 'avg(inclination_deg)'] },
   'duplicates name': { keys: ['name'], own: 'n > 1', totals: ['count(*)'] },
   'duplicates name, count > 3': { keys: ['name'], own: 'n > 1', typed: 'n > 3', totals: ['count(*)'] },
   "duplicates name, orbit, count > 2 (orbit's NULL)": { keys: ['name', 'orbit'], own: 'n > 1', typed: 'n > 2', totals: ['count(*)'] },
@@ -489,7 +489,7 @@ const TOTALS_BY_HAND: Record<string, TotalsByHand> = {
   'country across orbit sum(mass_kg), count > 20': { keys: ['country'], spread: 'orbit', typed: 'n > 20', value: 'sum(mass_kg)' },
   'orbit across launch_date by year median(mass_kg), count < 500': {
     keys: ['orbit'],
-    spread: `CAST(CAST(${yearOf('launch_date')} AS DATE) AS VARCHAR)`,
+    spread: `CAST(${yearOf('launch_date')} AS VARCHAR)`,
     typed: 'n < 500',
     value: 'median(mass_kg)',
   },

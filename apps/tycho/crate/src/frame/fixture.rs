@@ -671,6 +671,7 @@ fn counts() -> crate::trust::Counts {
         note: true,
         loaded: true,
         duckdb: 12_000_000.0,
+        duckdb_in: false,
         webkit: true,
         worker_refused: false,
         rule: Some("default-src 'none'; connect-src 'self'".into()),

@@ -439,7 +439,7 @@ for (const [at, c] of cases.entries()) {
       // Short texts for three row groups, then one of 1,024 characters: a
       // row is as wide as the last group's, not as the file's average.
       const late = join(dir, 'late.parquet');
-      await connection.run(`COPY (SELECT CASE WHEN i < 15360 THEN 'x' ELSE array_to_string(list_transform(range(32), n -> md5((i * 100 + n)::VARCHAR)), '') END AS t FROM range(20480) r(i)) TO ${literal(late)} (FORMAT parquet, ROW_GROUP_SIZE 5120)`);
+      await connection.run(`COPY (SELECT CASE WHEN i < 15360 THEN 'x' ELSE array_to_string(list_transform(range(32), lambda n: md5((i * 100 + n)::VARCHAR)), '') END AS t FROM range(20480) r(i)) TO ${literal(late)} (FORMAT parquet, ROW_GROUP_SIZE 5120)`);
       const [, , , held, mean] = (await rows(c.footer.replace(literal(GCAT), literal(late))))[0] ?? [];
       if (!(Number(held) >= 1_040 && Number(held) < 1_100)) fail(`a file whose last row group is wide: ${held} B a row, not its 1,040`);
       // A sort's copy holds every row: a quarter of them wide.

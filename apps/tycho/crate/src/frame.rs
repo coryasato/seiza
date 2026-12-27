@@ -840,7 +840,8 @@ pub struct EngineView {
     /// Its words in the status bar.
     pub text: String,
     /// Retry is offered: it is down, and nothing starts it by itself
-    /// (never while the open file's recovery is offered or under way).
+    /// (never while the open file's recovery is offered or under way), or
+    /// its start has gone silent, that recovery's too.
     pub retry: bool,
 }
 
@@ -1198,6 +1199,15 @@ impl EngineView {
             state: "loading",
             text,
             retry: false,
+        }
+    }
+
+    /// The engine's start has gone silent: still loading, with Retry.
+    pub fn silent() -> Self {
+        Self {
+            state: "loading",
+            text: crate::recovery::words::SILENT_START.into(),
+            retry: true,
         }
     }
 
@@ -2705,9 +2715,10 @@ mod web {
         }));
     }
 
-    /// The status bar's Retry, after the engine failed to load or stopped
-    /// with no file to recover: an event of the file's recovery, which
-    /// starts the engine (`crate::recovery`).
+    /// The status bar's Retry, after the engine failed to load, stopped
+    /// with no file to recover, or went silent as it started: an event of
+    /// the file's recovery, which starts the engine, a silent one stopped
+    /// first (`crate::recovery`).
     #[wasm_bindgen]
     pub fn retry_engine() {
         send(on_workbench(|workbench, _, cx| {
@@ -2833,6 +2844,20 @@ mod fixture;
 mod tests {
     use super::*;
     use seiza_duckdb::sql::ColumnInfo;
+
+    #[test]
+    fn a_silent_start_is_still_loading_and_offers_retry() {
+        // The page draws Retry from `retry` and never as an engine that is
+        // down, which `failed` and `stopped` are.
+        assert_eq!(
+            EngineView::silent(),
+            EngineView {
+                state: "loading",
+                text: "DuckDB is taking long to start".into(),
+                retry: true,
+            }
+        );
+    }
 
     /// A step's `done` answer, its reply `text`, still out or not.
     fn done(text: &str, out: bool) -> Answer {

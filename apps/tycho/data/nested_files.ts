@@ -93,7 +93,7 @@ const NESTED = [
 ];
 const nested = [
   `[${word("'t1'")}, ${word("'t2'")} || ' ' || ${word("'t3'")}, 'c,d'] AS tags`,
-  `list_transform(range(8), k -> round((hash(i, k) % 100000) / 100000.0, 5)) AS scores`,
+  `list_transform(range(8), lambda k: round((hash(i, k) % 100000) / 100000.0, 5)) AS scores`,
   `[{'role': 'user', 'content': 'Classify the ticket: ' || ${word("'m1'")} || ' "' || ${word("'m2'")} || '", ' || ${word("'m3'")}}, {'role': 'assistant', 'content': ${word("'m4'")}}] AS messages`,
   `{'source': 'support-queue', 'customer': {'plan': {'name': ${word("'p'")}, 'limits': {'seats': (hash(i, 'seats') % 50)::BIGINT, 'regions': ['us', 'eu']}}}, 'lang': 'en'} AS meta`,
   `{'prompt_tokens': (hash(i, 'pt') % 4096)::BIGINT, 'completion_tokens': (hash(i, 'ct') % 1024)::BIGINT, 'cached': hash(i, 'c') % 3 = 0} AS usage`,
@@ -104,7 +104,7 @@ const nested = [
   `CASE WHEN hash(i, 'tc') % 4 = 0 THEN NULL ELSE [{'name': 'lookup', 'arguments': {'query': ${word("'q'")}, 'limit': (hash(i, 'l') % 20)::BIGINT}}] END AS tool_calls`,
 ];
 const WIDE = `SELECT i AS id, ${flat.slice(0, 45).join(', ')}, ${nested.join(', ')}, ${flat.slice(45).join(', ')} FROM range(${WIDE_ROWS}) r(i)`;
-const EMBEDDINGS = `SELECT i AS id, ${word("'label'")} AS label, list_transform(range(768), k -> round(sin(i * 131 + k), 7)::FLOAT) AS embedding FROM range(${EMBEDDING_ROWS}) r(i)`;
+const EMBEDDINGS = `SELECT i AS id, ${word("'label'")} AS label, list_transform(range(768), lambda k: round(sin(i * 131 + k), 7)::FLOAT) AS embedding FROM range(${EMBEDDING_ROWS}) r(i)`;
 /** `columns` of `select` as JSON text, cut at `cut` characters when given. */
 const asText = (select: string, columns: string[], cut?: number) =>
   `SELECT * REPLACE (${columns.map((c) => `${cut ? `left(CAST(to_json(${c}) AS VARCHAR), ${cut})` : `CAST(to_json(${c}) AS VARCHAR)`} AS ${c}`).join(', ')}) FROM (${select})`;
@@ -139,13 +139,13 @@ await write('drop/embeddings-cut.parquet', asText(EMBEDDINGS, ['embedding'], CUT
 
 await write(
   'drop/embeddings-random.parquet',
-  `SELECT i AS id, ${word("'label'")} AS label, list_transform(range(768), k -> ((hash(i, k) % 2000003) / 1000001.0 - 1)::FLOAT) AS embedding FROM range(${EMBEDDING_ROWS}) r(i)`,
+  `SELECT i AS id, ${word("'label'")} AS label, list_transform(range(768), lambda k: ((hash(i, k) % 2000003) / 1000001.0 - 1)::FLOAT) AS embedding FROM range(${EMBEDDING_ROWS}) r(i)`,
   `${embeddingSource}, none repeated`,
   4096,
 );
 await write(
   'drop/compresses.parquet',
-  `SELECT i AS id, 'class ' || (i % 20) AS class, list_transform(range(768), k -> (hash(i, k) % 8)::BIGINT) AS list, repeat('word' || (i % 50) || ' ', 700) AS text FROM range(40000) r(i)`,
+  `SELECT i AS id, 'class ' || (i % 20) AS class, list_transform(range(768), lambda k: (hash(i, k) % 8)::BIGINT) AS list, repeat('word' || (i % 50) || ' ', 700) AS text FROM range(40000) r(i)`,
   'generated: 40,000 rows of an id, a class, a list of 768 small integers, and one of 50 texts of 5 kB, which compress to almost nothing',
 );
 await write(
@@ -157,8 +157,8 @@ await write(
 // Past each limit of the Row tab's tree, a row a case; the last holds an
 // empty list and a NULL.
 const LONG = `SELECT i AS id,
-  CASE i WHEN 0 THEN list_transform(range(100000), k -> 'step ' || k || ', a line of a trace that goes on and on') WHEN 4 THEN [] ELSE ['step 0'] END AS trace,
-  CASE WHEN i < 4 THEN list_transform(range([2500, 1000, 101, 100][1 + i]), k -> 'event ' || k) END AS events,
+  CASE i WHEN 0 THEN list_transform(range(100000), lambda k: 'step ' || k || ', a line of a trace that goes on and on') WHEN 4 THEN [] ELSE ['step 0'] END AS trace,
+  CASE WHEN i < 4 THEN list_transform(range([2500, 1000, 101, 100][1 + i]), lambda k: 'event ' || k) END AS events,
   [{'role': 'user', 'content': repeat('Why was I charged twice? ', 1 + i::INTEGER * 20)}, {'role': 'assistant', 'content': repeat('One of them is a pending hold. ', 400)}] AS messages
   FROM range(5) r(i)`;
 const longSource = "generated: a nested value past each of the Row tab's limits: 4,000,000 characters; 100, 101, 1,000, and 2,500 items; texts past 300 and 10,000 characters";

@@ -1474,6 +1474,8 @@ pub struct Workbench {
     #[cfg(target_family = "wasm")]
     copies: crate::view_rows::Copies<crate::view_rows::EngineRunner>,
     _engine_status: Subscription,
+    #[cfg(target_family = "wasm")]
+    _engine_word: Subscription,
     /// The panel's visibility is part of the frame's state.
     _panel: Subscription,
     _focus_lost: Subscription,
@@ -1664,6 +1666,8 @@ impl Workbench {
                 None,
             ),
             _engine_status: cx.observe_global_in::<EngineStatus>(window, Self::engine_changed),
+            #[cfg(target_family = "wasm")]
+            _engine_word: cx.observe_global::<crate::engine::Word>(Self::start_spoke),
             _panel: cx.observe_global::<seiza::PerfOverlay>(|this, cx| {
                 if this.shown_frame.as_ref().map(|shown| shown.panel)
                     != Some(seiza::perf::is_visible(cx))
@@ -4815,7 +4819,12 @@ impl Workbench {
     /// once a frame), kept for the Connections section.
     #[cfg(target_family = "wasm")]
     pub(crate) fn take_counts(&mut self, counts: crate::trust::Counts, cx: &mut Context<Self>) {
+        let was = self.trust.duckdb_in();
         self.trust.take(counts);
+        // DuckDB's wasm is in, or another's download began.
+        if was != self.trust.duckdb_in() {
+            self.start_spoke(cx);
+        }
         cx.notify();
     }
 

@@ -45,6 +45,7 @@ fn visit() -> Counts {
         note: false,
         loaded: true,
         duckdb: 0.0,
+        duckdb_in: true,
         webkit: false,
         worker_refused: false,
         rule: Some("default-src 'none'; connect-src 'self'; frame-ancestors 'none'".into()),
@@ -67,6 +68,19 @@ fn block(host: &str, directive: &str, count: f64) -> Blocked {
         host: host.into(),
         directive: directive.into(),
         count,
+    }
+}
+
+#[test]
+fn duckdbs_wasm_is_in_as_the_page_last_said() {
+    let mut trust = Trust::default();
+    assert!(!trust.duckdb_in());
+    for duckdb_in in [true, false] {
+        trust.take(Counts {
+            duckdb_in,
+            ..visit()
+        });
+        assert_eq!(trust.duckdb_in(), duckdb_in);
     }
 }
 

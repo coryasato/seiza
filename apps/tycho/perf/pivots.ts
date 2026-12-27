@@ -196,7 +196,7 @@ const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
 const literal = (value: string, type: Spread['type']) =>
   type === 'number' || type === 'boolean' ? value : type === 'date' ? `DATE '${value}'` : `'${value.replaceAll("'", "''")}'`;
 const spreadSql = (spread: Spread) =>
-  spread.period ? `CASE WHEN ${quote(spread.column)} IS NULL THEN NULL ELSE date_trunc('${spread.period}', ${quote(spread.column)}) END` : quote(spread.column);
+  spread.period ? `CASE WHEN ${quote(spread.column)} IS NULL THEN NULL ELSE CAST(date_trunc('${spread.period}', ${quote(spread.column)}) AS DATE) END` : quote(spread.column);
 /** The rows in view, as a grouping reads them: `columns` each `expression
  *  AS alias`, kept through a `CASE` the scan can't push down. */
 function kept(from: string, columns: [string, string][], filter: string | null): string {

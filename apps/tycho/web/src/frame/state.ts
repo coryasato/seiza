@@ -703,8 +703,8 @@ export interface PanelProfile {
 }
 
 export interface FrameState {
-  /** `retry`: Retry is offered (never while the open file's recovery is
-   *  offered or under way). */
+  /** `retry`: Retry is offered: DuckDB is down and nothing starts it by
+   *  itself, or its start has gone silent (`loading` still). */
   engine: { state: 'loading' | 'ready' | 'failed' | 'stopped'; text: string; retry: boolean };
   /** The file whose rows are shown; null on the first screen. */
   file: FileState | null;

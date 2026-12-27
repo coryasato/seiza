@@ -22,7 +22,10 @@
  *   exports change them; and whether this tab's note holds an address.
  * - **Whether the page has loaded:** React in and the faces settled (one
  *   that failed counts); the app adds the engine locked.
- * - **DuckDB's wasm as it arrives,** through the engine's `loading`.
+ * - **DuckDB's wasm as it arrives,** through the engine's `loading`, and
+ *   that it is all in, from the watch (its request listed, or DuckDB asked
+ *   to open, whichever is heard): what the start does after it is
+ *   timed for silence (`Workbench::start_spoke`).
  *
  * Nothing here reads the network or sends anything: a listener and an
  * observer are no request.
@@ -54,6 +57,8 @@ export interface PageCounts {
   loaded: boolean;
   /** DuckDB's wasm, its bytes so far in the load under way. */
   duckdb: number;
+  /** It is all in, in the load under way. */
+  duckdbIn: boolean;
   /** The browser is WebKit (Safari, and every browser on iOS), some of
    *  whose versions report no connection refused in a worker. */
   webkit: boolean;
@@ -71,6 +76,7 @@ let kept: Kept[] | null = null;
 let reactIn = false;
 let facesSettled = false;
 let duckdb = 0;
+let duckdbIn = false;
 let workerRefused = false;
 let rule: string | null = null;
 let send: ((json: string) => void) | null = null;
@@ -168,6 +174,7 @@ function flush(): void {
     note: noted(),
     loaded: reactIn && facesSettled,
     duckdb,
+    duckdbIn,
     webkit: isWebKit(),
     workerRefused,
     rule,
@@ -202,8 +209,18 @@ if (typeof document !== 'undefined') listen();
 /** What DuckDB's worker reported (the watch, `engine/watch.ts`), its own
  *  requests and refusals, a worker started again's too. */
 export function reportWorker(report: WorkerReport): void {
-  if (report.kind === 'fetched') fetchedOne(report.url, report.size, true);
-  else {
+  if (report.kind === 'opening') {
+    duckdbIn = true;
+    changed();
+  } else if (report.kind === 'fetched') {
+    // Its one wasm but the extensions, which it asks for once it's open.
+    const path = ownPath(report.url) ?? '';
+    if (path.endsWith('.wasm') && !path.endsWith('.duckdb_extension.wasm')) {
+      duckdbIn = true;
+      changed();
+    }
+    fetchedOne(report.url, report.size, true);
+  } else {
     // A refused connection alone proves the line wrong: a browser may
     // report the worker's other refusals (`blob:`, `eval`) and not those.
     // `refused` then hands the flag in with the count it changes.
@@ -216,6 +233,7 @@ export function reportWorker(report: WorkerReport): void {
  *  starts. */
 export function reportLoading(bytes: number): void {
   duckdb = bytes;
+  if (bytes === 0) duckdbIn = false;
   changed();
 }
 

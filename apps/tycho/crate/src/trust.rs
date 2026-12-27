@@ -38,6 +38,8 @@ pub struct Counts {
     pub loaded: bool,
     /// DuckDB's wasm, its bytes so far in the load under way.
     pub duckdb: f64,
+    /// It is all in: the worker's own timeline lists it.
+    pub duckdb_in: bool,
     /// The browser is WebKit, some of whose versions report no connection
     /// refused in a worker.
     pub webkit: bool,
@@ -420,6 +422,12 @@ impl Trust {
     /// "Loading DuckDB · 12 MiB", from 1 MiB.
     pub fn duckdb_bytes(&self) -> u64 {
         bytes(self.counts.duckdb)
+    }
+
+    /// DuckDB's wasm is in, in the load under way: what its start does
+    /// after it is timed for silence (`Workbench::start_spoke`).
+    pub fn duckdb_in(&self) -> bool {
+        self.counts.duckdb_in
     }
 
     /// Whether files from the device no longer need the network: the page

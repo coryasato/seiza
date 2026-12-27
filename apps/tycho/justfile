@@ -301,10 +301,10 @@ lockdown url="http://localhost:5173/":
     node {{app_dir}}/perf/lockdown.ts {{url}}
 
 # The engine end to end in Chromium, Firefox, and WebKit: its self-test,
-# the engine's chunk refused, its worker stopped under an open file, and
-# Retry after each (the lock reported again, the self-test passing again, a
+# the engine's chunk refused, its worker stopped under an open file, its
+# start gone silent (an extension's answer held), and Retry after each (the lock reported again, the self-test passing again, a
 # file opening). Against the dev server by default; pass the preview's URL
-# for the release build; --only names browsers.
+# for the release build; --only names browsers, --runs the runs.
 engine url="http://localhost:5173/" *args:
     node {{app_dir}}/perf/engine.ts {{url}} {{args}}
 

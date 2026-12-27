@@ -175,7 +175,7 @@ interface Sniffed {
 async function sniff(page: Page, file: string, given = ''): Promise<Sniffed | { error: string }> {
   const sep = (code: number) => `chr(${code})`;
   const fields = ['Delimiter', 'Quote', 'Escape', 'NewLineDelimiter', 'CAST(HasHeader AS VARCHAR)', 'DateFormat', 'TimestampFormat'].map((field) => `coalesce(${field}, '')`);
-  const columns = `array_to_string(list_transform(Columns, c -> c.name || ${sep(29)} || c.type), ${sep(30)})`;
+  const columns = `array_to_string(list_transform(Columns, lambda c: c.name || ${sep(29)} || c.type), ${sep(30)})`;
   const answer = await read(page, `SELECT concat_ws(${sep(31)}, ${fields.join(', ')}, ${columns}) FROM sniff_csv(${literal(file)}${given ? `, ${given}` : ''})`);
   if ('error' in answer) return answer;
   const [delimiter, quote, escape, newLine, header, dateFormat, timestampFormat, described] = answer.value.split('\u001f');

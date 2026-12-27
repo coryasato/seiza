@@ -13,6 +13,9 @@
 //! - **Blames:** a stop names the view whose build the queue ran, or none.
 //! - **Fails to start or to lock** ([`Do::Unstarted`]), and is retried
 //!   ([`Do::Retry`]).
+//! - **Goes silent as it starts** ([`Do::Silent`], while it loads), and
+//!   answers a step after all ([`Do::Answered`]) or never: a drain presses
+//!   Retry on a start still silent.
 //! - **Opens the file again** as it was ([`Do::Reopened`]), with other
 //!   bytes ([`Do::Changed`]), with other rows ([`Do::Reshaped`]), or not
 //!   at all ([`Do::Unopened`]).
@@ -66,8 +69,9 @@
 //!    is, and none after; a view with no table draws no rows and one with
 //!    a table does; an unblamed view's replies don't change at the stop;
 //!    while the engine is down the state is never Running.
-//! 7. **A press gets an answer:** "Restart DuckDB", Retry, "Read it
-//!    again", and "Try again" each change the state or start something;
+//! 7. **A press gets an answer:** "Restart DuckDB", Retry (on an engine
+//!    that is down, and on a start gone silent), "Read it again", and
+//!    "Try again" each change the state or start something;
 //!    a step refused while DuckDB is down leaves its line.
 //! 8. **Nothing starts while the engine is down:** no build, no task, and
 //!    no rows land, before the file is open again in the engine's
@@ -80,7 +84,13 @@
 //!     left open.
 //! 12. **No step reaches a view's machine while it is down.**
 //! 13. **Every stop is said:** by the state while it mends, by the notice
-//!     after or the first screen's line, and by the log's mark.
+//!     after or the first screen's line, and by the log's mark; but for
+//!     Retry's on a start with nothing open, the status bar's alone.
+//! 14. **A silent start is only said:** the silence, and its end, start
+//!     and stop nothing, and no engine that is up, down, or being stopped
+//!     is ever said to be silent.
+//! 15. **A press while a correction's read is recovered keeps the
+//!     correction.**
 
 use super::*;
 use crate::recovery::{self, File, Opened, SLOW_OPEN_MS, Shape, State, Why};
@@ -161,7 +171,7 @@ pub(super) struct Blamed {
     asked_again: bool,
 }
 
-const EVENTS: [&str; 12] = [
+const EVENTS: [&str; 14] = [
     "stopped",
     "restart",
     "read again",
@@ -174,6 +184,8 @@ const EVENTS: [&str; 12] = [
     "replaced",
     "retry",
     "correct",
+    "silent",
+    "answered",
 ];
 
 const STATES: [&str; 8] = [
@@ -214,13 +226,15 @@ fn state_index(state: &State) -> usize {
 #[derive(Debug, Default, Clone)]
 pub(super) struct Reached {
     /// The recovery's events ([`EVENTS`]) by the state they met.
-    cells: [[u64; 8]; 12],
+    cells: [[u64; 8]; 14],
     stops: u64,
     blamed: u64,
     /// A stop while it mended, not the visitor's own.
     second: u64,
     /// A Restart's stop, reported.
     restarts: u64,
+    /// Retry pressed on a start gone silent.
+    silent_retries: u64,
     offered: u64,
     marks: u64,
     /// The notice after: "DuckDB … was started again".
@@ -257,6 +271,7 @@ impl Reached {
         self.blamed += other.blamed;
         self.second += other.second;
         self.restarts += other.restarts;
+        self.silent_retries += other.silent_retries;
         self.offered += other.offered;
         self.marks += other.marks;
         self.said_after += other.said_after;
@@ -274,7 +289,7 @@ impl Reached {
     pub(super) fn said(&self) -> String {
         let mut said = format!(
             "the engine stopped {} times ({} with a build blamed, {} a second stop, {} the \
-             visitor's restart), {} wedged; recovery offered {} times, the log marked {}, \"started \
+             visitor's restart), {} wedged, {} silent starts retried; recovery offered {} times, the log marked {}, \"started \
              again\" said {}; a file in its first read opened afresh {} times; tasks queued again \
              {}, steps refused while down {}, rows at rest {} times and tried again {}, an old \
              engine's answers {}; a stop compared with none {} times ({} blamed)\n",
@@ -283,6 +298,7 @@ impl Reached {
             self.second,
             self.restarts,
             self.wedges,
+            self.silent_retries,
             self.offered,
             self.marks,
             self.said_after,
@@ -334,6 +350,17 @@ impl Reached {
             );
             assert!(self.cells[1][at] > 0, "Restart never pressed in: {state}");
         }
+        // A start gone silent in every state one can be under way in.
+        for (at, state) in STATES.iter().enumerate() {
+            assert!(
+                !matches!(at, 0 | 2 | 5 | 6) || self.cells[12][at] > 0,
+                "no start went silent in: {state}"
+            );
+        }
+        assert!(
+            self.silent_retries > 0,
+            "Retry never pressed on a start gone silent"
+        );
         for (why, count) in WHYS.iter().zip(&self.closed) {
             assert!(*count > 0, "the file never closed: {why}");
         }
@@ -448,6 +475,8 @@ impl Model {
             recovery::Event::Replaced => 9,
             recovery::Event::Retry => 10,
             recovery::Event::Correct { .. } => 11,
+            recovery::Event::Silent => 12,
+            recovery::Event::Answered => 13,
         };
         self.tally.reached.cells[kind][state_index(&before)] += 1;
         let effects = self.recovery.handle(event.clone());
@@ -583,7 +612,13 @@ impl Model {
                 );
                 self.tally.reached.afresh += 1;
             }
-            recovery::Effect::Close { .. } => self.file_closes(FileIs::None),
+            recovery::Effect::Close { .. } => {
+                assert!(
+                    self.file != FileIs::None,
+                    "a close with no file open: one held for the engine would go with it"
+                );
+                self.file_closes(FileIs::None);
+            }
             recovery::Effect::Recovered { .. } => self.tally.reached.said_after += 1,
         }
     }
@@ -732,12 +767,41 @@ impl Model {
         }
     }
 
-    /// The first screen's Retry. Its button is there while the engine is
-    /// down and no recovery is offered or under way.
+    /// A step of the engine's start has had no answer for long (`silent`),
+    /// or has one after all: sent only while it loads, as the holder's
+    /// clock runs (`Workbench::start_spoke`).
+    pub(super) fn start_word(&mut self, silent: bool) {
+        if self.engine.up != Up::Loading {
+            return;
+        }
+        let event = if silent {
+            recovery::Event::Silent
+        } else {
+            recovery::Event::Answered
+        };
+        self.recover(event, false);
+        assert!(
+            self.recovery.silent() == (silent && !self.engine.stopping),
+            "a start is silent, and the page doesn't say so, or says so of one that answered: \
+             {:?}",
+            self.recovery.state()
+        );
+    }
+
+    /// The status bar's Retry. Its button is there while the engine is
+    /// down and no recovery is offered or under way, and on a start gone
+    /// silent.
     pub(super) fn retry(&mut self) {
         let there = self.engine.up == Up::Down
             && matches!(self.recovery.state(), State::Running | State::Closed(_));
+        let silent = self.recovery.silent();
+        self.tally.reached.silent_retries += u64::from(silent);
         self.recover(recovery::Event::Retry, false);
+        assert!(
+            !silent || self.engine.stopping,
+            "Retry on a silent start stopped nothing, in {:?}",
+            self.recovery.state()
+        );
         assert!(
             !there || self.engine.up == Up::Loading,
             "Retry did nothing: the engine is down, in {:?}",
@@ -846,6 +910,22 @@ impl Model {
             }
             _ => assert!(marks == 0, "the log is marked by no stop: {event:?}"),
         }
+        if matches!(event, recovery::Event::Silent | recovery::Event::Answered) {
+            assert!(
+                effects.is_empty() && before == after,
+                "{event:?} did more than be said: {effects:?}, from {before:?} to {after:?}"
+            );
+        }
+        // A press while a correction's read is recovered: still its.
+        if let State::Starting(was) | State::Opening(was) | State::Restoring(was) = before
+            && matches!(event, recovery::Event::Stopped { .. })
+            && restarts
+        {
+            assert!(
+                matches!(after, State::Starting(is) if is.corrected == was.corrected),
+                "a restart forgot how the file is read: from {before:?} to {after:?}"
+            );
+        }
         match event {
             recovery::Event::Restart => assert!(
                 !effects.is_empty() || before != after,
@@ -891,8 +971,10 @@ impl Model {
             );
         }
         // Back to Running by itself: the notice says what happened.
-        let back = matches!(before, State::Restoring(_) | State::Restarting { .. })
-            && *after == State::Running
+        let back = matches!(
+            before,
+            State::Restoring(_) | State::Restarting { said: true, .. }
+        ) && *after == State::Running
             && *event != recovery::Event::Replaced;
         if back {
             let said = effects
@@ -917,6 +999,10 @@ impl Model {
         assert!(
             self.engine.up != Up::Down || *state != State::Running,
             "the engine is down and the state is Running: nothing says so"
+        );
+        assert!(
+            !self.recovery.silent() || (self.engine.up == Up::Loading && !self.engine.stopping),
+            "a start is said to be silent with none under way: {state:?}"
         );
         for (at, view) in self.views.iter().enumerate() {
             let machine = &view.machine;
@@ -1021,6 +1107,8 @@ impl Model {
             Do::Restart
         } else if matches!(self.recovery.state(), State::Stopped(_)) {
             Do::ReadAgain
+        } else if self.recovery.silent() {
+            Do::Retry
         } else if self.engine.up == Up::Loading {
             Do::Ready
         } else if self.engine.opening {

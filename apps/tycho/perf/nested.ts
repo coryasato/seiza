@@ -174,7 +174,7 @@ async function writeFiles(): Promise<void> {
   const columns = Object.entries(TYPES).map(([name, type]) => `${name}: ${lit(type)}`).join(', ');
   await db.run(`COPY (SELECT * FROM read_json(${lit(FILE.jsonl)}, format = 'newline_delimited', columns = {${columns}}, maximum_object_size = 33554432)) TO ${lit(FILE.parquet)} (FORMAT parquet, DICTIONARY_SIZE_LIMIT 0)`);
   await db.run(
-    `COPY (SELECT i AS id, ['t' || i, 'u'] AS tags, [{'text': repeat('w', 10500)}] AS notes, list_transform(range(768), k -> ((hash(i, k) % 2000003) / 1000001.0 - 1)::DOUBLE) AS embedding FROM range(4096) r(i)) TO ${lit(REMOTE)} (FORMAT parquet, ROW_GROUP_SIZE 2048)`,
+    `COPY (SELECT i AS id, ['t' || i, 'u'] AS tags, [{'text': repeat('w', 10500)}] AS notes, list_transform(range(768), lambda k: ((hash(i, k) % 2000003) / 1000001.0 - 1)::DOUBLE) AS embedding FROM range(4096) r(i)) TO ${lit(REMOTE)} (FORMAT parquet, ROW_GROUP_SIZE 2048)`,
   );
 }
 

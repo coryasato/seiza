@@ -32,9 +32,15 @@
 //!   recovers from.
 //! - **Closed:** the file is closed, the first screen saying why.
 //!
+//! Beside the state, whether the engine's start has **gone silent**
+//! ([`Recovery::silent`]): a step of it past the wasm's download (DuckDB's
+//! opening, its first query, an extension, the lock) has had no answer
+//! for [`SILENT_START_MS`]. Nothing is stopped for it: the page says so and
+//! offers Retry, which is a stop the visitor makes.
+//!
 //! What the page says while it isn't Running is read from the state
 //! ([`Recovery::state`]: what was running, whose stop it was, how long the
-//! first open took), never kept beside it.
+//! first open took) and the silence, never kept beside them.
 //!
 //! # The rules, by event
 //!
@@ -52,7 +58,9 @@
 //!   *Starting, Opening, Restoring, Restarting:* a second stop, one rule:
 //!   the file closes ([`Why::Twice`]); from Restoring the views, back on
 //!   the engine that stopped, lose its tables first ([`Effect::Lose`]),
-//!   so their closing names none of them. *Rereading:* the views lost
+//!   so their closing names none of them; Restarting with no file to open
+//!   afresh is Closed with nothing to close ([`Why::Stopped`]), a file
+//!   held for the engine still held. *Rereading:* the views lost
 //!   their tables when the read began, so the log is marked and recovery
 //!   begins, or is offered, by the file's last whole read, the file read
 //!   with the correction asked and taken with whatever columns it makes
@@ -77,8 +85,9 @@
 //!   one still in its first read or never read whole under a correction,
 //!   which the visitor's own restart never closes): Restarting. *Stopped:* the offer's answer: it begins.
 //!   *Closed* on an engine that is down: Restarting, with no stop to wait
-//!   for. Each ends in [`Effect::Recovered`], the notice's "DuckDB started
-//!   again", or in the file closed.
+//!   for (one whose start went silent is stopped first). Each ends in
+//!   [`Effect::Recovered`], the notice's "DuckDB started again", or in the
+//!   file closed.
 //! - **"Read it again"** ([`Event::ReadAgain`]), the offer's press.
 //!   *Stopped:* it begins: Starting, [`Effect::Retry`].
 //! - **The engine is ready** ([`Event::Ready`], loaded and locked).
@@ -89,9 +98,11 @@
 //!   on an engine that was down: Running, the first screen with nothing
 //!   left to say.
 //! - **The engine failed to load or lock** ([`Event::Unstarted`]).
-//!   *Starting, Restarting:* Closed ([`Why::Unstarted`]); Retry is the
+//!   *Starting,* and *Restarting* with a file to open afresh: the file
+//!   closes ([`Why::Unstarted`]); Retry is the
 //!   engine's own. *Running* (the page's first start, or the engine
-//!   started for another file as a recovery was given up): Closed the
+//!   started for another file as a recovery was given up), and
+//!   *Restarting* with none: Closed the
 //!   same with nothing to close, a file held for the engine still held,
 //!   so Retry and Restart have an engine that is down to start.
 //! - **The file is open again** ([`Event::Opened`], its rows and columns).
@@ -132,7 +143,28 @@
 //!   *Starting, Opening, Restoring, Restarting, Rereading:* given up; the
 //!   engine is starting or up already. *Closed* on an engine that is up: Running. On one that is
 //!   down, nothing: the open is held until Retry's engine is ready.
-//! - **Retry** ([`Event::Retry`], the first screen's). *Closed* on an
+//! - **The start has gone silent** ([`Event::Silent`]; the holder has the
+//!   clock, and sends it only while the engine loads or locks). Wherever
+//!   an engine can be starting (*Running*, the page's first start or one
+//!   given up for another file; *Starting; Restarting; Closed* on an engine
+//!   that was down, Retry pressed): silent, and nothing else. Every other
+//!   state has its engine up or none: nothing. Nor while a stop the
+//!   visitor asked for isn't reported yet.
+//! - **It answered after all** ([`Event::Answered`], a step of the start):
+//!   silent no longer, the answer taken as any. So it is at Ready, at
+//!   Unstarted, and at a stop.
+//! - **Retry** ([`Event::Retry`], the status bar's). On a start gone
+//!   silent, a stop the visitor makes, as Restart's
+//!   ([`Effect::StopEngine`]), with nothing to ask first; the silence ends
+//!   with the press, so a second before the stop is reported does nothing,
+//!   and the new start may go silent in its turn. *Starting:* recovery
+//!   started over, as a Restart there. *Running, Closed:* Restarting; a
+//!   file held for the engine stays held, and opens once it's ready.
+//!   *Restarting:* the same again, a file it was to open afresh still so.
+//!   From a first start or from Closed nothing is said once DuckDB is up
+//!   but the status bar's own "DuckDB ready" (`said` of
+//!   [`State::Restarting`]): nothing was open, so nothing came back; a
+//!   Restart it started over still says so. Not silent, *Closed* on an
 //!   engine that is down: [`Effect::Retry`]; the file is not opened again.
 //!
 //! **What was running** is the holder's to say with the stop: the task the
@@ -157,6 +189,14 @@ pub const SLOW_OPEN_MS: u32 = 3_000;
 /// 30 s: a grouping of the 1 GB file, the groupings matrix's largest)
 /// (`docs/DECISIONS.md`, "Scope", 2026-12-05).
 pub const UNANSWERED_MS: u32 = 60_000;
+
+/// A step of the engine's start, past the download of its wasm, with no
+/// answer for this long, in ms, is said in the status bar, with Retry: a
+/// stalled start sends no error, and with no file open nothing else could
+/// stop it. Longer than the longest honest step on a slow line (Parquet's
+/// extension, 575 KiB: about 12 s at 50 KB/s) (`docs/DECISIONS.md`,
+/// "Scope", 2026-12-27, "A start that goes silent…").
+pub const SILENT_START_MS: u32 = 20_000;
 
 /// What a file's rows and columns were at its open: the same again, or the
 /// file changed.
@@ -247,9 +287,11 @@ pub enum State {
     Restoring(Stop),
     /// The visitor's restart, with no file to recover. `reopen`: one was
     /// still in its first read, and is opened afresh once the engine is
-    /// ready.
+    /// ready. `said`: the notice says DuckDB started again once it is; not
+    /// for Retry on a start gone silent, where nothing was open.
     Restarting {
         reopen: bool,
+        said: bool,
     },
     /// A correction's read, the engine up. The file's last whole read,
     /// none where it was never read whole.
@@ -280,8 +322,14 @@ pub enum Event {
     Settled,
     /// Another file is opened, or the visitor closed this one.
     Replaced,
-    /// The first screen's Retry.
+    /// The status bar's Retry: on an engine that is down, or a start gone
+    /// silent.
     Retry,
+    /// A step of the engine's start has had no answer for
+    /// [`SILENT_START_MS`].
+    Silent,
+    /// A step of the engine's start answered.
+    Answered,
     /// A correction to how the open CSV is read, its bytes checked.
     /// `file`: what is open, as a stop is told with.
     Correct { file: File },
@@ -328,12 +376,22 @@ pub enum Effect {
     },
 }
 
+/// The visitor's press that stopped the engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Press {
+    Restart,
+    /// Retry, on a start gone silent.
+    Retry,
+}
+
 /// One file's recovery.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recovery {
     state: State,
-    /// Restart stopped the engine, and its stop isn't reported yet.
-    restarting: bool,
+    /// A press stopped the engine, and its stop isn't reported yet.
+    pressed: Option<Press>,
+    /// The engine's start has gone silent.
+    silent: bool,
 }
 
 impl Default for Recovery {
@@ -346,7 +404,8 @@ impl Recovery {
     pub fn new() -> Self {
         Self {
             state: State::Running,
-            restarting: false,
+            pressed: None,
+            silent: false,
         }
     }
 
@@ -355,12 +414,19 @@ impl Recovery {
     pub(crate) fn in_state(state: State) -> Self {
         Self {
             state,
-            restarting: false,
+            pressed: None,
+            silent: false,
         }
     }
 
     pub fn state(&self) -> &State {
         &self.state
+    }
+
+    /// The engine's start has gone silent: Retry stops it and starts
+    /// another.
+    pub fn silent(&self) -> bool {
+        self.silent
     }
 
     /// The engine is gone or the file isn't back: a view takes no step.
@@ -379,32 +445,46 @@ impl Recovery {
     pub fn handle(&mut self, event: Event) -> Vec<Effect> {
         let mut out = Vec::new();
         let state = std::mem::replace(&mut self.state, State::Running);
-        // A Restart's stop is the next one reported, whatever it meets.
-        let restarted =
-            matches!(event, Event::Stopped { .. }) && std::mem::take(&mut self.restarting);
+        // The stop a press made is the next one reported, whatever it
+        // meets.
+        let pressed = matches!(event, Event::Stopped { .. })
+            .then(|| self.pressed.take())
+            .flatten();
+        let restarted = pressed.is_some();
+        // Only Restart promised to say so.
+        let says = pressed == Some(Press::Restart);
+        let silent = self.silent;
+        if matches!(
+            event,
+            Event::Answered | Event::Ready | Event::Unstarted | Event::Stopped { .. }
+        ) {
+            self.silent = false;
+        }
         self.state = match (state, event) {
             // The engine stopped.
             // The visitor's own restart's stop: never a second stop.
             (State::Running, Event::Stopped { file, .. }) if restarted => match file {
-                File::Open(file) => lose(None, true, file, &mut out),
-                File::Reading => restart(true, &mut out),
-                File::None => restart(false, &mut out),
+                File::Open(file) => lose(None, true, file, false, &mut out),
+                File::Reading => restart(true, says, &mut out),
+                File::None => restart(false, says, &mut out),
             },
             (
                 State::Starting(stop) | State::Opening(stop) | State::Restoring(stop),
                 Event::Stopped { .. },
-            ) if restarted => lose(None, true, stop.file, &mut out),
-            (State::Restarting { reopen }, Event::Stopped { .. }) if restarted => {
-                restart(reopen, &mut out)
+            ) if restarted => lose(None, true, stop.file, stop.corrected, &mut out),
+            (State::Restarting { reopen, said }, Event::Stopped { .. }) if restarted => {
+                restart(reopen, said || says, &mut out)
             }
             (State::Rereading(file), Event::Stopped { .. }) if restarted => match file {
                 Some(file) => marked(None, true, file, true, &mut out),
-                None => restart(true, &mut out),
+                None => restart(true, says, &mut out),
             },
-            (State::Closed(_), Event::Stopped { .. }) if restarted => restart(false, &mut out),
+            (State::Closed(_), Event::Stopped { .. }) if restarted => {
+                restart(false, says, &mut out)
+            }
 
             (State::Running, Event::Stopped { blamed, file }) => match file {
-                File::Open(file) => lose(blamed, false, file, &mut out),
+                File::Open(file) => lose(blamed, false, file, false, &mut out),
                 File::Reading => close(Why::FirstRead, &mut out),
                 File::None => State::Closed(Why::Stopped),
             },
@@ -413,6 +493,11 @@ impl Recovery {
             (State::Restoring(_), Event::Stopped { .. }) => {
                 out.push(Effect::Lose { blamed: None });
                 close(Why::Twice, &mut out)
+            }
+            // Nothing of its own to close: a file chosen meanwhile is held
+            // for the engine still, as on the page's first start.
+            (State::Restarting { reopen: false, .. }, Event::Stopped { .. }) => {
+                State::Closed(Why::Stopped)
             }
             (
                 State::Starting(_) | State::Opening(_) | State::Restarting { .. },
@@ -447,24 +532,41 @@ impl Recovery {
             }
             (State::Rereading(_), Event::Unopened(why)) => close(Why::Unopened(why), &mut out),
 
-            // Restart DuckDB: always, from anywhere.
-            (State::Stopped(stop), Event::Restart | Event::ReadAgain) => begin(stop, &mut out),
-            (State::Closed(why), Event::Restart) if why.engine_down() => restart(false, &mut out),
-            (state, Event::Restart) => {
-                self.restarting = true;
-                out.push(Effect::StopEngine);
+            // The engine's start, gone silent.
+            (
+                state @ (State::Running | State::Starting(_) | State::Restarting { .. }),
+                Event::Silent,
+            ) if self.pressed.is_none() => {
+                self.silent = true;
                 state
             }
+            (State::Closed(why), Event::Silent) if why.engine_down() && self.pressed.is_none() => {
+                self.silent = true;
+                State::Closed(why)
+            }
+            (state, Event::Retry) if silent => self.stop(Press::Retry, state, &mut out),
 
-            (State::Restarting { reopen }, Event::Ready) => {
+            // Restart DuckDB: always, from anywhere.
+            (State::Stopped(stop), Event::Restart | Event::ReadAgain) => begin(stop, &mut out),
+            (State::Closed(why), Event::Restart) if why.engine_down() && !silent => {
+                restart(false, true, &mut out)
+            }
+            (state, Event::Restart) => self.stop(Press::Restart, state, &mut out),
+
+            (State::Restarting { reopen, said }, Event::Ready) => {
                 if reopen {
                     out.push(Effect::OpenAfresh);
                 }
-                out.push(Effect::Recovered {
-                    blamed: None,
-                    by_visitor: true,
-                });
+                if said {
+                    out.push(Effect::Recovered {
+                        blamed: None,
+                        by_visitor: true,
+                    });
+                }
                 State::Running
+            }
+            (State::Restarting { reopen: false, .. }, Event::Unstarted) => {
+                State::Closed(Why::Unstarted)
             }
             (State::Restarting { .. }, Event::Unstarted) => close(Why::Unstarted, &mut out),
 
@@ -492,7 +594,9 @@ impl Recovery {
             (State::Opening(_), Event::Unopened(why)) => close(Why::Unopened(why), &mut out),
 
             // A Restart's stop is on its way: nothing is said to be back.
-            (State::Restoring(stop), Event::Settled) if self.restarting => State::Restoring(stop),
+            (State::Restoring(stop), Event::Settled) if self.pressed.is_some() => {
+                State::Restoring(stop)
+            }
             (State::Restoring(stop), Event::Settled) => {
                 out.push(Effect::Recovered {
                     blamed: stop.blamed,
@@ -526,18 +630,36 @@ impl Recovery {
         };
         out
     }
+
+    /// `press` stops the engine; the stop's report does the rest.
+    fn stop(&mut self, press: Press, state: State, out: &mut Vec<Effect>) -> State {
+        // Restart promised to say so: a Retry after it takes nothing back.
+        if self.pressed != Some(Press::Restart) {
+            self.pressed = Some(press);
+        }
+        self.silent = false;
+        out.push(Effect::StopEngine);
+        state
+    }
 }
 
 /// The views lose their tables and the log is marked; then recovery
 /// begins, or is offered where the file is slow to read and the visitor
-/// wasn't asked.
-fn lose(blamed: Option<TaskId>, by_visitor: bool, file: Opened, out: &mut Vec<Effect>) -> State {
+/// wasn't asked. `corrected`: the recovery started over was a correction's
+/// read's.
+fn lose(
+    blamed: Option<TaskId>,
+    by_visitor: bool,
+    file: Opened,
+    corrected: bool,
+    out: &mut Vec<Effect>,
+) -> State {
     out.push(Effect::Lose { blamed });
-    marked(blamed, by_visitor, file, false, out)
+    marked(blamed, by_visitor, file, corrected, out)
 }
 
 /// The log is marked; then recovery begins, or is offered. `corrected`: a
-/// correction's read was under way, the views' tables gone already.
+/// correction's read was under way, so the file comes back as it reads.
 fn marked(
     blamed: Option<TaskId>,
     by_visitor: bool,
@@ -566,9 +688,9 @@ fn begin(stop: Stop, out: &mut Vec<Effect>) -> State {
 }
 
 /// The visitor's restart with no file to recover.
-fn restart(reopen: bool, out: &mut Vec<Effect>) -> State {
+fn restart(reopen: bool, said: bool, out: &mut Vec<Effect>) -> State {
     out.push(Effect::Retry);
-    State::Restarting { reopen }
+    State::Restarting { reopen, said }
 }
 
 fn close(why: Why, out: &mut Vec<Effect>) -> State {

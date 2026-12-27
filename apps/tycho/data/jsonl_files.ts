@@ -52,7 +52,7 @@ const WORDS = "['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot', 'golf',
 const VOCABULARY = 5_000;
 /** `words` made-up words, the common ones far more often (a square's skew). */
 const prose = (seed: string) =>
-  `array_to_string(list_transform(range(40 + (hash(i, '${seed}n') % 400)::INTEGER), k -> getvariable('vocabulary')[1 + (pow((hash(i, k, '${seed}') % 100000) / 100000.0, 2) * ${VOCABULARY})::INTEGER]), ' ')`;
+  `array_to_string(list_transform(range(40 + (hash(i, '${seed}n') % 400)::INTEGER), lambda k: getvariable('vocabulary')[1 + (pow((hash(i, k, '${seed}') % 100000) / 100000.0, 2) * ${VOCABULARY})::INTEGER]), ' ')`;
 const SHAPES: Record<string, { select: (size: keyof typeof SIZES, rows: number) => string; source: string; needs?: (size: keyof typeof SIZES) => string }> = {
   flat: {
     needs: (size) => join(dataDir, size === '100m' ? 'fixtures/asteroids.csv' : 'drop/asteroids-x6.csv'),
@@ -65,7 +65,7 @@ const SHAPES: Record<string, { select: (size: keyof typeof SIZES, rows: number) 
     source: `generated: an id, a model, a prompt and a reply of 40 to 440 words each from ${VOCABULARY.toLocaleString('en-US')} made-up words, a score, a latency, a time`,
   },
   embeddings: {
-    select: (_, rows) => `SELECT i AS id, ${WORDS}[1 + (hash(i, 'label') % 8)::INTEGER] AS label, list_transform(range(768), k -> round(sin(i * 131 + k), 7)::FLOAT) AS embedding FROM range(${rows}) r(i)`,
+    select: (_, rows) => `SELECT i AS id, ${WORDS}[1 + (hash(i, 'label') % 8)::INTEGER] AS label, list_transform(range(768), lambda k: round(sin(i * 131 + k), 7)::FLOAT) AS embedding FROM range(${rows}) r(i)`,
     source: 'generated: an id, a label, and a list of 768 floats',
   },
 };
@@ -76,7 +76,7 @@ const version = String((await (await db.run('SELECT version()')).getRows())[0]![
 mkdirSync(join(dataDir, 'drop'), { recursive: true });
 // The vocabulary: each word one to three syllables, by its number.
 await db.run(
-  `SET VARIABLE vocabulary = (SELECT list(array_to_string(list_transform(range(1 + (hash(w, 'n') % 3)::INTEGER), s -> 'bcdfghjklmnprstvwxyz'[1 + (hash(w * 7 + s, 'c') % 20)::INTEGER] || 'aeiou'[1 + (hash(w * 7 + s, 'v') % 5)::INTEGER] || ['', '', 'n', 'r', 's', 'l'][1 + (hash(w * 7 + s, 'e') % 6)::INTEGER]), '') ORDER BY w) FROM range(${VOCABULARY}) v(w))`,
+  `SET VARIABLE vocabulary = (SELECT list(array_to_string(list_transform(range(1 + (hash(w, 'n') % 3)::INTEGER), lambda s: 'bcdfghjklmnprstvwxyz'[1 + (hash(w * 7 + s, 'c') % 20)::INTEGER] || 'aeiou'[1 + (hash(w * 7 + s, 'v') % 5)::INTEGER] || ['', '', 'n', 'r', 's', 'l'][1 + (hash(w * 7 + s, 'e') % 6)::INTEGER]), '') ORDER BY w) FROM range(${VOCABULARY}) v(w))`,
 );
 const one = async (text: string) => (await (await db.run(text)).getRows())[0]![0];
 

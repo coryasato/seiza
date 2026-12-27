@@ -1,8 +1,8 @@
 // The engine end to end on the page, in Chromium, Firefox, and WebKit
 // (`engines/duckdb/CLAUDE.md`, "Tests"): its self-test, the two ways it goes
-// down, and Retry after each. Every run has `?selftest`, which runs once the
+// down, and Retry after each; and its start gone silent. Every run has `?selftest`, which runs once the
 // engine's lockdown settles, after each Ready: so the self-test runs again
-// after every Retry. Six runs a browser:
+// after every Retry. Eleven runs a browser:
 //
 // 1. Self-test: `__tychoSelftest` passes (SELECT 42, every type the table
 //    shows, cancel within 200 ms and a query after it), after the lock.
@@ -31,6 +31,21 @@
 //    that it didn't load) and shows Retry, nothing starts an engine until
 //    it's pressed, and Retry loads, locks, passes the self-test, and opens
 //    the sample.
+// 6. A silent start (`crate/src/recovery.rs`, `Event::Silent`; the wait
+//    lowered by `?silent_start_ms`), the page served through a proxy of the
+//    script's own that holds an extension's answer. Five runs:
+//    `silent`, Parquet's held: the status bar says DuckDB is taking long,
+//    with Retry, and nothing is stopped or started by itself; Retry stops
+//    that worker and starts one more, which goes silent in its turn; once
+//    the server answers, Retry locks, the status bar says "DuckDB ready"
+//    and the first screen nothing, and the sample opens. `held`, JSON's
+//    held and the sample chosen meanwhile: it waits through Retry and opens
+//    by itself. `slow`, Parquet's held, then answered with nothing pressed:
+//    the answer is taken, the line and Retry go, and one engine started.
+//    `kept`, JSON's held, the sample chosen, and the start Retry makes cut:
+//    the sample waits on and opens at the next Retry. `unlisted`, no answer
+//    held: DuckDB's first call after opening never sent, its wasm missing
+//    from the worker's timeline, and the line is said all the same.
 //
 // A check never stops the engine through `__tychoBridge.stop()`: the bridge
 // forgets a stopped engine at the refusal its caller hears, so Rust would
@@ -39,9 +54,11 @@
 // Against the dev server by default (`just tycho dev`); pass the preview's
 // URL for the release build.
 // Usage: node apps/tycho/perf/engine.ts [url] [--only chromium,firefox,webkit]
-// (or --only=…; any other flag is refused)
+// [--runs silent,held,…] (or --only=…; any other flag is refused)
 
 import { chromium, firefox, webkit, type BrowserContext, type BrowserType, type Page, type Worker } from '@playwright/test';
+import { createServer, request as httpRequest } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
 
 const url = new URL(process.argv.find((arg) => /^https?:/.test(arg)) ?? 'http://localhost:5173/');
@@ -270,15 +287,19 @@ async function stoppedRun(page: Page): Promise<Outcome[]> {
   return outcomes;
 }
 
-/** `--only firefox,webkit` or `--only=firefox,webkit`: those browsers alone.
- *  Any other flag is refused, so a misspelled one never runs all three. */
-const onlyAt = process.argv.findIndex((arg) => arg === '--only' || arg.startsWith('--only='));
-const onlyGiven = onlyAt >= 0;
-const onlyArg = !onlyGiven ? undefined : process.argv[onlyAt]!.startsWith('--only=') ? process.argv[onlyAt]!.slice('--only='.length) : process.argv[onlyAt + 1];
-const only = onlyArg && !onlyArg.startsWith('-') ? onlyArg.split(',').filter(Boolean) : undefined;
-const stray = process.argv.slice(2).filter((arg, at) => arg.startsWith('-') && at + 2 !== onlyAt);
+/** `--only firefox,webkit` (those browsers alone) and `--runs silent,held`
+ *  (those runs alone), or with `=`. Any other flag is refused, so a
+ *  misspelled one never runs everything. */
+function listed(flag: string): { at: number; given: boolean; names?: string[] } {
+  const at = process.argv.findIndex((arg) => arg === flag || arg.startsWith(`${flag}=`));
+  const arg = at < 0 ? undefined : process.argv[at]!.startsWith(`${flag}=`) ? process.argv[at]!.slice(flag.length + 1) : process.argv[at + 1];
+  return { at, given: at >= 0, names: arg && !arg.startsWith('-') ? arg.split(',').filter(Boolean) : undefined };
+}
+const { at: onlyAt, given: onlyGiven, names: only } = listed('--only');
+const { at: runsAt, given: runsGiven, names: runs } = listed('--runs');
+const stray = process.argv.slice(2).filter((arg, at) => arg.startsWith('-') && at + 2 !== onlyAt && at + 2 !== runsAt);
 if (stray.length) {
-  console.error(`unknown flag ${stray.join(', ')}; takes [url] [--only chromium,firefox,webkit]`);
+  console.error(`unknown flag ${stray.join(', ')}; takes [url] [--only chromium,firefox,webkit] [--runs <names>]`);
   process.exit(2);
 }
 type StopGlobal = { __tychoStopEngine?: () => void };
@@ -346,19 +367,240 @@ async function loadingRun(page: Page): Promise<Outcome[]> {
   return outcomes;
 }
 
+/** The page's origin for a silent run: `url`'s server, forwarded, but for
+ *  the addresses `held` matches, whose requests wait until `release`. */
+interface Holding {
+  url: URL;
+  /** Requests held so far, answered since or not. */
+  held: number;
+  /** From here on what is held, and asked for since, is cut, as by a
+   *  network gone; until `release`. */
+  cut(): void;
+  release(): void;
+  close(): void;
+}
+async function holdAnswers(matching: RegExp): Promise<Holding> {
+  let waiting: (() => void)[] | null = [];
+  let cutting = false;
+  const server = createServer((req, res) => {
+    const forward = () => {
+      // Its worker was stopped meanwhile: no one to answer.
+      if (res.destroyed) return;
+      const sent = httpRequest({ host: url.hostname, port: url.port, path: req.url, method: req.method, headers: { ...req.headers, host: url.host } }, (answer) => {
+        res.writeHead(answer.statusCode ?? 502, answer.headers);
+        answer.pipe(res);
+      });
+      sent.on('error', (error) => (res.headersSent ? res.destroy() : res.writeHead(502).end(String(error))));
+      req.pipe(sent);
+    };
+    if (!waiting || !matching.test(req.url ?? '')) return forward();
+    if (cutting) return void res.destroy();
+    holding.held += 1;
+    waiting.push(forward);
+  });
+  await new Promise<void>((done, failed) => server.once('error', failed).listen(0, 'localhost', done));
+  const at = new URL(url);
+  at.port = String((server.address() as AddressInfo).port);
+  at.searchParams.set('silent_start_ms', String(SILENT_MS));
+  const holding: Holding = {
+    url: at,
+    held: 0,
+    cut() {
+      cutting = true;
+    },
+    release() {
+      cutting = false;
+      const all = waiting ?? [];
+      waiting = null;
+      for (const forward of all) forward();
+    },
+    close() {
+      server.close();
+      server.closeAllConnections();
+    },
+  };
+  return holding;
+}
+/** The silence lowered to this, over an honest step's time on a busy
+ *  machine: a step this slow with nothing held would fail a run. */
+const SILENT_MS = 3_000;
+const SILENT_WORDS = 'DuckDB is taking long to start';
+const footerText = async (page: Page) => (await page.locator('footer [role=status]').innerText()).replace(/\s+/g, ' ').trim();
+const enginesStarted = async (page: Page) => (await marks(page, ENGINE_START_MARK)).length;
+
+/** The status bar says the start is silent, beside Retry, with nothing
+ *  locked, `engines` started, and, given `holding`, a request held. */
+async function saidSilent(page: Page, holding: Holding | null, engines: number): Promise<Outcome> {
+  const said = await page
+    .waitForFunction((words) => document.querySelector('footer [role=status]')?.textContent?.includes(words), SILENT_WORDS, { timeout: TIMEOUT })
+    .then(() => true)
+    .catch(() => false);
+  const retry = await page.locator('footer [data-action=retry]').isVisible();
+  const [w, started, locks] = [await workbench(page), await enginesStarted(page), (await marks(page, LOCKED_MARK)).length];
+  return {
+    what: `start ${engines} goes silent: the status bar says so, with Retry`,
+    ok: said && retry && w?.engine === 'loading' && started === engines && locks === 0 && (!holding || holding.held >= engines),
+    detail: `"${await footerText(page)}"; ${w?.engine}, ${started} started, ${locks} locks${holding ? `, ${holding.held} held` : ''}`,
+  };
+}
+
+/** Presses the silent start's Retry: the status bar says DuckDB starts
+ *  again, with no Retry, so the line read next is the new start's. */
+async function startedOver(page: Page): Promise<Outcome> {
+  await page.click('footer [data-action=retry]');
+  const starting = await page
+    .waitForFunction(() => /Starting DuckDB again/.test(document.querySelector('footer [role=status]')?.textContent ?? ''), null, { timeout: TIMEOUT })
+    .then(() => true)
+    .catch(() => false);
+  const during = await page.locator('footer [data-action=retry]').count();
+  return { what: 'Retry: "Starting DuckDB again…", with no Retry', ok: starting && during === 0, detail: `"${await footerText(page)}", ${during} Retry` };
+}
+
+/** DuckDB is ready, said by the status bar alone. */
+async function readyAlone(page: Page): Promise<Outcome> {
+  await waitWorkbench(page, "w.engine === 'ready'");
+  await page.waitForFunction(() => /DuckDB ready/.test(document.querySelector('footer [role=status]')?.textContent ?? ''), null, { timeout: TIMEOUT });
+  const line = await page.locator('#first [data-first-line]').count();
+  const retry = await page.locator('footer [data-action=retry]').count();
+  const said = await footerText(page);
+  return { what: 'then only "DuckDB ready": no line on the first screen, no Retry', ok: said === 'DuckDB ready' && line === 0 && retry === 0, detail: `"${said}", ${line} lines, ${retry} Retry` };
+}
+
+async function silentRun(page: Page, holding?: Holding): Promise<Outcome[]> {
+  const outcomes: Outcome[] = [await saidSilent(page, holding!, 1)];
+  // wait: fixed, nothing may stop or start by itself in this span
+  await page.waitForTimeout(1_500);
+  outcomes.push({ what: 'nothing is stopped or started by itself', ok: (await enginesStarted(page)) === 1 && (await footerText(page)).startsWith(SILENT_WORDS), detail: `${await enginesStarted(page)} started` });
+  // The first press, the server still holding: one more engine.
+  outcomes.push(await startedOver(page));
+  outcomes.push(await saidSilent(page, holding!, 2));
+  holding!.release();
+  // The held answer may land before the press; either way it ends ready.
+  outcomes.push(await retry(page, 0));
+  outcomes.push(await readyAlone(page));
+  // A start stopped before its lock leaves a self-test of its own, which
+  // the next stop fails: this engine's replaces it.
+  await page.waitForFunction(() => (globalThis as CheckGlobal).__tychoSelftest?.ok === true, null, { timeout: 10_000 }).catch(() => {});
+  outcomes.push(await selftest(page));
+  outcomes.push(await openSample(page));
+  outcomes.push(await stillUp(page));
+  return outcomes;
+}
+
+async function heldRun(page: Page, holding?: Holding): Promise<Outcome[]> {
+  await page.click('#first [data-action=sample]');
+  const outcomes: Outcome[] = [await saidSilent(page, holding!, 1)];
+  // The sample is downloaded and waits for DuckDB.
+  await waitWorkbench(page, "w.state === 'opening' && /Waiting for the engine/.test(w.status ?? '')");
+  outcomes.push(await startedOver(page));
+  outcomes.push(await saidSilent(page, holding!, 2));
+  const waits = await workbench(page);
+  outcomes.push({ what: 'the file chosen still waits', ok: waits?.state === 'opening', detail: `${waits?.state}, ${waits?.status}` });
+  await page.click('footer [data-action=retry]');
+  holding!.release();
+  const open = await waitWorkbench(page, "w.engine === 'ready' && w.state === 'open' && w.rows > 0")
+    .then(() => true)
+    .catch(() => false);
+  expectedErrorsEnd = pageErrors.length;
+  const w = await workbench(page);
+  outcomes.push({ what: 'and opens by itself once DuckDB is up', ok: open && (await enginesStarted(page)) === 3, detail: `${w?.state}, ${w?.rows} rows, ${await enginesStarted(page)} started` });
+  outcomes.push(await stillUp(page));
+  return outcomes;
+}
+
+async function slowRun(page: Page, holding?: Holding): Promise<Outcome[]> {
+  const outcomes: Outcome[] = [await saidSilent(page, holding!, 1)];
+  holding!.release();
+  outcomes.push(await readyAlone(page));
+  outcomes.push({ what: 'the slow answer is taken: no engine but the first', ok: (await enginesStarted(page)) === 1, detail: `${await enginesStarted(page)} started` });
+  outcomes.push(await selftest(page));
+  outcomes.push(await openSample(page));
+  return outcomes;
+}
+
+/** Stuck before DuckDB's first answer, its wasm not in the worker's
+ *  timeline (a browser may leave a cached one out, or list it at 0 bytes):
+ *  the start is said to be silent all the same. The page drops what the
+ *  watch says of the wasm, and never sends DuckDB its first call after
+ *  opening (both undone by `__stuck` false). */
+function unlisted() {
+  const at = globalThis as { __stuck?: boolean };
+  at.__stuck = true;
+  const heard = Object.getOwnPropertyDescriptor(MessagePort.prototype, 'onmessage')!;
+  Object.defineProperty(MessagePort.prototype, 'onmessage', {
+    ...heard,
+    set(this: MessagePort, hear: ((event: MessageEvent) => void) | null) {
+      const some = (event: MessageEvent) => {
+        const report = event.data as { kind?: string; url?: string } | null;
+        if (report?.kind !== 'fetched' || !report.url?.endsWith('.wasm')) hear?.(event);
+      };
+      heard.set!.call(this, hear && some);
+    },
+  });
+  const send = Worker.prototype.postMessage as (this: Worker, ...args: unknown[]) => void;
+  Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+    if (at.__stuck && (args[0] as { type?: string } | null)?.type === 'CONNECT') return;
+    send.apply(this, args);
+  } as typeof Worker.prototype.postMessage;
+}
+
+async function unlistedRun(page: Page): Promise<Outcome[]> {
+  const outcomes: Outcome[] = [await saidSilent(page, null, 1)];
+  await page.evaluate(() => ((globalThis as { __stuck?: boolean }).__stuck = false));
+  outcomes.push(await retry(page, 0));
+  outcomes.push(await readyAlone(page));
+  outcomes.push(await openSample(page));
+  return outcomes;
+}
+
+/** A file chosen while DuckDB starts, the start silent, and the one Retry
+ *  makes failing: the file waits on, and opens at the next Retry. */
+async function keptRun(page: Page, holding?: Holding): Promise<Outcome[]> {
+  await page.click('#first [data-action=sample]');
+  const outcomes: Outcome[] = [await saidSilent(page, holding!, 1)];
+  await waitWorkbench(page, "w.state === 'opening' && /Waiting for the engine/.test(w.status ?? '')");
+  holding!.cut();
+  await page.click('footer [data-action=retry]');
+  const failed = await waitWorkbench(page, "w.engine === 'failed'")
+    .then(() => true)
+    .catch(() => false);
+  const w = await workbench(page);
+  outcomes.push({ what: "Retry's start fails: the file chosen still waits", ok: failed && w?.state === 'opening', detail: `${w?.engine}, ${w?.state}` });
+  holding!.release();
+  await page.click('footer [data-action=retry]');
+  const open = await waitWorkbench(page, "w.engine === 'ready' && w.state === 'open' && w.rows > 0")
+    .then(() => true)
+    .catch(() => false);
+  expectedErrorsEnd = pageErrors.length;
+  const then = await workbench(page);
+  outcomes.push({ what: 'and opens by itself at the next Retry', ok: open, detail: `${then?.engine}, ${then?.state}, ${then?.rows} rows` });
+  outcomes.push(await stillUp(page));
+  return outcomes;
+}
+
+/** A run that holds no answer, for the lowered wait alone. */
+const NOTHING = /^$/;
+const PARQUET = /\/parquet\.duckdb_extension\.wasm/;
+const JSON_EXTENSION = /\/json\.duckdb_extension\.wasm/;
+
 const ENGINES_ALL: { name: string; type: BrowserType }[] = [
   { name: 'chromium', type: chromium },
   { name: 'firefox', type: firefox },
   { name: 'webkit', type: webkit },
 ];
 
-const RUNS: { name: string; run: (page: Page) => Promise<Outcome[]>; before?: (context: BrowserContext) => Promise<void> }[] = [
+const RUNS: { name: string; run: (page: Page, holding?: Holding) => Promise<Outcome[]>; before?: (context: BrowserContext) => Promise<void>; hold?: RegExp }[] = [
   { name: 'selftest', run: selftestRun },
   { name: 'failed', run: failedLoadRun(ENGINE_CHUNK), before: refuseChunk(ENGINE_CHUNK) },
   { name: 'plugins', run: failedLoadRun(PLUGINS_CHUNK), before: refuseChunk(PLUGINS_CHUNK) },
   { name: 'stopped', run: stoppedRun },
   { name: 'asked', run: askedRun },
   { name: 'loading', run: loadingRun },
+  { name: 'silent', run: silentRun, hold: PARQUET },
+  { name: 'held', run: heldRun, hold: JSON_EXTENSION },
+  { name: 'slow', run: slowRun, hold: PARQUET },
+  { name: 'kept', run: keptRun, hold: JSON_EXTENSION },
+  { name: 'unlisted', run: unlistedRun, hold: NOTHING, before: async (context) => void (await context.addInitScript(unlisted)) },
 ];
 
 let failures = 0;
@@ -367,6 +609,11 @@ const print = (browser: string, part: string, outcome: Outcome) => {
   console.log(`${browser.padEnd(9)}${part.padEnd(9)}${outcome.ok ? 'ok  ' : 'FAIL'}  ${outcome.what}: ${outcome.detail}`);
 };
 
+const unknownRuns = runsGiven ? (runs ?? ['(none)']).filter((name) => !RUNS.some((run) => run.name === name)) : [];
+if (unknownRuns.length) {
+  console.error(`--runs takes ${RUNS.map((run) => run.name).join(', ')}; got ${unknownRuns.join(', ')}`);
+  process.exit(2);
+}
 const ENGINES = ENGINES_ALL.filter(({ name }) => !onlyGiven || only?.includes(name));
 const unknown = onlyGiven ? (only ?? ['(none)']).filter((name) => !ENGINES_ALL.some((engine) => engine.name === name)) : [];
 if (unknown.length || !ENGINES.length) {
@@ -377,10 +624,11 @@ if (unknown.length || !ENGINES.length) {
 for (const { name, type } of ENGINES) {
   const browser = await type.launch();
   try {
-    for (const { name: part, run, before } of RUNS) {
+    for (const { name: part, run, before, hold } of RUNS.filter((run) => !runsGiven || runs!.includes(run.name))) {
       pageErrors.length = 0;
       expectedErrorsEnd = 0;
       const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+      const holding = hold && (await holdAnswers(hold));
       try {
         const page = await context.newPage();
         page.on('pageerror', (error) => pageErrors.push(error.message));
@@ -391,8 +639,8 @@ for (const { name, type } of ENGINES) {
         });
         await context.addInitScript(countWorkerErrors);
         await before?.(context);
-        await page.goto(url.href);
-        for (const outcome of await run(page)) print(name, part, outcome);
+        await page.goto((holding?.url ?? url).href);
+        for (const outcome of await run(page, holding)) print(name, part, outcome);
         // Before Retry the run broke the engine on purpose; after it, nothing may err.
         const unexpected = pageErrors.filter((error, at) => !(at < expectedErrorsEnd && EXPECTED_ERRORS.test(error)));
         for (const error of unexpected) print(name, part, { what: 'no console error', ok: false, detail: error.split('\n')[0]! });
@@ -400,6 +648,7 @@ for (const { name, type } of ENGINES) {
         print(name, part, { what: 'the run finished', ok: false, detail: error instanceof Error ? error.message.split('\n')[0]! : String(error) });
       } finally {
         await context.close();
+        holding?.close();
       }
     }
   } finally {

@@ -1120,6 +1120,7 @@ export const counts = {
   "note": true,
   "loaded": true,
   "duckdb": 12000000.0,
+  "duckdbIn": false,
   "webkit": true,
   "workerRefused": false,
   "rule": "default-src 'none'; connect-src 'self'"

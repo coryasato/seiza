@@ -221,6 +221,11 @@ pub fn capitalized(text: &str) -> String {
 /// The status bar while DuckDB starts again.
 pub const STARTING: &str = "Starting DuckDB again…";
 
+/// The status bar once a step of DuckDB's start has gone silent
+/// (`Recovery::silent`), beside Retry: true of a slow line and of a stall,
+/// and it never counts, so a screen reader hears it once.
+pub const SILENT_START: &str = "DuckDB is taking long to start";
+
 /// The status bar while the visitor is asked.
 pub const STOPPED: &str = "DuckDB stopped";
 

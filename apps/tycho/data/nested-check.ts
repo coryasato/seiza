@@ -182,7 +182,7 @@ await profile('100 keys, the most common under half', 'MAP(VARCHAR, INTEGER)', i
 await profile('keyed by ids, each once', 'MAP(VARCHAR, INTEGER)', ids(150, 150, 0), { line: '150 different keys, none in more than 1 row: it looks keyed by an id.', nulls: '0' });
 await profile('keyed by ids, a sample', 'MAP(VARCHAR, INTEGER)', ids(150, 150, 0), { line: 'At least 150 different keys, none in more than 1 row of the sample: it looks keyed by an id.', nulls: 'none in the sample' }, { ask: 'sample' });
 // Of the rows that hold an object: 150 keys in each of 40 of 100 rows.
-await profile('many keys in every object, most rows NULL', 'MAP(VARCHAR, INTEGER)', "SELECT i AS id, CASE WHEN i < 40 THEN MAP(list_transform(range(150), k -> 'k' || lpad(CAST(k AS VARCHAR), 3, '0')), list_transform(range(150), k -> CAST(k AS INTEGER))) END AS v FROM range(100) r(i)", {
+await profile('many keys in every object, most rows NULL', 'MAP(VARCHAR, INTEGER)', "SELECT i AS id, CASE WHEN i < 40 THEN MAP(list_transform(range(150), lambda k: 'k' || lpad(CAST(k AS VARCHAR), 3, '0')), list_transform(range(150), lambda k: CAST(k AS INTEGER))) END AS v FROM range(100) r(i)", {
   line: 'the 20 most common of 150 keys, by the rows that hold them',
   top: Array.from({ length: 20 }, (_, at) => [`k${String(at).padStart(3, '0')}`, '40%'] as [string, string]),
   nulls: '60',

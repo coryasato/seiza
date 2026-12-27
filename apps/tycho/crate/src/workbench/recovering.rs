@@ -48,19 +48,31 @@ use crate::views::ViewId;
 /// (`docs/DECISIONS.md`, "Scope", 2026-12-04).
 const FINGERPRINT_BYTES: f64 = 65_536.0;
 
+/// `most` ms, or lower under a check's `?bench` and `name=` in the URL
+/// (never higher).
+fn lowered(name: &str, most: u32) -> u32 {
+    seiza::url::has_param("bench")
+        .then(|| seiza::url::param(name))
+        .flatten()
+        .and_then(|ms| ms.parse::<u32>().ok())
+        .map_or(most, |ms| ms.min(most))
+}
+
 /// How long a running task goes unanswered before it and the Engine tab say so:
-/// [`recovery::UNANSWERED_MS`], or lower under a check's `?bench` and
-/// `?unanswered_ms=` (never higher).
+/// [`recovery::UNANSWERED_MS`], or a check's `?unanswered_ms=` ([`lowered`]).
 fn unanswered_ms() -> u32 {
     // Read once: the Engine tab asks every render while a task runs.
     thread_local! {
-        static MS: u32 = seiza::url::has_param("bench")
-            .then(|| seiza::url::param("unanswered_ms"))
-            .flatten()
-            .and_then(|ms| ms.parse::<u32>().ok())
-            .map_or(recovery::UNANSWERED_MS, |ms| ms.min(recovery::UNANSWERED_MS));
+        static MS: u32 = lowered("unanswered_ms", recovery::UNANSWERED_MS);
     }
     MS.with(|ms| *ms)
+}
+
+/// How long a step of the engine's start goes unanswered before the status
+/// bar says so: [`recovery::SILENT_START_MS`], or a check's
+/// `?silent_start_ms=` ([`lowered`]).
+fn silent_start_ms() -> u32 {
+    lowered("silent_start_ms", recovery::SILENT_START_MS)
 }
 
 /// What the page holds to open the file again.
@@ -226,6 +238,9 @@ pub(super) struct Recovering {
     /// Counts the running task's silence once it is long
     /// (`Workbench::watch_unanswered`).
     unanswered: Option<Task<()>>,
+    /// Times the engine's start since it last said something
+    /// (`Workbench::start_spoke`).
+    silence: Option<Task<()>>,
     /// The events waiting for the one being carried out.
     queue: VecDeque<recovery::Event>,
     draining: bool,
@@ -329,6 +344,14 @@ impl Recovering {
             read,
         })
     }
+}
+
+/// The engine is starting: loading, or not locked yet.
+fn engine_loading(cx: &App) -> bool {
+    matches!(
+        cx.try_global::<EngineStatus>(),
+        None | Some(EngineStatus::Loading)
+    )
 }
 
 /// The hash of `file`'s first and last [`FINGERPRINT_BYTES`], and its
@@ -493,9 +516,18 @@ impl Workbench {
     /// The engine's status changed: ready, failed to load or lock, or
     /// stopped.
     pub(super) fn engine_status(&mut self, cx: &mut Context<Self>) {
-        match cx.try_global::<EngineStatus>().cloned().unwrap_or_default() {
+        let status = cx.try_global::<EngineStatus>().cloned().unwrap_or_default();
+        if !matches!(status, EngineStatus::Loading) {
+            self.recovering.silence = None;
+        }
+        match status {
             EngineStatus::Loading => {}
-            EngineStatus::Ready { .. } => self.recover(recovery::Event::Ready, cx),
+            EngineStatus::Ready { .. } => {
+                // Up: a retry asked of a start as it answered is due no
+                // more, or the next stop would start an engine unasked.
+                self.recovering.retry_due = false;
+                self.recover(recovery::Event::Ready, cx);
+            }
             EngineStatus::Failed(_) => {
                 if !std::mem::replace(&mut self.recovering.heard, true) {
                     self.recover(recovery::Event::Unstarted, cx);
@@ -507,6 +539,29 @@ impl Workbench {
         if self.recovering.retry_due {
             self.start_engine(cx);
         }
+    }
+
+    /// The engine's start said something: an event of it
+    /// (`crate::engine::Word`), or its wasm all in. From there its next
+    /// step has [`recovery::SILENT_START_MS`] to answer before the recovery
+    /// hears it went silent. The wasm's own download isn't timed: its
+    /// figure in the status bar says how it goes.
+    pub(super) fn start_spoke(&mut self, cx: &mut Context<Self>) {
+        if self.recovering.machine.silent() {
+            self.recover(recovery::Event::Answered, cx);
+        }
+        let timed = engine_loading(cx) && self.trust.duckdb_in();
+        self.recovering.silence = timed.then(|| {
+            cx.spawn(async move |this, cx| {
+                let after = std::time::Duration::from_millis(silent_start_ms().into());
+                cx.background_executor().timer(after).await;
+                let _ = this.update(cx, |this, cx| {
+                    if engine_loading(cx) {
+                        this.recover(recovery::Event::Silent, cx);
+                    }
+                });
+            })
+        });
     }
 
     /// Whether the engine is down, so a failure in hand is its stop's and
@@ -2093,6 +2148,9 @@ impl Workbench {
     pub(super) fn engine_view(&self, status: &EngineStatus) -> crate::frame::EngineView {
         use crate::frame::EngineView;
 
+        if self.recovering.machine.silent() {
+            return EngineView::silent();
+        }
         match self.recovering.state() {
             State::Stopped(_) => EngineView::asked(),
             State::Starting(_) | State::Restarting { .. } => {

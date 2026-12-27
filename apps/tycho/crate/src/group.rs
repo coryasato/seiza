@@ -14,7 +14,8 @@
 //! - **A period** is written behind a NULL `CASE`, every period alike: on
 //!   a Parquet file, DuckDB-Wasm's `date_trunc` of a NULL date leaves a
 //!   value of its own under each NULL, and a `GROUP BY` would group every
-//!   NULL row apart. A
+//!   NULL row apart. Year to day are cast to a date, which DuckDB 1.4's
+//!   `date_trunc` answers and a later one's doesn't (a timestamp). A
 //!   zoned timestamp is grouped in UTC: DuckDB-Wasm has no ICU.
 //! - **A group's rows** ([`Grouping::group_rows`]) are the grouping's
 //!   filters and one filter a key: its value, with the key's period on it,
@@ -133,14 +134,16 @@ impl Period {
         let period = match self {
             Period::Weekday => format!("isodow({value})"),
             Period::Hour => format!("hour({value})"),
-            truncated => format!("date_trunc('{}', {value})", truncated.as_str()),
+            truncated => format!(
+                "CAST(date_trunc('{}', {value}) AS DATE)",
+                truncated.as_str()
+            ),
         };
         format!("CASE WHEN {operand} IS NULL THEN NULL ELSE {period} END")
     }
 
     /// DuckDB's type of [`Period::sql`]: a date, a timestamp's year to day
-    /// too (`date_trunc` of a date's part is a date), and a weekday or an
-    /// hour a number.
+    /// too (cast to one there), and a weekday or an hour a number.
     pub fn result_type(self) -> &'static str {
         match self {
             Period::Weekday | Period::Hour => "BIGINT",
@@ -3605,7 +3608,7 @@ mod tests {
         assert!(sql.contains(
             "SELECT k0, k1, CASE WHEN s = 12 THEN 0 ELSE 1 END AS j, count(*) AS n, \
              CASE WHEN abs(sum(x)) < 1e15 THEN CAST(format('{:.15g}', fsum(x)) AS DOUBLE) ELSE sum(x) END AS v FROM \
-             (SELECT CASE WHEN c0 IS NULL THEN NULL ELSE date_trunc('year', c0) END AS k0, c1 AS k1, \
+             (SELECT CASE WHEN c0 IS NULL THEN NULL ELSE CAST(date_trunc('year', c0) AS DATE) END AS k0, c1 AS k1, \
              CASE WHEN c2 IS NULL THEN NULL ELSE hour(c2) END AS s, nullif(c3, 'nan'::DOUBLE) AS x FROM"
         ), "{sql}");
         assert!(
@@ -3650,8 +3653,8 @@ mod tests {
             .unwrap();
         assert_eq!(
             sql,
-            "WITH r AS (SELECT c0 AS k0, CASE WHEN c1 IS NULL THEN NULL ELSE date_trunc('year', c1) END AS k1, \
-             CASE WHEN c2 IS NULL THEN NULL ELSE date_trunc('month', c2) END AS s \
+            "WITH r AS (SELECT c0 AS k0, CASE WHEN c1 IS NULL THEN NULL ELSE CAST(date_trunc('year', c1) AS DATE) END AS k1, \
+             CASE WHEN c2 IS NULL THEN NULL ELSE CAST(date_trunc('month', c2) AS DATE) END AS s \
              FROM (SELECT c0, c1, c2 FROM (SELECT \"country\" AS c0, \"launch_date\" AS c1, \"end_date\" AS c2, true AS k FROM read_parquet('f.parquet')))), \
              d AS (SELECT s, count(*) AS n FROM r GROUP BY ALL) \
              SELECT CAST(NULL AS VARCHAR) AS v, \
@@ -4111,11 +4114,11 @@ mod tests {
         assert_eq!(rows[1].period, Some(Period::Year));
         assert_eq!(
             rows[1].sql(&source[2]).unwrap(),
-            "CASE WHEN \"launch_date\" IS NULL THEN NULL ELSE date_trunc('year', \"launch_date\") END = DATE '1999-01-01'"
+            "CASE WHEN \"launch_date\" IS NULL THEN NULL ELSE CAST(date_trunc('year', \"launch_date\") AS DATE) END = DATE '1999-01-01'"
         );
         let rows = years.cell_rows(&china, Cell::Other).unwrap();
         let rows = rows.drawn();
-        let period = "CASE WHEN \"launch_date\" IS NULL THEN NULL ELSE date_trunc('year', \"launch_date\") END";
+        let period = "CASE WHEN \"launch_date\" IS NULL THEN NULL ELSE CAST(date_trunc('year', \"launch_date\") AS DATE) END";
         assert_eq!(
             rows[1].sql(&source[2]).unwrap(),
             format!("{period} IS NULL OR {period} NOT IN (DATE '1999-01-01', DATE '2024-01-01')")
@@ -4157,7 +4160,7 @@ mod tests {
             Period::Year.refusal(&column("orbit", "VARCHAR")),
             r#"year applies to a date or a time, and "orbit" holds text"#
         );
-        // `date_trunc` of a date's part is a date, a timestamp's too.
+        // Year to day are cast to a date, a timestamp's too.
         assert_eq!(Period::Year.result_type(), "DATE");
         assert_eq!(Period::Month.result_type(), "DATE");
         assert_eq!(Period::Hour.result_type(), "BIGINT");
@@ -4168,7 +4171,7 @@ mod tests {
         let date = column("d", "DATE");
         assert_eq!(
             Period::Year.sql("c0", &date),
-            "CASE WHEN c0 IS NULL THEN NULL ELSE date_trunc('year', c0) END"
+            "CASE WHEN c0 IS NULL THEN NULL ELSE CAST(date_trunc('year', c0) AS DATE) END"
         );
         assert_eq!(
             Period::Weekday.sql("c0", &date),
@@ -4181,7 +4184,7 @@ mod tests {
         );
         assert_eq!(
             Period::Day.sql("c0", &zoned),
-            "CASE WHEN c0 IS NULL THEN NULL ELSE date_trunc('day', CAST(c0 AS TIMESTAMP)) END"
+            "CASE WHEN c0 IS NULL THEN NULL ELSE CAST(date_trunc('day', CAST(c0 AS TIMESTAMP)) AS DATE) END"
         );
     }
 
@@ -4539,7 +4542,7 @@ mod tests {
             grouping
                 .sql(Scan::parquet("tycho/file-1.parquet", 10), &gcat())
                 .unwrap(),
-            "SELECT CASE WHEN c0 IS NULL THEN NULL ELSE date_trunc('year', c0) END AS \"launch_date (year)\", \
+            "SELECT CASE WHEN c0 IS NULL THEN NULL ELSE CAST(date_trunc('year', c0) AS DATE) END AS \"launch_date (year)\", \
              c1 AS \"orbit\", count(*) AS \"count\", \
              CAST(count(*) AS DOUBLE) * 100 / sum(count(*)) OVER () AS \"share\", \
              CASE WHEN abs(sum(nullif(c2, 'nan'::DOUBLE))) < 1e15 THEN CAST(format('{:.15g}', fsum(nullif(c2, 'nan'::DOUBLE))) AS DOUBLE) ELSE sum(nullif(c2, 'nan'::DOUBLE)) END AS \"sum(mass_kg)\", \
@@ -4624,7 +4627,7 @@ mod tests {
         let source = gcat();
         assert_eq!(
             rows[1].sql(&source[2]).unwrap(),
-            "CASE WHEN \"launch_date\" IS NULL THEN NULL ELSE date_trunc('year', \"launch_date\") END = DATE '1999-01-01'"
+            "CASE WHEN \"launch_date\" IS NULL THEN NULL ELSE CAST(date_trunc('year', \"launch_date\") AS DATE) END = DATE '1999-01-01'"
         );
         let weekday = Filter {
             period: Some(Period::Weekday),
@@ -4711,7 +4714,7 @@ mod tests {
             "{condition}"
         );
         assert!(condition.ends_with(
-            "__tycho_gs WHERE __tycho_gs.__tycho_g0 IS NOT DISTINCT FROM CASE WHEN \"end_date\" IS NULL THEN NULL ELSE date_trunc('year', \"end_date\") END)"
+            "__tycho_gs WHERE __tycho_gs.__tycho_g0 IS NOT DISTINCT FROM CASE WHEN \"end_date\" IS NULL THEN NULL ELSE CAST(date_trunc('year', \"end_date\") AS DATE) END)"
         ), "{condition}");
     }
 

@@ -502,7 +502,7 @@ function FirstScreen({ state }: { state: FrameState }) {
             {line.error && <Icon name="x" size={16} className="mt-px text-error" />}
             {!answered && state.reopen && <Icon name="info" size={16} className="mt-px text-foreground-muted" />}
             <span className="min-w-0 flex-1">{line.text}</span>
-            {!answered && state.engine.retry && <RetryButton />}
+            {!answered && engineDown(state) && state.engine.retry && <RetryButton />}
             {/* A file closed as changed on disk ("When DuckDB runs out"
                 10): chosen again in the dialog, since a held file whose
                 bytes changed can't be read again in Chromium or WebKit;

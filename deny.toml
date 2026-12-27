@@ -10,7 +10,9 @@ all-features = true
 # Every vulnerability fails (cargo-deny's default). An advisory that can't be
 # fixed yet is ignored here by its ID, with why and the date it was read:
 #   { id = "RUSTSEC-YYYY-NNNN", reason = "…, read YYYY-MM-DD" },
-ignore = []
+ignore = [
+  { id = "RUSTSEC-2026-0724", reason = "zbus 5, a Linux desktop dependency of the gpui family's that no wasm holds; its crates require version 5, read 2026-12-27" },
+]
 # A yanked crate warns: yanking isn't an advisory, and the gpui family's lock
 # holds some (the toolchain rule says how that lock is bumped).
 yanked = "warn"

@@ -2761,3 +2761,19 @@ Results: no results note (Tycho records no measurements).
 - **The code review found the order broken in two ways the checks had passed.** The shown view's filter, asked after its own export, ran ahead of it and changed what the file held, and the native test had that order written down as right. And a sort is held half a second before the queue knows of it, so another view's build slipped in between a filter's index and the copy it leads to.
 
 Results: no results note (Tycho records no measurements).
+
+## The DuckDB upgrade, part A: right on both versions (duckdb M2, 2026-12-27)
+
+**Surprises:**
+- **Two versions of native DuckDB don't share a process.** The first comparison of 1.4.5 with 2.0.1 agreed on everything, because both sides were 1.4.5: whichever library loads first serves both packages. Each version now runs in a process of its own and prints the version it is before anything it says is believed.
+- **A restart in the middle of a correction's recovery forgot the correction.** Written out cell by cell for the new press, the machine showed an older fault: "Restart DuckDB" or Retry, while a CSV being read again was recovered, dropped how it was being read, so the file would have closed as "changed since it was opened".
+- **An event the generator draws can still never land.** It sent a silent start 446 times and its late answer not once, and only the tally that fails on an event never sent said so.
+- **The long run failed on what the short one had passed.** 100,000 seeds found "Try again" sending nothing after a sort's Stop while the view's own task still makes its rows. The code was right (the rows are built once the task has made them, now a case of its own) and the model's rule was too narrow; the committed code failed on the same ten events, which is how we knew it wasn't this part's.
+- **The code review found the press losing what it promised to keep.** A file chosen meanwhile was "held through Retry" in the words, the header, and a check, and none asked what a start that then fails does: it closed the file. The check for it failed in three browsers before the fix.
+- **A signal read off a side effect needs its other cases named.** The wasm's arrival was read from the worker's timeline, which a browser may leave a cached file out of. Chromium and Firefox did list it, Playwright's WebKit keeps nothing that large to try, so DuckDB's own opening is heard as well.
+- **Mutants that lived pointed at code that needn't exist.** Two were over a flag, "DuckDB is open", that the review's fix for the wasm's arrival had made say nothing new; it was also the whole of another of the review's faults. It was taken out, not tested.
+- **An edit above a skip pattern's line turns it off in silence.** `group.rs` grew three lines, and both its patterns in `.cargo/mutants.toml` matched nothing until `--list` was compared with and without them.
+- **A pipe hides a failed run.** `cargo mutants … | tail` ended with 0 having tested nothing (its output folder's parent was missing). A long run's result is read from what it wrote, never from its exit code through a pipe.
+- **A wait for a line can end on the line from before the press.** Firefox drew the new one a frame later, so the wait for the second silence ended on the first one's words. The check waits for "Starting DuckDB again…" between them.
+
+Results: no results note (Tycho records no measurements).

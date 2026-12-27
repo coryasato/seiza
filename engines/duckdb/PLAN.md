@@ -13,7 +13,7 @@ What's next for the DuckDB engine: the active milestone's "done when" checks, th
 | Milestone | Title | Status |
 |---|---|---|
 | M1 | The DuckDB upgrade, researched: which version, what it changes, and take it or wait | Done 2026-12-27: taken, 1.33.1-dev136.0 ([`docs/milestones.md`](docs/milestones.md)) |
-| M2 | The upgrade, taken | **Active**: Part A next |
+| M2 | The upgrade, taken | **Active**: Part A done 2026-12-27; Part B next |
 
 **Closing a milestone:** every "done when" check passes, `just duckdb check` among them if the core changed; new decisions are in `docs/DECISIONS.md` (one that binds every app in the root's, "Toolchain and build"); a `docs/LESSONS.md` entry is written; and the spec and evidence move from here to the end of `docs/milestones.md`, leaving one row above. **M2 closes with the core's part and Tycho's "The DuckDB upgrade" section ticked,** and the observatory's contenders building and linting on it, their changed bytes a line in its drift note. The observatory's and Kirkwood's own sections are theirs to tick as they catch up, and neither app deploys on the new DuckDB before it has.
 

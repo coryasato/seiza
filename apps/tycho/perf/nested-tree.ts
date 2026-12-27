@@ -407,13 +407,13 @@ async function caps(browser: Browser, name: string): Promise<void> {
   try {
     await did(page, `CREATE SCHEMA IF NOT EXISTS ${SCHEMA}`);
     const VALUES: [string, string][] = [
-      ['768 numbers', 'to_json(list_transform(range(768), k -> round(sin(k), 7)))'],
-      ['10,000 numbers', 'to_json(list_transform(range(10000), k -> round(sin(k), 7)))'],
-      ['100,000 numbers', 'to_json(list_transform(range(100000), k -> round(sin(k), 7)))'],
-      ['1,000,000 numbers', 'to_json(list_transform(range(1000000), k -> round(sin(k), 7)))'],
-      ['1,000 objects', "to_json(list_transform(range(1000), k -> {'role': 'user', 'content': repeat('word ', 15), 'n': k}))"],
-      ['10,000 objects', "to_json(list_transform(range(10000), k -> {'role': 'user', 'content': repeat('word ', 15), 'n': k}))"],
-      ['100,000 objects', "to_json(list_transform(range(100000), k -> {'role': 'user', 'content': repeat('word ', 15), 'n': k}))"],
+      ['768 numbers', 'to_json(list_transform(range(768), lambda k: round(sin(k), 7)))'],
+      ['10,000 numbers', 'to_json(list_transform(range(10000), lambda k: round(sin(k), 7)))'],
+      ['100,000 numbers', 'to_json(list_transform(range(100000), lambda k: round(sin(k), 7)))'],
+      ['1,000,000 numbers', 'to_json(list_transform(range(1000000), lambda k: round(sin(k), 7)))'],
+      ['1,000 objects', "to_json(list_transform(range(1000), lambda k: {'role': 'user', 'content': repeat('word ', 15), 'n': k}))"],
+      ['10,000 objects', "to_json(list_transform(range(10000), lambda k: {'role': 'user', 'content': repeat('word ', 15), 'n': k}))"],
+      ['100,000 objects', "to_json(list_transform(range(100000), lambda k: {'role': 'user', 'content': repeat('word ', 15), 'n': k}))"],
       ['one text of 10 MB', "to_json({'content': repeat('word ', 2000000)})"],
       ['one text of 32 MiB', "to_json({'content': repeat('word ', 6710000)})"],
     ];
@@ -445,9 +445,9 @@ async function caps(browser: Browser, name: string): Promise<void> {
     // A Parquet file's own types, each leaf cast to text as it's read; an
     // image's bytes among them, each unprintable one five characters.
     const TYPED: [string, string, string][] = [
-      ['768 floats, typed', 'list_transform(range(768), k -> sin(k)::FLOAT)', 'FLOAT[]'],
-      ['100,000 doubles, typed', 'list_transform(range(100000), k -> sin(k))', 'DOUBLE[]'],
-      ['1,000,000 doubles, typed', 'list_transform(range(1000000), k -> sin(k))', 'DOUBLE[]'],
+      ['768 floats, typed', 'list_transform(range(768), lambda k: sin(k)::FLOAT)', 'FLOAT[]'],
+      ['100,000 doubles, typed', 'list_transform(range(100000), lambda k: sin(k))', 'DOUBLE[]'],
+      ['1,000,000 doubles, typed', 'list_transform(range(1000000), lambda k: sin(k))', 'DOUBLE[]'],
       ['an image of 100 KB', "{'bytes': unhex(repeat('89ff00e7', 25600)), 'path': 'a.png'}", 'STRUCT(bytes BLOB, path VARCHAR)'],
       ['an image of 1 MB', "{'bytes': unhex(repeat('89ff00e7', 256000)), 'path': 'a.png'}", 'STRUCT(bytes BLOB, path VARCHAR)'],
     ];

@@ -2,7 +2,8 @@
  * The watch: what DuckDB's worker fetched (a request that failed is none)
  * and what the page's connection policy refused there, which no page sees:
  * a worker's requests are in the worker's own Resource Timing, never the
- * page's, and a `securitypolicyviolation` fires inside the worker alone. A
+ * page's, and a `securitypolicyviolation` fires inside the worker alone; and
+ * when DuckDB is opened there. A
  * plugin of the engine's (`@seiza/duckdb`'s `EnginePlugin`): its fragment
  * observes the worker's own timeline (buffered, so nothing before the
  * observer is lost) and listens for refusals, and posts each to the page as
@@ -16,10 +17,12 @@ import type { EnginePlugin } from '@seiza/duckdb/bridge';
 
 /** What DuckDB's worker reported: a request its own timeline lists, by its
  *  address and its body's decoded size (the one size every browser gives
- *  alike; 0 for another origin's that doesn't allow its timing), or a
+ *  alike; 0 for another origin's that doesn't allow its timing), a
  *  connection its policy refused, with the address as the browser gives it
- *  (whole, text from outside) and the directive that refused it. */
-export type WorkerReport = { kind: 'fetched'; url: string; size: number } | { kind: 'refused'; url: string; directive: string };
+ *  (whole, text from outside) and the directive that refused it, or that
+ *  DuckDB is being opened: its wasm is in, whatever the timeline says of
+ *  one the browser had kept. */
+export type WorkerReport = { kind: 'opening' } | { kind: 'fetched'; url: string; size: number } | { kind: 'refused'; url: string; directive: string };
 
 /** The message the plugin's `attach` sends the worker, with the port its
  *  reports come back on; the fragment keeps it from DuckDB. */
@@ -47,6 +50,10 @@ self.addEventListener('message', (event) => {
   event.stopImmediatePropagation();
   port = given;
   for (const report of queue.splice(0)) port.postMessage(report);
+});
+// DuckDB-Wasm asks its worker to open once its wasm has compiled.
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'OPEN') post({ kind: 'opening' });
 });
 self.addEventListener('securitypolicyviolation', (event) =>
   post({ kind: 'refused', url: String(event.blockedURI || ''), directive: String(event.effectiveDirective || event.violatedDirective || '') }),
@@ -77,7 +84,7 @@ export function watch(heard: (report: WorkerReport) => void): EnginePlugin {
     attach(worker) {
       const { port1, port2 } = new MessageChannel();
       port1.onmessage = ({ data }: MessageEvent<WorkerReport>) => {
-        if (data && (data.kind === 'fetched' || data.kind === 'refused')) heard(data);
+        if (data && (data.kind === 'fetched' || data.kind === 'refused' || data.kind === 'opening')) heard(data);
       };
       worker.postMessage({ [WATCH_MESSAGE]: port2 }, [port2]);
     },

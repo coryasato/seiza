@@ -32,6 +32,15 @@ pub fn path(name: &str) -> String {
     lockdown().path(name)
 }
 
+/// The engine's start last said something, set again at each of its events:
+/// what the workbench times a start's silence from
+/// (`Workbench::start_spoke`).
+#[cfg(target_family = "wasm")]
+pub struct Word;
+
+#[cfg(target_family = "wasm")]
+impl gpui_kit::Global for Word {}
+
 #[cfg(target_family = "wasm")]
 pub use web::start;
 
@@ -72,6 +81,7 @@ mod web {
     }
 
     fn on_event(event: &EngineEvent, cx: &mut App) {
+        cx.set_global(super::Word);
         let step = |cx: &mut App, name, step| seiza::perf::set_load_step(cx, PAGE_LOAD, name, step);
         match *event {
             EngineEvent::Loading { at } => {

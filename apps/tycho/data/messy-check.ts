@@ -122,7 +122,7 @@ for (const kind of ['csv', 'parquet'] as const) {
 
     // The pivot's limits, by README.md's words.
     const { month, ...pivot } = column.pivot;
-    const value = month ? "date_trunc('month', v)" : key;
+    const value = month ? "CAST(date_trunc('month', v) AS DATE)" : key;
     const literal = month
       ? 'true'
       : type === 'DOUBLE'

@@ -160,8 +160,12 @@ enum Do {
     Reshaped,
     /// It can't be opened again.
     Unopened,
-    /// The first screen's Retry.
+    /// The status bar's Retry.
     Retry,
+    /// A step of the engine's start goes unanswered for long.
+    Silent,
+    /// It answered after all.
+    Answered,
     /// The visitor corrects how the file is read: it is read again.
     Correct,
     /// The correction's read ends, the file's rows its own.
@@ -228,6 +232,8 @@ impl Do {
             Do::Reshaped => "reshaped",
             Do::Unopened => "unopened",
             Do::Retry => "retry",
+            Do::Silent => "silent",
+            Do::Answered => "answered",
             Do::Correct => "correct",
             Do::Reread => "reread",
             Do::Unread => "unread",
@@ -254,6 +260,8 @@ impl Do {
                 | Do::Reshaped
                 | Do::Unopened
                 | Do::Retry
+                | Do::Silent
+                | Do::Answered
                 | Do::Correct
                 | Do::Reread
                 | Do::Unread
@@ -1129,6 +1137,8 @@ impl Model {
             Do::Changed if !self.engine.opening => self.moved(),
             Do::Reopened | Do::Changed | Do::Reshaped | Do::Unopened => self.reopened(action),
             Do::Retry => self.retry(),
+            Do::Silent => self.start_word(true),
+            Do::Answered => self.start_word(false),
             Do::Correct => self.correct(),
             Do::Reread => self.reread(true),
             Do::Unread => self.reread(false),
@@ -1145,7 +1155,14 @@ impl Model {
                                 | Effect::TableTakes { .. }
                         )
                     });
-                    assert!(!rested || asked, "Try again did nothing: view {view}");
+                    // Where a task still makes the view's rows, they are
+                    // built once it has: the view waits for them again.
+                    let machine = &self.views[view].machine;
+                    let waits = machine.making && machine.waits();
+                    assert!(
+                        !rested || asked || waits,
+                        "Try again did nothing: view {view}"
+                    );
                     self.tally.reached.tried_again += u64::from(rested);
                 }
             }
@@ -2737,7 +2754,9 @@ impl Rng {
     /// Something of the engine's stopping or its recovery, any at all.
     fn engine(&mut self) -> Do {
         let view = self.view();
-        match self.below(36) {
+        match self.below(39) {
+            36..=37 => Do::Silent,
+            38 => Do::Answered,
             32..=34 => Do::Correct,
             35 => Do::Reread,
             0..=4 => Do::Stop(Some(view)),
@@ -2825,10 +2844,12 @@ impl Rng {
                 Do::ReadAgain
             })
         } else if engine.up == Up::Loading {
-            Some(if self.one_in(8) {
-                Do::Unstarted
-            } else {
-                Do::Ready
+            Some(match self.below(17) {
+                0..=1 => Do::Unstarted,
+                2..=3 => Do::Silent,
+                4..=9 if model.recovery.silent() => Do::Retry,
+                10..=11 if model.recovery.silent() => Do::Answered,
+                _ => Do::Ready,
             })
         } else if engine.opening {
             Some(match self.below(12) {
