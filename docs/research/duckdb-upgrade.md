@@ -2,11 +2,11 @@
 
 Which DuckDB-Wasm the apps could rest on next, what each candidate fixes and breaks, what in the tree rests on today's, and what a dev build costs to depend on. For the engine's plan ([`engines/duckdb/PLAN.md`](../../engines/duckdb/PLAN.md)), which decides whether to take it.
 
-**Read on 2026-12-27; no DuckDB-Wasm build was run.** What a line rests on is said where it isn't upstream's source at the commit npm names for each build (`d30fb3ae` for dev136, `448ec38a` for dev65):
+**Read, then tried in the engine's bare host, both on 2026-12-27.** "Tried" holds what running dev136 showed; every other section is the reading from before it, and where a line there says *to try*, the answer is in "Tried". What a line rests on is said where it isn't upstream's source at the commit npm names for each build (`d30fb3ae` for dev136, `448ec38a` for dev65):
 
 - **Read:** upstream's source, log, and issues; the packages unpacked; DuckDB's release notes and its 2.0 migration guide.
 - **Tried natively:** native DuckDB 1.4.5, 1.5.6, and 2.0.1 (`@duckdb/node-api`), given a few statements like ours. Native isn't the wasm build: see "The lockdown" for one place they differ.
-- **To try:** not settled by reading, and left for the trial in the engine's bare host.
+- **To try:** not settled by reading, and left for the trial ("Tried").
 
 ---
 
@@ -17,6 +17,78 @@ Which DuckDB-Wasm the apps could rest on next, what each candidate fixes and bre
 - **Staying has a cost it didn't have in the spring:** DuckDB 1.4's support ended on 2026-11-17, and no DuckDB-Wasm was ever built on 1.4.4 or 1.4.5.
 - **Two settings go with a move to 2.0:** `opfs: { disabled: true }`, and a decision on `spill`.
 - **One change would break Tycho without an error:** `date_trunc` of a date answers a `TIMESTAMP` from DuckDB 1.5 on, where Tycho counts on a `DATE`.
+
+## Tried
+
+1.33.1-dev136.0's `base` bundle in the engine's bare host, beside 1.32.0 in the same host, in headless Chromium, Firefox, and WebKit (Playwright's) on an Apple M1 with 16 GB. The trial's code is thrown away. **Nothing in it rules dev136 out. One stalled start is unexplained.** Where no browser is named, a figure is Chromium's.
+
+**The engine's own gate:** 128 checks a browser. 127 pass in each; the one that fails is a pinned text, not a fault: a bare `NULL` comes as Arrow's `null` type, which the Rust reader reads, where 1.32.0 sent an int32. Lint and the native tests pass. What the trial changed in the engine: the bundle's name, `opfs: { disabled: true }`, and the Parquet extension's pin.
+
+**One start stalled, once.** In Chromium, on a busy machine, no word of the Parquet extension, loaded or failed, came in 60 s. The script kept neither the engine's status nor its calls, so whether the `LOAD` never answered or the engine had failed to start before it isn't known. It didn't come back in 1,170 more starts (990 in Chromium, 80 in Firefox, 100 in WebKit), many under the same load, so its cause isn't known, nor whether it was DuckDB's or the script's; upstream's #2352 describes a `LOAD` that sometimes never answers. 1.32.0 had none in 240. If it was the `LOAD`, nothing of ours puts a limit on that wait: the page would stay at loading, with no Retry.
+
+### The spill, and the lockdown
+
+Under the lock, with `memory_limit` at 128 MB: a `GROUP BY` of 9 million rows into 3 million groups, a join of 3 million rows to 3 million, and a sorted copy of 3 million, each checked row by row against what it must be, each run twice.
+
+| | Spill on | Spill off | 1.32.0 |
+|---|---|---|---|
+| The answers | right, every one, in three browsers | refused as out of memory | refused as out of memory |
+| The lock | reads as held, `js_buffer://tmp/` beside the directory | reads as held | reads as held |
+| `COPY … TO 'js_buffer://tmp/…'` once locked | written | refused | refused |
+
+- **What it costs the tab** (Chromium; the others within 10%): the heap stays at 172 MiB. The buffers outside it reach 1.1 to 1.3 GiB for the `GROUP BY`, 0.5 to 0.7 for the join, and 0.4 to 0.6 for the sorted copy, and are given back when the query ends, or for a table when it's dropped.
+- **Against having the room:** the same queries under a 3 GB limit don't spill, run 1.1 to 2 times as fast, and leave the heap at 1.1 GiB for the worker's life.
+- **It can be capped.** `SET GLOBAL max_temp_directory_size` before the lock holds: with it at 512 MB, a query that needs more is refused as out of memory, in plain words ("failed to offload data block"), the engine goes on, and one that fits finishes, in three browsers. Uncapped, the only limit is the tab's own, which wasn't tried.
+- **A spill to disk wasn't tried:** it was to be only if this one cost too much, and the buffers are given back and can be capped.
+
+### Extensions, and Excel
+
+Parquet, JSON, and Excel load before the lock and read a file each, on both versions, in three browsers. Three requests for extensions, one each; none for `httpfs`, and none to another host.
+
+**Excel, the same on both versions:** `read_xlsx` reads a workbook another program could have written (built by hand: shared strings, two sheets, dates by their style) with the right types, `DATE` among them, by a dropped file and by its URL; a second sheet by its name; and `COPY … (FORMAT xlsx)` writes one. **But a workbook written to DuckDB's own file system has one stray byte in front,** in three browsers, so it isn't a clean `.xlsx`: `unzip` warns of it and reads on, and Excel itself wasn't tried. A new file there starts one byte long (as `copyFileToBuffer` of an unknown name shows), and the Excel writer goes on from the end. Native DuckDB writes it clean, and so does the wasm through a registered handle with `USE_TMP_FILE false` (Chromium and Firefox, both versions; Playwright's WebKit has no storage to try it in); otherwise the first byte must be cut off.
+
+### The gotchas
+
+| 1.32.0's | On dev136 |
+|---|---|
+| A file opened past 2 GiB of heap reads as empty | **Gone,** in three browsers: ten files opened, seven past 2 GiB, all whole. The same script on 1.32.0 (Chromium) stored nothing from every CSV and refused 3 of 5 Parquet files |
+| A page of a wide file (600 columns, 1,000 row groups) | **Gone:** 0.64 s, from 34 s. The first rows are 4.9 s on both, about 3.9 of it the footer |
+| A text `WHERE` far slower than a `CASE` | **Gone:** 0.09 s against 0.07 (1.32.0: 1.20 against 0.12) |
+| `date_trunc` of a NULL date groups each NULL alone | **Gone:** 175 groups, where 1.32.0 makes 10,881 |
+| A canceled write leaves its transaction open | **Gone:** a `CHECKPOINT` answers with no roll-back sent, in three browsers |
+| A checkpoint beside a paused reader wedges the worker | **Not seen:** both answer, 10 times of 10 across three browsers; 1.32.0 hung every time (4 of 4, Chromium and WebKit) |
+| A long `UNION ALL` runs out of stack in WebKit | **Not seen** at 2,000 parts; 1.32.0 fails at 250 |
+| A `COPY` to a handle with a temp file leaves it empty | **Changed:** the file is written |
+| `copyFileToBuffer` of an unknown name answers one byte | Stays |
+| A name given a second URL, no `Last-Modified`, answers the first file | Stays |
+| A failed range read breaks the file's name | Stays, **in other words:** "don't know what type:", where 1.32.0 says "TProtocolException" |
+| No ICU | Stays |
+| A page by row number costs time for every row group | Faster: 0.08 s from 0.49 on the 1 GB file, the bytes the same (1.4 MB) |
+
+**New: a table in a `(COMPRESS)` database isn't compressed when it's made,** only at the next `CHECKPOINT`: 58 MiB until then where 1.32.0 keeps 3. `SET GLOBAL checkpoint_threshold = '1KB'` before the lock brings the old way back.
+
+**Not settled:** two failing `LOAD`s at once, and a join to a Parquet file reading every row group. Neither shows on 1.32.0 in the forms tried, so they say nothing of dev136. The gotchas not named here weren't tried.
+
+### Remote reads
+
+From another origin, on a host that checks `If-Match` and one that doesn't: no `If-Match` and no whole-file `GET`, in three browsers. One column of a 113 MB Parquet file: 199 requests and 5.39 MB (1.32.0: 197 and 5.26). A small Parquet file and a small CSV are read by range, with 1.32.0's requests and bytes.
+
+### Size and start
+
+| | 1.32.0 | dev136 |
+|---|---|---|
+| The engine's wasm, brotli 9 | 5,779 KiB | 6,425 KiB (+11%) |
+| Its worker script | 166 KiB | 172 KiB |
+| Parquet, JSON, Excel | 560, 138, 157 KiB | 622, 179, 168 KiB |
+| Start to open, median of 10: Chromium | 339 ms | 312 ms |
+| Firefox | 874 ms | 838 ms |
+| WebKit | 650 ms | 605 ms |
+
+The wasm's sizes are a little over the packages' reading below (5.62 and 6.23 MiB), taken apart from these; +11% in both. Served locally, so the download is left out; figures to decide with, not a measurement for the record.
+
+### Two engines at once
+
+Two tabs of one profile started together, 20 times in each browser: both ready 20 of 20 with the private file system disabled, and nothing in the origin's storage after. **Without the setting, 20 of 20 too, so #2303 wasn't reproduced** (it's a race); but 135 of DuckDB's entries were in the storage. So the setting is kept for that.
 
 ## The candidates
 
@@ -72,7 +144,7 @@ A search of the tree, beyond the lists each app's `PLAN.md` already had. The sea
 
 - **`db.open`** gains `opfs: { disabled: true }` and a `spill` said out loud, either way.
 - **`selectBundle` is given `base` alone.** Given `threads` too, it picks that one on any page that is cross-origin isolated, as every page here is. And it throws where wasm exceptions are missing (`checkPlatformSupport` in `platform.ts`), where it used to fall back: the engine's failed load has to say so.
-- **A canceled query's roll-back** (`runQuery`) and `readFile`'s guard against a one-byte file (#2332, open) rest on faults read as still there. *To try:* both, before either is removed.
+- **A canceled query's roll-back** (`runQuery`) and `readFile`'s guard against a one-byte file (#2332, open) rest on faults read as still there. *Tried:* the first is gone, the second stays.
 - **The worker now queues its messages behind a promise,** each finished before the next. The order our gotchas count on is kept.
 
 ### Tycho
@@ -152,10 +224,6 @@ Query.Farm's rebuild of DuckDB, with patches, a signing key, and extensions of i
 - Its remote-read features (HTTP/2, `If-Match`, `Retry-After`) are in its `httpfs`, which no app loads.
 
 Not compared: query speed, memory, Firefox, Safari. Two of its ideas don't need it: the engine's [`PLAN.md`](../../engines/duckdb/PLAN.md), "A faster start".
-
-## To try
-
-What reading couldn't settle is marked *to try* above; the trial's checks are in the engine's [`PLAN.md`](../../engines/duckdb/PLAN.md).
 
 ## Sources
 

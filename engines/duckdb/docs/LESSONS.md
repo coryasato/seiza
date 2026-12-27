@@ -11,4 +11,11 @@ One entry per milestone of the engine's own ([`../PLAN.md`](../PLAN.md)), writte
 
 - **A search for a syntax covers every folder that holds SQL.** The first one for `x ->` lambdas read the crate and `data/`, and missed three scripts in `perf/`; the cross-check found them.
 
-The findings: [`docs/research/duckdb-upgrade.md`](../../../docs/research/duckdb-upgrade.md).
+## M1 part B: the DuckDB upgrade, tried (2026-12-27)
+
+- **A probe that finds nothing proves something only if it finds the fault on the old version.** Four gotchas looked fixed on dev136 and were just as absent on 1.32.0. The NULL dates needed Tycho's real file, and the wedge an explicit `CHECKPOINT`; the other two are still unsettled. So each probe ran on both builds.
+- **A fault once in 1,200 starts is still a finding.** One start stalled, and the script kept nothing of it but the timeout, so we can't say what stalled; it was first written down as a `LOAD` that never answered, which the log doesn't show. A wait that gives up prints what the engine last said.
+- **What an upgrade fixes can move a cost instead.** The build that no longer wedges also stopped compressing a table as it's made, which no error or release note we read says.
+- **Reading a file back with the program that wrote it isn't a check of the file.** DuckDB read its own workbook happily; the first two bytes, compared with native DuckDB's, showed the stray one.
+
+The findings, both parts: [`docs/research/duckdb-upgrade.md`](../../../docs/research/duckdb-upgrade.md).
