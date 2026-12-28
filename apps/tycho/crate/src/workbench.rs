@@ -624,6 +624,24 @@ struct Loading {
     started_at: f64,
 }
 
+/// A chunked load's next step, as its task tells the workbench.
+#[cfg(target_family = "wasm")]
+struct LoadStep {
+    /// The open it loads.
+    open: u64,
+    /// Another chunk, the end, or a failure.
+    next: Option<Result<crate::chunked::Chunk, seiza_duckdb::EngineError>>,
+    /// A JSON Lines file's reading as its reader holds it now.
+    lines: Option<crate::jsonl::Reading>,
+    /// What's known of a compressed file, and of how the file ended.
+    unzipped: Option<crate::chunked::Unzipped>,
+    met: Option<crate::chunked::Ended>,
+    /// Why the load failed.
+    early: Option<crate::chunked::Early>,
+    /// DuckDB's memory, in bytes.
+    held: u64,
+}
+
 #[cfg(target_family = "wasm")]
 impl Loading {
     /// Its first chunk from `started` (its format's start on `host`),
@@ -688,10 +706,17 @@ impl Loading {
                         Some(Err(error)) => Some(ingest.early(error)),
                         _ => None,
                     };
+                    let step = LoadStep {
+                        open,
+                        next,
+                        lines,
+                        unzipped,
+                        met,
+                        early,
+                        held: ingest.held(),
+                    };
                     keep = this
-                        .update(cx, |this, cx| {
-                            this.chunked_progress(next, lines, unzipped, met, early, cx);
-                        })
+                        .update(cx, |this, cx| this.chunked_progress(step, cx))
                         .is_ok();
                     if last {
                         break;
@@ -3123,7 +3148,7 @@ impl Workbench {
         if chunk.last && ingest.cut().is_none() {
             load.state = IngestState::Done;
             load.finished_at = Some(seiza::marks::now());
-            table.update(cx, |table, _| crate::table::finish(table));
+            table.update(cx, |table, _| crate::table::finish(table, chunk.memory));
             self.first_open_ended();
         }
         self.mark_shown = Some(marks);
@@ -3184,20 +3209,28 @@ impl Workbench {
         );
     }
 
-    /// The load task's next step: another chunk, the end, or a failure;
-    /// `lines`, a JSON Lines file's reading as its reader holds it now, and
-    /// `unzipped` and `met`, what's known of a compressed file and of how
-    /// the file ended; `early`, why the load failed.
+    /// The load task's next step. Not one of a load given up: a file of one
+    /// chunk is done as it opens, so nothing stops its task, and another
+    /// file, or a read again of this one, may be in its place by the time
+    /// its last checkpoint answers.
     #[cfg(target_family = "wasm")]
-    fn chunked_progress(
-        &mut self,
-        next: Option<Result<crate::chunked::Chunk, seiza_duckdb::EngineError>>,
-        lines: Option<crate::jsonl::Reading>,
-        unzipped: Option<crate::chunked::Unzipped>,
-        met: Option<crate::chunked::Ended>,
-        early: Option<crate::chunked::Early>,
-        cx: &mut Context<Self>,
-    ) {
+    fn chunked_progress(&mut self, step: LoadStep, cx: &mut Context<Self>) {
+        let LoadStep {
+            open,
+            next,
+            lines,
+            unzipped,
+            met,
+            early,
+            held,
+        } = step;
+        let its_own = matches!(
+            &self.load,
+            Load::Open { csv: Some(load), .. } if load.open == open && !load.rereading
+        );
+        if !its_own {
+            return;
+        }
         // The engine stopped under its read: the recovery's to say, never
         // a read that stopped by itself.
         if let Some(Err(error)) = &next
@@ -3297,7 +3330,7 @@ impl Workbench {
         }
         let mut late_said = None;
         if ended {
-            table.update(cx, |table, _| crate::table::finish(table));
+            table.update(cx, |table, _| crate::table::finish(table, held));
             // Its late columns, given to the table once, last, empty in
             // the rows before them, as their tables hold them now
             // (`docs/DECISIONS.md`, "Scope", 2026-12-20, "A key that first

@@ -518,6 +518,13 @@ const VALUES: [string, string, string?][] = [
   ["{'a': 1, 'b': ['x', NULL]}::VARIANT", '{"a":1,"b":["x",null]}'], ["'x'::VARIANT", '"x"'], ['1.5::DOUBLE::VARIANT', '1.5'], ['NULL::VARIANT', 'null'],
   // Inside a nested value, too.
   ["{'v': {'a': 1}::VARIANT, 'n': 2}", '{"v":{"a":1},"n":2}'], ["[2::VARIANT, 'x'::VARIANT, NULL]", '[2,"x",null]'], ["MAP {'k': [1.5, 2]::VARIANT}", '{"k":[1.5,2.0]}'],
+  // A number that is all of one keeps its digits, where `to_json` spells a
+  // decimal as a double; the words are quoted at any depth, never in a text.
+  ['12345678901234567.89::DECIMAL(19,2)::VARIANT', '12345678901234567.89'], ['(-.50)::DECIMAL(2,2)::VARIANT', '-0.50'], ['0.1::FLOAT::VARIANT', '0.1'], ['1e300::DOUBLE::VARIANT', '1e+300'],
+  ["'nan'::DOUBLE::VARIANT", '"NaN"'], ["'-nan'::DOUBLE::VARIANT", '"NaN"'], ["'inf'::FLOAT::VARIANT", '"Infinity"'], ["'-inf'::DOUBLE::VARIANT", '"-Infinity"'],
+  ["{'v': 12345678901234567.89::DECIMAL(19,2)::VARIANT, 'l': ['nan'::DOUBLE::VARIANT, NULL]}", '{"v":12345678901234567.89,"l":["NaN",null]}'],
+  [String.raw`{'NaN': ['inf'::DOUBLE, 'inf'::DOUBLE, '-inf'::DOUBLE, 'nan'::DOUBLE], 't': 'x"NaN, -Infinity\'}::VARIANT`, String.raw`{"NaN":["Infinity","Infinity","-Infinity","NaN"],"t":"x\"NaN, -Infinity\\"}`],
+  ["MAP {'k': {'n': 'nan'::DOUBLE}::VARIANT}", '{"k":{"n":"NaN"}}'], ["MAP {{'k': 'x'::VARIANT}: 2}", `{"{'k': x}":2}`],
   ["'POINT (1 2)'::GEOMETRY", '"POINT (1 2)"'], ['NULL::GEOMETRY', 'null'],
   // A type the crate doesn't read: DuckDB's text of it, still JSON.
   [`row(1, 'a')`, '"(1, a)"'], ['row(NULL::DOUBLE)', '"(NULL,)"'],
@@ -541,7 +548,7 @@ for (const [at, line] of printed('print_line_checks', { TYCHO_EXPORT_VALUES: val
   try {
     await connection.run(String(line.copy).replace(literal('{OUT}'), literal(file)));
     const got = readFileSync(file, 'utf8');
-    const inLine = type === 'JSON' ? [0, 0, 0] : SPELLED.map((word) => want.split(JSON.stringify(word)).length - 1);
+    const inLine = type === 'JSON' ? [0, 0, 0] : SPELLED.map((word) => want.split(JSON.stringify(word)).length - want.split(`${JSON.stringify(word)}:`).length);
     const counted = line.texts ? ((await rows(String(line.texts)))[0] ?? []).map(Number) : [0, 0, 0];
     if (JSON.stringify(counted) !== JSON.stringify(inLine)) fail(`${value} (${type}): counted as written as text ${JSON.stringify(counted)}, its line has ${JSON.stringify(inLine)}`);
     const [width] = await rows(String(line.width));

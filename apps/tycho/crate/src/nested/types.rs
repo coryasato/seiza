@@ -148,12 +148,9 @@ impl<'a> Reader<'a> {
             let (fields, text) = self.fields(depth)?;
             (Type::Union(fields), format!("UNION({text})"))
         } else if self.take("MAP(") {
-            let (key, key_text) = self.one(depth + 1)?;
-            // A key is text in JSON, whatever it is.
-            let key = match key {
-                Type::Variant => "VARCHAR".into(),
-                _ => key_text,
-            };
+            // A `VARIANT` in a key is its JSON too: as text, a number and a
+            // text of its digits would be one key, which DuckDB refuses.
+            let (_, key) = self.one(depth + 1)?;
             let comma = self.take(", ");
             let (value, value_text) = self.one(depth + 1)?;
             if !comma || !self.take(")") {
@@ -322,7 +319,11 @@ mod tests {
                 "STRUCT(v VARIANT, n INTEGER)[]",
                 "STRUCT(v JSON, n VARCHAR)[]",
             ),
-            ("MAP(VARIANT, VARIANT)", "MAP(VARCHAR, JSON)"),
+            ("MAP(VARIANT, VARIANT)", "MAP(JSON, JSON)"),
+            (
+                "MAP(STRUCT(k VARIANT), INTEGER)",
+                "MAP(STRUCT(k JSON), VARCHAR)",
+            ),
         ] {
             assert_eq!(textual(name).as_deref(), Some(text), "{name}");
         }

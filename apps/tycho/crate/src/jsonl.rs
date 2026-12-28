@@ -1914,7 +1914,7 @@ impl crate::chunked::Reader for Reader {
     /// compacts them when it chooses, and on long text that was one chunk
     /// of 5 s. Whatever its answer, the load goes on.
     async fn after<H: Host>(&mut self, host: &H, _made: Made) -> Result<(), EngineError> {
-        checkpoint(|sql| async move { host.query(sql).await.map(drop) }).await;
+        let _ = checkpoint(|sql| async move { host.query(sql).await.map(drop) }).await;
         Ok(())
     }
 }

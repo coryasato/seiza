@@ -493,10 +493,16 @@ pub const MEMORY_BUDGET: u64 = 1536 << 20;
 /// chunk is a block of comment or blank lines, which a CSV can have.
 pub const EMPTY_CHUNK_SUSPECT: u64 = 1 << 30;
 
+/// Whether a chunk of `bytes` that became `rows` rows is taken as DuckDB
+/// dropping them, `memory` what it held as it read them.
+fn rows_dropped(bytes: u64, rows: u64, memory: u64) -> bool {
+    rows == 0 && bytes > 4096 && memory >= EMPTY_CHUNK_SUSPECT
+}
+
 /// Whether a load can go on after a chunk of `bytes` became `rows` rows and
 /// DuckDB holds `memory` bytes.
 pub fn check_chunk(bytes: u64, rows: u64, memory: u64) -> Result<(), String> {
-    if rows == 0 && bytes > 4096 && memory >= EMPTY_CHUNK_SUSPECT {
+    if rows_dropped(bytes, rows, memory) {
         return Err(format!(
             "DuckDB stored no rows from the last {} it read: it's out of memory",
             crate::remote::mb(bytes)
@@ -704,6 +710,20 @@ const NOT_HELD: &str = "the browser couldn't hold a part of it";
 /// on a second line. Those classes quote none of the file's text, which any
 /// other may, so no other is looked into.
 pub fn out_of_memory(message: &str) -> bool {
+    let why = reason(message);
+    why.starts_with(NOT_HELD) || duckdb_out_of_memory(why)
+}
+
+/// `message`, a load's error, without the note it may be the reason of.
+fn reason(message: &str) -> &str {
+    message
+        .strip_prefix(STOPPED)
+        .and_then(|note| note.split_once(": "))
+        .map_or(message, |(_, why)| why)
+}
+
+/// Whether `why` says DuckDB's own memory ran out, not the browser's.
+fn duckdb_out_of_memory(why: &str) -> bool {
     const INSIDE: [&str; 2] = ["FATAL Error: ", "TransactionContext Error: "];
     const SAID: [&str; 5] = [
         "could not allocate block",
@@ -712,12 +732,7 @@ pub fn out_of_memory(message: &str) -> bool {
         "Allocation failure",
         "Out of Memory",
     ];
-    let why = message
-        .strip_prefix(STOPPED)
-        .and_then(|note| note.split_once(": "))
-        .map_or(message, |(_, why)| why);
     why.starts_with("Out of Memory Error")
-        || why.starts_with(NOT_HELD)
         || (INSIDE.iter().any(|class| why.starts_with(class))
             && SAID.iter().any(|said| why.contains(said)))
 }
@@ -956,22 +971,33 @@ pub const CHECKPOINT_TRIES: usize = 3;
 
 /// Sends [`CHECKPOINT_SQL`] through `send` until it's taken, tried again
 /// while a write in flight refuses it (another view's `DROP`), at most
-/// [`CHECKPOINT_TRIES`] times. Whatever its answer, the load goes on: the
-/// next chunk's checkpoint writes what this one couldn't. Says whether it
-/// was taken.
-pub async fn checkpoint<F, A>(mut send: F) -> bool
+/// [`CHECKPOINT_TRIES`] times. Answers why it wasn't taken. Mid-load the
+/// load goes on whatever that is: the next chunk's checkpoint writes what
+/// this one couldn't, or its query meets the same end.
+pub async fn checkpoint<F, A>(mut send: F) -> Result<(), EngineError>
 where
     F: FnMut(&'static str) -> A,
     A: Future<Output = Result<(), EngineError>>,
 {
-    for _ in 0..CHECKPOINT_TRIES {
+    let mut tries = 0;
+    loop {
+        tries += 1;
         match send(CHECKPOINT_SQL).await {
-            Ok(()) => return true,
-            Err(EngineError::Engine(message)) if message.contains("other write transactions") => {}
-            Err(_) => return false,
+            Err(EngineError::Engine(message))
+                if tries < CHECKPOINT_TRIES && message.contains("other write transactions") => {}
+            answer => return answer,
         }
     }
-    false
+}
+
+/// Whether `error`, a checkpoint's, ended the database, and every table
+/// with it: no statement after it answers.
+fn ended_by(error: &EngineError) -> bool {
+    match error {
+        EngineError::Stopped(_) => true,
+        EngineError::Engine(message) => message.starts_with("FATAL Error"),
+        EngineError::Cancelled | EngineError::Decode(_) => false,
+    }
 }
 
 /// Where the first chunk is, found and registered by the format's start.
@@ -997,6 +1023,11 @@ pub struct Ingest<H, R> {
     over: bool,
     /// The memory budget stopped it ([`check_chunk`]).
     full: bool,
+    /// Its last checkpoint ended the database, the rows kept with it
+    /// ([`Ingest::settle`]): no end the file met is said then.
+    lost: bool,
+    /// DuckDB's memory, in bytes, as last read.
+    held: u64,
     /// The next chunk's name, when it's registered already (chunk 0).
     registered: Option<String>,
     index: u64,
@@ -1020,6 +1051,8 @@ impl<H: Host, R: Reader> Ingest<H, R> {
             end: Some(first.end),
             over: false,
             full: false,
+            lost: false,
+            held: 0,
             registered: Some(first.file),
             index: 0,
             rows: 0,
@@ -1065,9 +1098,10 @@ impl<H: Host, R: Reader> Ingest<H, R> {
 
     /// How the file ended, once every record before its end is in: a load
     /// that met it ends there, and so, however often it's read. None of one
-    /// that stopped before then (the memory budget), its end met or not.
+    /// that stopped before then (the memory budget), its end met or not, and
+    /// of one whose rows were lost as it ended.
     pub fn met_end(&self) -> Option<Ended> {
-        let ending = self.host.ending().filter(|_| self.over)?;
+        let ending = self.host.ending().filter(|_| self.over && !self.lost)?;
         Some(ending.how)
     }
 
@@ -1082,32 +1116,56 @@ impl<H: Host, R: Reader> Ingest<H, R> {
         }
     }
 
+    /// DuckDB's memory as the load last read it: once it ends, its tables
+    /// settled, what they hold.
+    pub fn held(&self) -> u64 {
+        self.held
+    }
+
     /// Makes the next chunk's table. `None` once the whole file is in; a
     /// file cut short ends in why, its rows before it in. Either way, the
-    /// tables are settled before it's said ([`Ingest::settle`]).
+    /// tables are settled before it's said ([`Ingest::settle`]), and a
+    /// checkpoint that ends the database is why instead.
     pub async fn next(&mut self) -> Option<Result<Chunk, EngineError>> {
         let next = self.advance().await;
         match &next {
             Some(Ok(_)) => {}
             // DuckDB itself is out of memory: a checkpoint that fails for
             // it ends the database, and the rows kept with it.
-            Some(Err(error)) if !self.full && out_of_memory(&error.to_string()) => {}
-            _ => self.settle().await,
+            Some(Err(error)) if !self.full && duckdb_out_of_memory(reason(&error.to_string())) => {}
+            _ => {
+                if let Err(error) = self.settle().await {
+                    return Some(Err(error));
+                }
+            }
         }
         next
     }
 
     /// The load's last checkpoint, however it ended: a format that sends
     /// one only every few chunks leaves its last ones uncompressed. For a
-    /// caller that stops asking before [`Ingest::next`] says the end.
-    pub async fn settle(&self) {
-        if self.index > 0 {
-            self.compact().await;
+    /// caller that stops asking before [`Ingest::next`] says the end. Fails
+    /// only where it ended the database, and the rows kept with it.
+    pub async fn settle(&mut self) -> Result<(), EngineError> {
+        if self.index == 0 {
+            return Ok(());
         }
+        match self.compact().await {
+            Err(error) if ended_by(&error) => {
+                self.lost = true;
+                return Err(error);
+            }
+            _ => {}
+        }
+        // A reading that fails leaves the last one: over, never under.
+        if let Ok(held) = self.memory().await {
+            self.held = held;
+        }
+        Ok(())
     }
 
-    async fn compact(&self) {
-        checkpoint(|sql| async move { self.host.query(sql).await.map(drop) }).await;
+    async fn compact(&self) -> Result<(), EngineError> {
+        checkpoint(|sql| async move { self.host.query(sql).await.map(drop) }).await
     }
 
     /// The memory DuckDB holds, in bytes.
@@ -1168,18 +1226,22 @@ impl<H: Host, R: Reader> Ingest<H, R> {
         self.host.unregister(&file).await;
         let (created, next_end) = made?;
         self.host.let_go(end);
+        let bytes = (end - start) as u64;
         let mut memory = self.memory().await?;
         // Its last tables may be uncompressed still: what they hold once
-        // compressed is what the budget is for.
-        if memory >= MEMORY_BUDGET {
-            self.compact().await;
+        // compressed is what the budget is for. Rows dropped are told by
+        // what DuckDB held as it dropped them.
+        if memory >= MEMORY_BUDGET && !rows_dropped(bytes, created.rows, memory) {
+            // One that ends the database fails the read after it.
+            let _ = self.compact().await;
             memory = self.memory().await?;
         }
-        if let Err(why) = check_chunk((end - start) as u64, created.rows, memory) {
+        self.held = memory;
+        if let Err(why) = check_chunk(bytes, created.rows, memory) {
             self.full = true;
             return Err(failed(why));
         }
-        self.sizer.record((end - start) as u64, created.ms);
+        self.sizer.record(bytes, created.ms);
         self.start = end;
         self.end = next_end;
         self.index += 1;

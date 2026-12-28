@@ -181,7 +181,7 @@ pub fn read(columns: &[ColumnInfo], result: &QueryResult) -> Option<HashMap<usiz
 impl Held {
     /// A value of `data_type` from its JSON.
     fn of(data_type: &str, json: String) -> Self {
-        let kind = if data_type == "JSON" || super::variant(data_type) {
+        let kind = if data_type == "JSON" {
             None
         } else {
             match types::read(data_type) {
@@ -694,6 +694,9 @@ fn write_json(raw: &str, kind: Option<&Type>, out: &mut String) {
         out.push_str(&decoded(raw));
         return;
     }
+    if kind == Some(&Type::Variant) {
+        return write_quoted(raw, out);
+    }
     match token(raw, kind) {
         Token::Null => out.push_str("null"),
         Token::Boolean(text) => out.push_str(&text),
@@ -726,6 +729,48 @@ fn write_json(raw: &str, kind: Option<&Type>, out: &mut String) {
             out.push(if split.object { '}' } else { ']' });
         }
     }
+}
+
+/// `raw`, a `VARIANT`'s JSON, with the words it has bare for NaN and the
+/// infinities in quotes. One pass, never a call a level: a type's depth is
+/// bounded as it's read (`types::read`), a `VARIANT`'s value's is not.
+fn write_quoted(raw: &str, out: &mut String) {
+    let mut rest = raw;
+    while let Some(at) = rest.find(['"', 'N', 'I', '-']) {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let word = [NAN, INFINITY, NEGATIVE_INFINITY]
+            .into_iter()
+            .find(|word| rest.starts_with(word));
+        let taken = match word {
+            Some(word) => {
+                out.push('"');
+                out.push_str(word);
+                out.push('"');
+                rest = &rest[word.len()..];
+                continue;
+            }
+            None if rest.starts_with('"') => string_end(rest),
+            None => 1,
+        };
+        out.push_str(&rest[..taken]);
+        rest = &rest[taken..];
+    }
+    out.push_str(rest);
+}
+
+/// Where the JSON string `raw` starts with ends, past its closing quote.
+fn string_end(raw: &str) -> usize {
+    let mut escaped = false;
+    for (at, byte) in raw.bytes().enumerate().skip(1) {
+        match byte {
+            _ if escaped => escaped = false,
+            b'\\' => escaped = true,
+            b'"' => return at + 1,
+            _ => {}
+        }
+    }
+    raw.len()
 }
 
 /// The word a number JSON has no form for is written as, in quotes, from
@@ -970,8 +1015,40 @@ mod tests {
         );
         assert_eq!(
             Held::of("VARIANT", "{\"a\":1}".into()),
-            Held::of("JSON", "{\"a\":1}".into())
+            Held::Tree(Tree {
+                json: "{\"a\":1}".into(),
+                kind: Some(Rc::new(Type::Variant)),
+            })
         );
+    }
+
+    #[test]
+    fn a_variants_copy_quotes_its_words_however_deep_it_is() {
+        let copied = |data_type: &str, json: &str| match Held::of(data_type, json.into()) {
+            Held::Tree(tree) => tree.copy().into_owned(),
+            held => panic!("{held:?}"),
+        };
+        assert_eq!(
+            copied(
+                "VARIANT",
+                r#"{"NaN":NaN,"a":[-Infinity,Infinity,-1.50,null],"b\\\"NaN":"-Infinity é\\","c":true}"#
+            ),
+            r#"{"NaN":"NaN","a":["-Infinity","Infinity",-1.50,null],"b\\\"NaN":"-Infinity é\\","c":true}"#
+        );
+        // A sign is a number's own, never where a string starts.
+        assert_eq!(copied("VARIANT", "[-1,NaN]"), "[-1,\"NaN\"]");
+        // One inside a typed value, its neighbors by their own types.
+        assert_eq!(
+            copied(
+                "STRUCT(v VARIANT, n DOUBLE)",
+                r#"{"v":[NaN,"x"],"n":"inf"}"#
+            ),
+            r#"{"v":["NaN","x"],"n":"Infinity"}"#
+        );
+        // Deeper than a call a level could go.
+        let deep = 200_000;
+        let nested = format!("{}NaN{}", "[".repeat(deep), "]".repeat(deep));
+        assert_eq!(copied("VARIANT", &nested), nested.replace("NaN", "\"NaN\""));
     }
 
     #[test]

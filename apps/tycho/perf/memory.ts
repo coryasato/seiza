@@ -139,10 +139,11 @@ async function showViews(page: Page): Promise<void> {
 async function closeViews(page: Page): Promise<void> {
   await showViews(page);
   for (;;) {
-    const stop = await page.$('#views [aria-label^="Stop reading "]');
-    if (!stop) break;
+    // A locator, found again if its row is drawn anew under the press.
+    const stop = page.locator('#views [aria-label^="Stop reading "]').first();
+    if (!(await stop.count())) break;
     const before = (await views(page)).length;
-    await stop.click();
+    await stop.click({ timeout: TIMEOUT });
     // Each press takes a view with it, or the run fails here.
     await page.waitForFunction((before) => (globalThis as CheckGlobal).__tychoViews!.views.length < before, before, { timeout: TIMEOUT });
   }

@@ -97,9 +97,10 @@ fn a_type_it_cant_read_is_a_string() {
 
 #[test]
 fn a_variant_is_its_own_json_and_a_shape_its_text() {
+    let sql = line_sql(&[column("v", "v", "VARIANT")]);
     assert!(
-        line_sql(&[column("v", "v", "VARIANT")])
-            .contains("json_valid(CAST(to_json(\"v\") AS VARCHAR))")
+        sql.ends_with("ELSE coalesce(CAST(to_json(\"v\") AS VARCHAR), 'null') END, '}')"),
+        "{sql}"
     );
     assert_eq!(Measure::of("VARIANT").bytes("{'a': 1}"), 8);
     let shape = "GEOMETRY('OGC:CRS84')";

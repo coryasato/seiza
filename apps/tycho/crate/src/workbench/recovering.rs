@@ -2478,10 +2478,16 @@ impl Again {
                 return Err("it was stopped".into());
             }
             if halted {
-                ingest.settle().await;
+                // Its rows are gone: why is said, not the visitor's Stop.
+                if let Err(error) = ingest.settle().await {
+                    halted = false;
+                    failed = Some(error.to_string());
+                    early = Some(ingest.early(&error));
+                }
                 break;
             }
         }
+        chunks.set_memory(ingest.held());
         if chunks.is_empty() {
             return Err(failed.unwrap_or_else(|| "it has no rows".into()));
         }

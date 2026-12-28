@@ -293,6 +293,7 @@ await row(
 // A Parquet file's `VARIANT`: each value's own type, as a `JSON` column's.
 await row('a variant, by what each holds', [
   ['held', "{'a': 1, 'b': ['x', NULL]}::VARIANT", 'VARIANT', ['2 fields', 'a: 1', 'b: ', '  2 items', '  0: "x"', '  1: NULL'], '{"a":1,"b":["x",null]}'],
+  ['words', "{'a': 'nan'::DOUBLE}::VARIANT", 'VARIANT', ['1 field', 'a: NaN'], '{"a":"NaN"}'],
   ['number', '12::VARIANT', 'VARIANT', [], 'plain'],
   ['none', 'NULL', 'VARIANT', [], 'NULL'],
 ]);
@@ -300,6 +301,11 @@ await row('a variant, by what each holds', [
 // takes one only as a column.
 await row('a variant inside a struct and a list', [
   ['inside', "{'v': {'a': 1}::VARIANT, 'l': [2::VARIANT, 'x'::VARIANT, NULL]}", 'STRUCT(v VARIANT, l VARIANT[])', ['2 fields', 'v: ', '  1 field', '  a: 1', 'l: ', '  3 items', '  0: 2', '  1: "x"', '  2: NULL'], '{"v":{"a":1},"l":[2,"x",null]}'],
+  // JSON has no form for these; a key is named as DuckDB prints it.
+  ['words', "{'v': 'nan'::DOUBLE::VARIANT, 'l': ['inf'::DOUBLE::VARIANT, {'a': '-inf'::DOUBLE}::VARIANT]}", 'STRUCT(v VARIANT, l VARIANT[])', ['2 fields', 'v: NaN', 'l: ', '  2 items', '  0: Infinity', '  1: ', '    1 field', '    a: -Infinity'], '{"v":"NaN","l":["Infinity",{"a":"-Infinity"}]}'],
+  ['key', "MAP {{'k': 'x'::VARIANT}: 2}", 'MAP(STRUCT(k VARIANT), INTEGER)', ['1 field', `{'k': '"x"'}: 2`], String.raw`{"{'k': '\"x\"'}":2}`],
+  // A number and a text of its digits: two keys, never one DuckDB refuses.
+  ['two keys', "MAP {1::VARIANT: 'a', '1'::VARIANT: 'b'}", 'MAP(VARIANT, VARCHAR)', ['2 fields', '1: "a"', '"1": "b"'], String.raw`{"1":"a","\"1\"":"b"}`],
 ], { parquet: false });
 // Each side of the tree's limit, 4,000,000 characters: two bytes each here,
 // so a limit in bytes would part them wrongly.

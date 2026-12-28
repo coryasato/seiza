@@ -20,10 +20,15 @@
 //!   print the same). A date before year 1, which ISO has no usual form for,
 //!   as DuckDB prints it.
 //! - A list, a struct, a map, and a union as JSON, by the same rules; a map's
-//!   key as DuckDB's text of it, as the Row tab's tree names it.
+//!   key as DuckDB's text of it, as the Row tab's tree names it, but where
+//!   a `VARIANT` is in it (its JSON there: `types::read`).
 //! - A `JSON` column's value as its own text, so no number in it is respelled:
 //!   its line breaks, which stand only between its values, made spaces. Text
 //!   that isn't JSON, which a Parquet file's column may hold, as a string.
+//! - A `VARIANT` as the JSON of what it holds: a number that is all of it in
+//!   its own digits, one further in as `to_json` spells it, a decimal by a
+//!   double's; NaN and the infinities as those words at any depth
+//!   ([`variant_sql`]).
 //! - Any other type, and one [`types::read`] doesn't read, as DuckDB's text
 //!   of it, a string.
 
@@ -108,6 +113,40 @@ fn float_sql(value: &str, text: &str) -> String {
     )
 }
 
+/// `value`, a `VARIANT`, as its JSON. `to_json` spells a decimal by a
+/// double's digits, and NaN and the infinities bare: a number is written
+/// from its own text, and those words are quoted wherever they stand.
+fn variant_sql(value: &str) -> String {
+    let kind = format!("variant_typeof({value})");
+    let text = format!("CAST({value} AS VARCHAR)");
+    let json = format!("CAST(to_json({value}) AS VARCHAR)");
+    let words = format!("{NAN}|{INFINITY}");
+    let quoted = variant_parts(
+        value,
+        "__tycho_part",
+        &format!("regexp_replace(__tycho_part, '-?(?:{words})', '\"\\0\"', 'g')"),
+    );
+    format!(
+        "CASE WHEN starts_with({kind}, 'DECIMAL') THEN {} \
+         WHEN {kind} IN ('DOUBLE', 'FLOAT') AND {text} NOT IN ('nan', '-nan', 'inf', '-inf') THEN {text} \
+         WHEN regexp_matches({json}, '{words}') THEN array_to_string({quoted}, '') \
+         ELSE coalesce({json}, 'null') END",
+        pointed_sql(value)
+    )
+}
+
+/// The JSON of `value`, a `VARIANT`, as a list of its parts in order: each
+/// string in it, a key's too, `string` of it, and what stands between two,
+/// `between` of it, both over `__tycho_part`. So a word is looked for where
+/// it is a value, never in a text.
+pub(super) fn variant_parts(value: &str, string: &str, between: &str) -> String {
+    format!(
+        "list_transform(regexp_extract_all(CAST(to_json({value}) AS VARCHAR), \
+         '\"(?:[^\"\\\\]|\\\\.)*\"|[^\"]+'), \
+         lambda __tycho_part: CASE WHEN starts_with(__tycho_part, '\"') THEN {string} ELSE {between} END)"
+    )
+}
+
 /// `value`, an expression of type `kind`, as the text of its JSON, never
 /// NULL; `depth` the lists and maps it is in.
 fn value_sql(value: &str, kind: &Type, depth: usize) -> String {
@@ -136,7 +175,7 @@ fn value_sql(value: &str, kind: &Type, depth: usize) -> String {
              ELSE {} END",
             string_sql(value)
         ),
-        Type::Variant => value_sql(&format!("to_json({value})"), &Type::Json, depth),
+        Type::Variant => variant_sql(value),
         Type::List(of) => {
             let item = item(depth);
             or_null(format!(

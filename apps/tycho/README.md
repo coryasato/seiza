@@ -149,6 +149,7 @@ Everything runs in one browser tab, and the engine (DuckDB-Wasm, a 32-bit wasm b
 - **A long nested value is cut in its cell:** past 10,000 characters the cell and the popover hold the first 10,000; Keep and Leave out aren't offered on such a value, and a copy from the table says it was cut. The Row tab reads it whole for its tree, up to 4,000,000 characters; past that it says the length and shows the first 10,000, which is then what "Copy this value" writes. A level of the tree opens 100 lines at first and at most 1,000 more a press.
 - **On a file from a URL** a row's nested values are read whole only where that part of the file is already allowed; elsewhere the Row tab keeps the text and says what reading them would fetch, with a button.
 - **Nested values are told apart by their whole text,** never the cut one, by a grouping, `duplicates`, `top`, and `distinct`: two lists DuckDB calls equal but writes differently (`[0.0]` and `[-0.0]`) are two groups. Grouping long ones takes a lot of DuckDB's memory: 20,000 embeddings (768 numbers each) peaked at 0.5 GiB from Parquet and 0.9 from JSONL, and 280,000 ran out, which DuckDB says on the grouping's view.
+- **A decimal in a `VARIANT` may be rounded to a double's digits** (about 15) in the Row tab's tree and its copy, and in a JSONL export where it's inside the variant's own list or object: DuckDB's JSON of one is written so. The cell shows every digit, and an export to Parquet keeps them.
 
 ## Kept views and links: limits
 

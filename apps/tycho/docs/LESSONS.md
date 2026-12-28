@@ -2804,4 +2804,8 @@ Results: no results note (Tycho records no measurements).
 - **A fix brought back a fault it had hidden.** With tables compressed at every commit, a load's memory was what it would keep; without, a CSV near the budget could be stopped for tables a checkpoint would shrink.
 - **A bench can outlive what it measured.** Two of `read-options`' passes timed ways to keep leading zeros, and stopped working once the app had one: nothing runs them between bumps, so nothing said so.
 
+- **Each review of the fixes found faults in the fixes.** The second found eleven things in the first's six fixes, the third four in the second's, two of them worse than what they fixed: a copy that could end the app, a row that couldn't be read. The third is what the long runs waited for.
+- **A failure seen once under load was a hang.** `later` failed once in WebKit, then passed three times alone and eight under load. Repeated by itself beside a heavy run, one step of it hung 2 times in 62, and a log of what the host heard, with one `SELECT 1`, told whose it was in a minute.
+- **A rerun's exit codes were the clock's.** `echo "$(date) exit $?"` prints the exit of `date`. Three failed runs read as passing, and only their logs said otherwise.
+
 Results: no results note (Tycho records no measurements).

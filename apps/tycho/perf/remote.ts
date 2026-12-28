@@ -1354,8 +1354,14 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
         await toFailing('down');
         await wbUntil(page, 'stopped answering', (w) => /stopped answering/.test(w.notice ?? ''));
         mode = next;
+        const before = asked.length;
         await page.locator('[data-try-now]').click();
-        await wbUntil(page, 'closed', (w) => w.recovery === 'closed');
+        // Fails now and then in WebKit under load: the worker held by a read
+        // whose cut WebKit never reported (`PLAN.md`, "Open questions"). The
+        // host then heard the probe's three requests and no more.
+        await wbUntil(page, 'closed', (w) => w.recovery === 'closed').catch((error: Error) => {
+          throw new Error(`${error.message}; the host heard since the press: ${JSON.stringify(asked.slice(before))}`);
+        });
         const said = await firstScreen(page);
         say(`replaced (${next === 'newdate' ? 'a new date' : 'another size'}): closed in its words`, said.includes('x3.parquet has changed since it was opened, so Tycho closed it'), said.slice(0, 200));
         const offer = page.locator('[data-action=open-now]');

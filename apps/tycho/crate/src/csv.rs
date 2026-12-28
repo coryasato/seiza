@@ -939,7 +939,7 @@ impl crate::chunked::Reader for Reader {
             first_chunk_rows(&bytes, &self.reading.dialect).map_err(EngineError::Engine)?;
         }
         if (made.index + 1).is_multiple_of(CHECKPOINT_EVERY) {
-            checkpoint(|sql| async move { host.query(sql).await.map(drop) }).await;
+            let _ = checkpoint(|sql| async move { host.query(sql).await.map(drop) }).await;
         }
         Ok(())
     }

@@ -91,12 +91,10 @@ pub(super) enum Work {
         /// query is sent ([`Workbench::scan_now`]): a file registered again
         /// meanwhile is read under its new name.
         columns: Vec<seiza_duckdb::sql::ColumnInfo>,
-        /// The rows in view it groups, where they're known: its stored
-        /// count is checked against them.
+        /// The rows in view it groups, where they're known, else counted at
+        /// its turn: its peak follows them, and its stored count is checked
+        /// against them.
         expected: Option<u64>,
-        /// The rows its estimate counts: a pivot's is made again once its
-        /// values are read.
-        rows: u64,
     },
     /// "Show all rows": the index of every group's rows, for view `view`.
     AllRows {
@@ -503,12 +501,7 @@ impl Workbench {
                     label,
                     format!("the grouping {base}"),
                     expected,
-                    crate::peak::Build::Group {
-                        rows: expected.unwrap_or(file_rows),
-                        columns: grouping.columns_held(&file_columns),
-                        medians: grouping.medians(),
-                        cells: grouping.cells(),
-                    },
+                    group_build(&grouping, &file_columns, expected.unwrap_or(file_rows)),
                     Work::Group {
                         view: id,
                         entry,
@@ -517,7 +510,6 @@ impl Workbench {
                         grouping,
                         columns: file_columns,
                         expected,
-                        rows: expected.unwrap_or(file_rows),
                     },
                     cx,
                 );
@@ -763,12 +755,7 @@ impl Workbench {
                     format!("Finding {base}"),
                     format!("the {base}"),
                     expected,
-                    crate::peak::Build::Group {
-                        rows: expected.unwrap_or(file_rows),
-                        columns: grouping.columns_held(&file_columns),
-                        medians: grouping.medians(),
-                        cells: grouping.cells(),
-                    },
+                    group_build(&grouping, &file_columns, expected.unwrap_or(file_rows)),
                     Work::Duplicates {
                         view: id,
                         entry,
@@ -1155,13 +1142,23 @@ impl Workbench {
                 grouping,
                 columns,
                 expected,
-                rows,
             } => {
                 let table = self.next_stored();
                 let (sending, sent_by, stored_as) =
                     (engine.clone(), request.clone(), table.clone());
                 let task = cx.spawn(async move |this, cx| {
                     let outcome = async {
+                        let (expected, estimate) = match expected {
+                            Some(rows) => (rows, estimate),
+                            None => {
+                                let scan = Workbench::scan_at(&this, cx)?;
+                                let rows =
+                                    count_rows(&sending, &sent_by, &grouping, scan, &columns);
+                                let rows = rows.await?;
+                                let build = group_build(&grouping, &columns, rows);
+                                (rows, Workbench::estimate_again(&this, id, build, cx)?)
+                            }
+                        };
                         // A pivot's values first, and its view's columns
                         // with them: its peak counts its cells.
                         // The read is admitted too, by the grouping's
@@ -1179,7 +1176,9 @@ impl Workbench {
                             (grouping, true) => {
                                 let estimate = this
                                     .update(cx, |this, cx| {
-                                        this.spread_read(id, view, &grouping, &columns, rows, cx)
+                                        this.spread_read(
+                                            id, view, &grouping, &columns, expected, cx,
+                                        )
                                     })
                                     .map_err(|_| None)??;
                                 (grouping, estimate)
@@ -1256,6 +1255,17 @@ impl Workbench {
                     (engine.clone(), request.clone(), table.clone());
                 let task = cx.spawn(async move |this, cx| {
                     let outcome = async {
+                        let (expected, estimate) = match expected {
+                            Some(rows) => (rows, estimate),
+                            None => {
+                                let scan = Workbench::scan_at(&this, cx)?;
+                                let rows =
+                                    count_rows(&sending, &sent_by, &grouping, scan, &columns);
+                                let rows = rows.await?;
+                                let build = group_build(&grouping, &columns, rows);
+                                (rows, Workbench::estimate_again(&this, id, build, cx)?)
+                            }
+                        };
                         Workbench::admit(this.clone(), admitting, id, estimate, cx)
                             .await
                             .map_err(Some)?;
@@ -1830,17 +1840,25 @@ impl Workbench {
         }
         // Another tab's version of it, waiting for its values: taken now.
         self.kept_retry_soon(cx);
-        let estimate = crate::peak::Build::Group {
-            rows,
-            columns: grouping.columns_held(file),
-            medians: grouping.medians(),
-            cells: grouping.cells(),
-        }
-        .estimate();
+        let estimate = group_build(grouping, file, rows).estimate();
         self.tasks.set_estimate(id, estimate);
         self.publish_view();
         self.publish_views();
         cx.notify();
+        Ok(estimate)
+    }
+
+    /// Task `id`'s estimated peak from here: `build`'s, over its rows as
+    /// [`count_rows`] counted them, where the file's stood for them.
+    fn estimate_again(
+        this: &WeakEntity<Self>,
+        id: TaskId,
+        build: crate::peak::Build,
+        cx: &mut AsyncApp,
+    ) -> Result<u64, Option<String>> {
+        let estimate = build.estimate();
+        this.update(cx, |this, _| this.tasks.set_estimate(id, estimate))
+            .map_err(|_| None)?;
         Ok(estimate)
     }
 
@@ -2458,14 +2476,8 @@ impl Workbench {
                     grouping: grouping.clone(),
                     columns: file_columns.clone(),
                     expected: None,
-                    rows: file_rows,
                 },
-                crate::peak::Build::Group {
-                    rows: file_rows,
-                    columns: grouping.columns_held(&file_columns),
-                    medians: grouping.medians(),
-                    cells: grouping.cells(),
-                },
+                group_build(grouping, &file_columns, file_rows),
             ),
             (Kind::Duplicates, Some(Of::Grouping(grouping))) => (
                 Work::Duplicates {
@@ -2478,12 +2490,7 @@ impl Workbench {
                     columns: file_columns.clone(),
                     expected: None,
                 },
-                crate::peak::Build::Group {
-                    rows: file_rows,
-                    columns: grouping.columns_held(&file_columns),
-                    medians: grouping.medians(),
-                    cells: grouping.cells(),
-                },
+                group_build(grouping, &file_columns, file_rows),
             ),
             (Kind::AllRows, Some(Of::AllRows { grouping, filters })) => {
                 // Written at its turn, over the file as it is then.
@@ -2750,6 +2757,46 @@ pub(super) fn scan_of(
     }
 }
 
+/// The build of `grouping`'s table over `rows` rows of the file's `columns`.
+fn group_build(
+    grouping: &Grouping,
+    columns: &[seiza_duckdb::sql::ColumnInfo],
+    rows: u64,
+) -> crate::peak::Build {
+    crate::peak::Build::Group {
+        rows,
+        columns: grouping.columns_held(columns),
+        medians: grouping.medians(),
+        cells: grouping.cells(),
+    }
+}
+
+/// The rows in view that `grouping` groups, counted in the background lane:
+/// where they aren't known as its task is asked (an action's filter still
+/// being built, a view made again or brought back). A cancel's answer is
+/// `Err(None)`.
+fn count_rows(
+    engine: &seiza_duckdb::Engine,
+    request: &Rc<Cell<Option<seiza_duckdb::RequestId>>>,
+    grouping: &Grouping,
+    scan: crate::profile::Scan,
+    columns: &[seiza_duckdb::sql::ColumnInfo],
+) -> impl std::future::Future<Output = Result<u64, Option<String>>> + 'static {
+    let count = grouping.rows_sql(scan, columns);
+    let (engine, request) = (engine.clone(), request.clone());
+    async move {
+        let count = count.map_err(|why| Some(why.to_string()))?;
+        let (id, counted) = engine.query_background(&count);
+        request.set(Some(id));
+        let counted = counted.await.map_err(|error| match error {
+            seiza_duckdb::EngineError::Cancelled => None,
+            error => Some(error.to_string()),
+        })?;
+        request.set(None);
+        crate::profile::count(&counted, 0, 0).map_err(|why| Some(why.0))
+    }
+}
+
 /// Whether `grouping` is a pivot with something still to read
 /// ([`read_spread`]): its values, or its row keys' count.
 fn reads_spread(grouping: &Grouping) -> bool {
@@ -2815,8 +2862,7 @@ fn read_spread(
 
 /// Stores `grouping` of `scan` as `table` in the background lane, then
 /// reads what it holds: the rows it grouped checked against `expected`, the
-/// rows in view, or where they weren't counted yet (an action's filter
-/// still being built), against a count of its own of them. A cancel's
+/// rows in view ([`count_rows`] where they weren't known). A cancel's
 /// answer is `Err(None)`; a failure after the table was made drops it.
 /// Once its `CREATE` has answered, `tycho_view` is checkpointed in the
 /// background lane before the task ends (`crate::view_rows::checkpoint`),
@@ -2828,11 +2874,8 @@ fn store(
     scan: crate::profile::Scan,
     columns: &[seiza_duckdb::sql::ColumnInfo],
     table: &str,
-    expected: Option<u64>,
+    expected: u64,
 ) -> impl std::future::Future<Output = Result<Outcome, Option<String>>> + 'static {
-    let count = expected
-        .is_none()
-        .then(|| grouping.rows_sql(scan.clone(), columns));
     let sql = grouping
         .sql(scan, columns)
         .map(|select| format!("CREATE TABLE {table} AS {select}"));
@@ -2847,17 +2890,6 @@ fn store(
             let failed = |error: seiza_duckdb::EngineError| match error {
                 seiza_duckdb::EngineError::Cancelled => None,
                 error => Some(error.to_string()),
-            };
-            let expected = match (expected, count) {
-                (Some(expected), _) => expected,
-                (None, Some(count)) => {
-                    let count = count.map_err(|why| Some(why.to_string()))?;
-                    let (id, counted) = engine.query_background(&count);
-                    request.set(Some(id));
-                    let counted = counted.await.map_err(failed)?;
-                    crate::profile::count(&counted, 0, 0).map_err(|why| Some(why.0))?
-                }
-                (None, None) => unreachable!("a count is written when none is known"),
             };
             let (id, created) = engine.query_background(&sql);
             sent.set(true);

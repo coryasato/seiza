@@ -48,6 +48,8 @@ fn only_columns_that_can_hold_a_float_are_counted() {
         "STRUCT(a VARCHAR, b DOUBLE[])[]",
         "MAP(VARCHAR, FLOAT)",
         "UNION(n BIGINT, x DOUBLE)",
+        "VARIANT",
+        "STRUCT(v VARIANT)[]",
     ] {
         let columns = [column_of("id", "BIGINT"), column_of("x", data_type)];
         assert!(count_sql("w", &columns).is_some(), "{data_type}");
@@ -72,6 +74,26 @@ fn the_count_reads_the_views_rows_once_a_count_a_word() {
              isnan(__tycho_e0))), 0)), 0)::BIGINT AS n0_0, "
         ),
         "{nested}"
+    );
+    // Each list's item under a name of its own.
+    let deep = count_sql("w", &[column_of("v", "FLOAT[][]")]).unwrap();
+    assert!(
+        deep.contains(
+            "list_transform(\"v\", lambda __tycho_e0: coalesce(len(list_filter(__tycho_e0, \
+             lambda __tycho_e1: isnan(__tycho_e1))), 0))"
+        ),
+        "{deep}"
+    );
+    // A variant's words are looked for between the strings of its JSON.
+    let variant = count_sql("w", &[column_of("v", "VARIANT")]).unwrap();
+    assert!(
+        variant.contains(
+            "regexp_extract_all(CAST(to_json(\"v\") AS VARCHAR), '\"(?:[^\"\\\\]|\\\\.)*\"|[^\"]+')"
+        ) && variant.contains(
+            "CASE WHEN starts_with(__tycho_part, '\"') THEN 0 \
+             ELSE len(regexp_extract_all(__tycho_part, 'NaN')) END"
+        ),
+        "{variant}"
     );
 }
 

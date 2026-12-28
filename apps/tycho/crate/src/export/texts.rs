@@ -24,12 +24,32 @@ use crate::nested::types::{self, Number, Type};
 /// The most columns the log's entry names, a line each.
 const MOST_LINES: usize = 10;
 
-/// The words, in the order they're said, each with whether a number
-/// (`{}`) is it.
-const WORDS: [(&str, &str); 3] = [
-    (NAN, "isnan({})"),
-    (INFINITY, "(isinf({}) AND {} > 0)"),
-    (NEGATIVE_INFINITY, "(isinf({}) AND {} < 0)"),
+/// One of the words.
+struct Word {
+    said: &'static str,
+    /// Whether a number (`{}`) is it.
+    test: &'static str,
+    /// It in a `VARIANT`'s JSON, bare, as a regular expression.
+    bare: &'static str,
+}
+
+/// The words, in the order they're said.
+const WORDS: [Word; 3] = [
+    Word {
+        said: NAN,
+        test: "isnan({})",
+        bare: "NaN",
+    },
+    Word {
+        said: INFINITY,
+        test: "(isinf({}) AND {} > 0)",
+        bare: "(?:^|[^-])Infinity",
+    },
+    Word {
+        said: NEGATIVE_INFINITY,
+        test: "(isinf({}) AND {} < 0)",
+        bare: "-Infinity",
+    },
 ];
 
 /// A column with values written as text.
@@ -56,14 +76,14 @@ pub enum Texts {
     Uncounted,
 }
 
-/// Whether a value of `kind` can hold a float, at any depth. A map's key
-/// is text in JSON whatever it is, so it isn't one.
+/// Whether a value of `kind` can hold a float, at any depth, as a `VARIANT`
+/// can. A map's key is text in JSON whatever it is, so it isn't one.
 fn holds(kind: &Type) -> bool {
     match kind {
-        Type::Number(Number::Float) => true,
+        Type::Number(Number::Float) | Type::Variant => true,
         Type::List(of) | Type::Map(of) => holds(of),
         Type::Object(fields) | Type::Union(fields) => fields.iter().any(|(_, kind)| holds(kind)),
-        Type::Number(_) | Type::Boolean | Type::Text(_) | Type::Json | Type::Variant => false,
+        Type::Number(_) | Type::Boolean | Type::Text(_) | Type::Json => false,
     }
 }
 
@@ -76,17 +96,17 @@ pub(super) fn holders(columns: &[Column]) -> Vec<(&Column, Type)> {
         .collect()
 }
 
-/// How many of `value`'s numbers `test` ([`WORDS`]) is true of, never NULL:
+/// How many of `value`'s numbers are `word`, never NULL:
 /// `value` an expression of type `kind`, `depth` the lists and maps it's in.
 /// It walks the type as the line does (`jsonl::value_sql`).
-fn held_sql(value: &str, kind: &Type, test: &str, depth: usize) -> String {
+fn held_sql(value: &str, kind: &Type, word: &Word, depth: usize) -> String {
     let each = |list: &str, of: &Type| {
         let item = jsonl::item(depth);
         let sum = if *of == Type::Number(Number::Float) {
-            let is = test.replace("{}", &item);
+            let is = word.test.replace("{}", &item);
             format!("len(list_filter({list}, lambda {item}: {is}))")
         } else {
-            let held = held_sql(&item, of, test, depth + 1);
+            let held = held_sql(&item, of, word, depth + 1);
             format!("list_sum(list_transform({list}, lambda {item}: {held}))")
         };
         format!("coalesce({sum}, 0)")
@@ -97,7 +117,15 @@ fn held_sql(value: &str, kind: &Type, test: &str, depth: usize) -> String {
     };
     match kind {
         Type::Number(Number::Float) => {
-            format!("CASE WHEN {} THEN 1 ELSE 0 END", test.replace("{}", value))
+            format!(
+                "CASE WHEN {} THEN 1 ELSE 0 END",
+                word.test.replace("{}", value)
+            )
+        }
+        Type::Variant => {
+            let found = format!("len(regexp_extract_all(__tycho_part, '{}'))", word.bare);
+            let found = jsonl::variant_parts(value, "0", &found);
+            format!("coalesce(list_sum({found}), 0)")
         }
         Type::List(of) if holds(of) => each(value, of),
         Type::Map(of) if holds(of) => each(&format!("map_values({value})"), of),
@@ -106,7 +134,7 @@ fn held_sql(value: &str, kind: &Type, test: &str, depth: usize) -> String {
             .filter(|(_, kind)| holds(kind))
             .map(|(key, kind)| {
                 let field = format!("struct_extract({value}, {})", string_literal(key));
-                held_sql(&field, kind, test, depth)
+                held_sql(&field, kind, word, depth)
             })
             .collect()),
         // A member the value doesn't hold is NULL.
@@ -115,7 +143,7 @@ fn held_sql(value: &str, kind: &Type, test: &str, depth: usize) -> String {
             .filter(|(_, kind)| holds(kind))
             .map(|(tag, kind)| {
                 let member = format!("union_extract({value}, {})", string_literal(tag));
-                held_sql(&member, kind, test, depth)
+                held_sql(&member, kind, word, depth)
             })
             .collect()),
         Type::List(_)
@@ -123,8 +151,7 @@ fn held_sql(value: &str, kind: &Type, test: &str, depth: usize) -> String {
         | Type::Number(_)
         | Type::Boolean
         | Type::Text(_)
-        | Type::Json
-        | Type::Variant => "0".into(),
+        | Type::Json => "0".into(),
     }
 }
 
@@ -136,14 +163,14 @@ pub fn count_sql(whole: &str, columns: &[Column]) -> Option<String> {
     let mut counts = Vec::new();
     for (at, (column, kind)) in holders(columns).iter().enumerate() {
         let value = quote_identifier(&column.sql);
-        for (word, (_, test)) in WORDS.iter().enumerate() {
+        for (at_word, word) in WORDS.iter().enumerate() {
             let count = if *kind == Type::Number(Number::Float) {
-                format!("count(*) FILTER ({})", test.replace("{}", &value))
+                format!("count(*) FILTER ({})", word.test.replace("{}", &value))
             } else {
-                let held = held_sql(&value, kind, test, 0);
+                let held = held_sql(&value, kind, word, 0);
                 format!("coalesce(sum({held}), 0)::BIGINT")
             };
-            counts.push(format!("{count} AS n{at}_{word}"));
+            counts.push(format!("{count} AS n{at}_{at_word}"));
         }
     }
     (!counts.is_empty()).then(|| format!("SELECT {} FROM ({whole})", counts.join(", ")))
@@ -161,7 +188,7 @@ impl Texts {
         let mut written = Vec::new();
         for (at, (held, _)) in holders(columns).iter().enumerate() {
             let (mut values, mut words) = (0, Vec::new());
-            for (word, (said, _)) in WORDS.iter().enumerate() {
+            for (word, Word { said, .. }) in WORDS.iter().enumerate() {
                 let n = count(result, column(result, &format!("n{at}_{word}"))?)?;
                 if n > 0 {
                     values += n;

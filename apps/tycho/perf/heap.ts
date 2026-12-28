@@ -15,6 +15,10 @@
 //    counts its rows (a lost size fails, "file size: 0").
 // 3. Dropped: the table dropped (the heap stays), the ten reads again.
 //
+// Where the ten put no open of a file past 2^31, that file is read on until
+// one is, 40 reads at most: the allocator picks the place, and five may all
+// land in a gap below it.
+//
 // Each read's opens are logged from inside the worker (`openFile` wrapped
 // by the check, through Playwright's handle on the worker: no
 // bytes in the app), with where DuckDB put each open's 24 bytes. Held needs
@@ -51,6 +55,8 @@ const TIMEOUT = 60_000;
 /** 2.3 GiB of doubles (DuckDB counts ~3.1 GiB with it, at its limit). */
 const BIG_ROWS = 308_700_000;
 const READS = 5;
+/** The most reads of a file in a phase, looking for an open past 2 GiB. */
+const MOST_READS = 40;
 const CSV_ROWS = 10_000;
 const PARQUET = readFileSync(join(import.meta.dirname, '../data/gcat.parquet'));
 const HIGH = 2 ** 31;
@@ -205,8 +211,13 @@ for (const name of only) {
     await logOpens(worker);
 
     const reads: Read[] = [];
-    const readAll = async (phase: string) => {
+    const pastHigh = (phase: string, kind: Read['kind']) => reads.filter((r) => r.phase === phase && r.kind === kind && r.high !== null && r.high >= HIGH).length;
+    const readAll = async (phase: string, high = false) => {
       for (let i = 0; i < READS; i++) for (const kind of ['csv', 'parquet'] as const) reads.push(await readOnce(page, worker, phase, kind));
+      if (!high) return;
+      for (const kind of ['csv', 'parquet'] as const) {
+        for (let i = READS; i < MOST_READS && pastHigh(phase, kind) === 0; i++) reads.push(await readOnce(page, worker, phase, kind));
+      }
     };
     await readAll('before');
     const whole = {
@@ -222,17 +233,18 @@ for (const name of only) {
     await context.close();
 
     async function readHeld() {
-      await readAll('held');
+      await readAll('held', true);
       const dropped = await send(page, 'DROP TABLE heap_big');
       if (dropped !== null) report(name, false, 'the table dropped', dropped.split('\n')[0]!);
-      await readAll('dropped');
+      await readAll('dropped', true);
 
       for (const r of reads) {
         report(name, r.rows === whole[r.kind], `${r.phase.padEnd(8)}${r.kind.padEnd(8)}opened at ${gib(r.high)}`, r.error ?? `${r.rows} rows`);
       }
       for (const phase of ['held', 'dropped']) {
         for (const kind of ['csv', 'parquet'] as const) {
-          const past = reads.filter((r) => r.phase === phase && r.kind === kind && r.high !== null && r.high >= HIGH).length;
+          const past = pastHigh(phase, kind);
+          const tried = reads.filter((r) => r.phase === phase && r.kind === kind).length;
           // Firefox's and WebKit's allocators can hand the dropped table's
           // memory back to the next opens, low: there the dropped phase is
           // said, not required.
@@ -242,7 +254,7 @@ for (const name of only) {
             );
             continue;
           }
-          report(name, past > 0, `${phase}: ${kind} opened past 2 GiB`, `${past} of ${READS} reads`);
+          report(name, past > 0, `${phase}: ${kind} opened past 2 GiB`, `${past} of ${tried} reads`);
         }
       }
     }

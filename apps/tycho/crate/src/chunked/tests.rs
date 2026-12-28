@@ -562,7 +562,7 @@ fn a_loads_end_checkpoints_its_tables_however_it_ends() {
         assert!(now(ingest.next()).unwrap().is_ok());
         assert!(fake.sent_starting("CHECKPOINT").is_empty(), "not mid-load");
         if settled {
-            now(ingest.settle());
+            now(ingest.settle()).unwrap();
         } else {
             while let Some(Ok(_)) = now(ingest.next()) {}
         }
@@ -580,6 +580,174 @@ fn a_loads_end_checkpoints_its_tables_however_it_ends() {
     assert_eq!(run(Ok(()), 0, true), once, "the visitor's Stop");
     // A checkpoint that fails for memory ends the database.
     assert!(run(Err(MEMORY), 0, false).is_empty(), "DuckDB's memory out");
+    // The browser's memory out is no fault of DuckDB's.
+    assert_eq!(run(Err(NOT_HELD), 0, false), once, "the browser's");
+}
+
+/// How a load of one chunk went ([`one_chunk`]).
+struct OneChunk {
+    /// What its chunk and its end answer.
+    chunk: Result<Chunk, EngineError>,
+    end: Option<Result<Chunk, EngineError>>,
+    /// What the load then says DuckDB holds.
+    held: u64,
+    /// The checkpoints sent.
+    sent: usize,
+}
+
+/// A load of one chunk, its `CREATE` answering `rows` rows, DuckDB holding
+/// `before` until a checkpoint, answered with `checkpoint`, and `after`
+/// once one is taken.
+fn one_chunk(
+    bytes: usize,
+    rows: i64,
+    (before, after): (u64, u64),
+    checkpoint: Result<(), EngineError>,
+) -> OneChunk {
+    use super::testing::{Fake, created, memory, nothing};
+
+    let mut held = before;
+    let fake = Fake::new(
+        vec![b'\n'; bytes],
+        Box::new(move |sql| {
+            if sql.starts_with("CREATE") {
+                return Ok(created(rows));
+            }
+            if sql == CHECKPOINT_SQL {
+                checkpoint.clone()?;
+                held = after;
+            }
+            Ok(if sql == MEMORY_SQL {
+                memory(held as i64)
+            } else {
+                nothing()
+            })
+        }),
+    );
+    let first = First {
+        start: 0.0,
+        end: ChunkEnd::At {
+            at: bytes as f64,
+            last: true,
+        },
+        file: "tycho/file-1-0".into(),
+    };
+    let mut ingest = Ingest::new(&fake, Counted(rows as u64), 1, first);
+    let chunk = now(ingest.next()).unwrap();
+    let end = chunk.is_ok().then(|| now(ingest.next())).flatten();
+    OneChunk {
+        chunk,
+        end,
+        held: ingest.held(),
+        sent: fake.sent_starting("CHECKPOINT").len(),
+    }
+}
+
+/// [`Plain`], each chunk of so many rows.
+struct Counted(u64);
+
+impl Reader for Counted {
+    type Scan = crate::jsonl::LineScan;
+
+    fn scan(&self) -> Self::Scan {
+        crate::jsonl::LineScan
+    }
+
+    fn chunk_file(&self, open: u64, index: u64) -> String {
+        Plain.chunk_file(open, index)
+    }
+
+    fn columns(&self) -> Vec<ColumnInfo> {
+        Plain.columns()
+    }
+
+    async fn create<H: Host>(
+        &mut self,
+        host: &H,
+        chunk: Making<'_>,
+    ) -> Result<Created, EngineError> {
+        let created = Plain.create(host, chunk).await?;
+        Ok(Created {
+            rows: self.0,
+            ..created
+        })
+    }
+
+    async fn after<H: Host>(&mut self, _host: &H, _made: Made) -> Result<(), EngineError> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_load_ends_with_the_memory_its_settled_tables_hold() {
+    let load = one_chunk(10, 1, (900, 600), Ok(()));
+    assert_eq!(load.chunk.unwrap().memory, 900);
+    assert_eq!((load.end, load.held), (None, 600));
+}
+
+#[test]
+fn a_last_checkpoint_that_ends_the_database_is_the_loads_end() {
+    let run = |error: EngineError| one_chunk(10, 1, (900, 600), Err(error)).end;
+    let engine = |message: &str| EngineError::Engine(message.into());
+    let fatal = engine(
+        "FATAL Error: Failed to create checkpoint because of error: Out of Memory Error: failed",
+    );
+    assert_eq!(run(fatal.clone()), Some(Err(fatal)));
+    let stopped = EngineError::Stopped("terminated".into());
+    assert_eq!(run(stopped.clone()), Some(Err(stopped)));
+    // Any other leaves the tables as they were, uncompressed.
+    for error in [
+        engine("TransactionContext Error: Cannot CHECKPOINT: there are other write transactions"),
+        EngineError::Cancelled,
+    ] {
+        assert_eq!(run(error), None);
+    }
+}
+
+#[test]
+fn rows_dropped_at_the_budget_are_told_before_it_is_compacted() {
+    // Compacted, DuckDB holds too little for an empty chunk to be suspect.
+    let load = one_chunk(5000, 0, (MEMORY_BUDGET, 1), Ok(()));
+    let why = load.chunk.unwrap_err().to_string();
+    assert!(why.starts_with("DuckDB stored no rows"), "{why}");
+    assert_eq!(load.sent, 0);
+    // A block of blank lines too small to tell anything by goes on.
+    let load = one_chunk(4096, 0, (MEMORY_BUDGET, 1), Ok(()));
+    assert!(load.chunk.is_ok());
+    assert_eq!(load.sent, 2);
+}
+
+/// A chunk's bytes are its own, wherever in the file it starts: two of blank
+/// lines, each too small to tell anything by.
+#[test]
+fn a_later_chunk_of_no_rows_is_judged_by_its_own_bytes() {
+    use super::testing::{Fake, created, memory, nothing};
+
+    let fake = Fake::new(
+        vec![b'\n'; 8000],
+        Box::new(|sql| {
+            Ok(match sql {
+                _ if sql.starts_with("CREATE") => created(0),
+                MEMORY_SQL => memory(EMPTY_CHUNK_SUSPECT as i64),
+                _ => nothing(),
+            })
+        }),
+    );
+    let first = First {
+        start: 0.0,
+        end: ChunkEnd::At {
+            at: 4000.0,
+            last: false,
+        },
+        file: "tycho/file-1-0".into(),
+    };
+    let mut ingest = Ingest::new(&fake, Counted(0), 1, first);
+    let mut chunks = 0;
+    while let Some(chunk) = now(ingest.next()) {
+        assert_eq!(chunk.unwrap().rows, 0);
+        chunks += 1;
+    }
+    assert_eq!(chunks, 2);
 }
 
 /// Chunks not compressed yet are over the budget and fit once they are: the
@@ -638,10 +806,10 @@ fn a_checkpoint_refused_is_tried_again_and_the_load_goes_on_if_it_stays_refused(
         }));
         (taken, sent.len())
     };
-    assert_eq!(run(vec![Ok(())]), (true, 1));
+    assert_eq!(run(vec![Ok(())]), (Ok(()), 1));
     assert_eq!(
         run(vec![Err(EngineError::Engine(REFUSED.into())), Ok(())]),
-        (true, 2)
+        (Ok(()), 2)
     );
     // Refused every time: given up after three, and the load goes on.
     assert_eq!(
@@ -650,13 +818,16 @@ fn a_checkpoint_refused_is_tried_again_and_the_load_goes_on_if_it_stays_refused(
             Err(EngineError::Engine(REFUSED.into())),
             Err(EngineError::Engine(REFUSED.into())),
         ]),
-        (false, CHECKPOINT_TRIES)
+        (Err(EngineError::Engine(REFUSED.into())), CHECKPOINT_TRIES)
     );
     // Any other answer is the last.
-    assert_eq!(run(vec![Err(EngineError::Cancelled)]), (false, 1));
+    assert_eq!(
+        run(vec![Err(EngineError::Cancelled)]),
+        (Err(EngineError::Cancelled), 1)
+    );
     assert_eq!(
         run(vec![Err(EngineError::Engine("Out of Memory Error".into()))]),
-        (false, 1)
+        (Err(EngineError::Engine("Out of Memory Error".into())), 1)
     );
     assert_eq!(CHECKPOINT_SQL, "CHECKPOINT tycho_csv");
 }

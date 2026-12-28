@@ -1954,9 +1954,11 @@ pub fn grow(
 /// A chunked file's load ended (all in, or stopped): it can be filtered
 /// and sorted, and its late columns are read from now on, last, empty in
 /// the rows before them (`docs/DECISIONS.md`, "Scope", 2026-12-20, "A key
-/// that first appears after the first rows becomes a column…").
-pub fn finish(table: &mut RowTable) {
+/// that first appears after the first rows becomes a column…"). `memory` is
+/// DuckDB's then, which a sort is judged by.
+pub fn finish<R: Runner>(table: &mut TallTableState<Rows<R>>, memory: u64) {
     if let Source::Chunks(chunks) = &mut *table.delegate_mut().query_mut() {
+        chunks.set_memory(memory);
         chunks.finish();
     }
 }
@@ -2222,6 +2224,27 @@ mod tests {
         sorted: Rc<RefCell<Vec<Vec<Sort>>>>,
         /// The ledger its pages ask: a remote file's open in it.
         ledger: crate::consent::Ledger,
+    }
+
+    #[gpui_kit::test]
+    fn a_load_that_ends_leaves_a_sort_judged_by_what_its_tables_hold(cx: &mut TestAppContext) {
+        use crate::view_rows::RowSource as _;
+
+        let mut chunks = crate::chunked::Chunks::new(crate::chunked::OwnNames::of(&[]));
+        chunks.push("tycho_csv.f1.c0".into(), 100);
+        // Its last tables not compressed yet, as they were last read.
+        chunks.set_memory(900 << 20);
+        let bench = bench_over(cx, Source::Chunks(chunks));
+        bench.table.update(cx, |table, _| {
+            let refused = |table: &TallTableState<Rows<Fake>>| {
+                table.delegate().view().query().refuse_sort(100).is_some()
+            };
+            assert!(refused(table));
+            super::finish(table, 600 << 20);
+            assert!(!refused(table));
+            let view = table.delegate().view();
+            assert!(matches!(view.query(), Source::Chunks(chunks) if !chunks.loading()));
+        });
     }
 
     /// A table of 100 rows over a stored table whose count is column

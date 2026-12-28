@@ -984,6 +984,33 @@ fn a_load_out_of_memory_did_not_stop_at_the_cut() {
     assert!(fake.names.borrow().is_empty());
 }
 
+/// Its rows lost to the checkpoint that ended the database, a load of a cut
+/// file isn't one read as far as it can be.
+#[test]
+fn a_load_whose_rows_were_lost_did_not_stop_at_the_cut() {
+    const FATAL: &str = "FATAL Error: Failed to create checkpoint because of error: Out of Memory Error: could not allocate block";
+    let (mut text, _) = records(&As::Lines, 40);
+    text.push(b'\n');
+    let file = [member(&text), b"left over".to_vec()].concat();
+    let ending: Oracle = |sql, bytes| match sql {
+        crate::chunked::CHECKPOINT_SQL => Err(EngineError::Engine(FATAL.into())),
+        _ => json_duckdb(sql, bytes),
+    };
+    let fake = Fake::reading(file, ending);
+    let host = Zipped::new(&*fake);
+    let (reader, first) = now(jsonl::start(&host, 1, "evals.jsonl.gz")).unwrap();
+    let mut ingest = Ingest::new(host, reader, 1, first);
+    let error = loop {
+        if let Err(error) = now(ingest.next()).unwrap() {
+            break error;
+        }
+    };
+    assert_eq!(error, EngineError::Engine(FATAL.into()));
+    assert!(ingest.cut().is_some());
+    assert_eq!(ingest.met_end(), None);
+    assert_eq!(ingest.early(&error), Early::Full);
+}
+
 /// Read again after DuckDB's stop, with its columns fixed, from its start.
 #[test]
 fn a_compressed_file_is_read_again_from_its_start() {
