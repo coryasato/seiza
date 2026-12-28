@@ -56,7 +56,7 @@ The observatory stood still while Tycho was rebuilt. It catches up **right after
 | The engine split into a core and plugins, and what `shared-web/` changed since | "The engine split's catch-up", below |
 | DuckDB 2.0, and Tycho's memory session if it changes the engine's core | "The DuckDB upgrade", below |
 
-**DuckDB is in it:** the engine's M2 takes the upgrade ([its PLAN](../../engines/duckdb/PLAN.md)), and Tycho's memory session and Excel files come before the re-measure. **Nothing here is deployed on the new DuckDB** until "The DuckDB upgrade", below, is ticked.
+**DuckDB is in it:** the engine is on DuckDB 2.0.1 since its M2 ([its milestones](../../engines/duckdb/docs/milestones.md)), and Tycho's memory session and Excel files come before the re-measure. **Nothing here is deployed on the new DuckDB** until "The DuckDB upgrade", below, is ticked.
 
 **These don't wait:** each finds or fixes a fault that isn't DuckDB's, so the re-measure has less to trip on. The last three are run once more after the DuckDB upgrade.
 
