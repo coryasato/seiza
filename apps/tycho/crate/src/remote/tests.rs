@@ -1382,3 +1382,36 @@ fn the_ask_over_a_file_and_its_probe() {
         "a.parquet wasn't opened. gcat.parquet is still opening."
     );
 }
+
+#[test]
+fn an_export_after_another_counts_its_rows_twice() {
+    let rows = || vec!["a".to_owned(), "b".to_owned()];
+    let first = || Some(vec!["a".to_owned(), "b".to_owned(), "e".to_owned()]);
+    let held = crate::peak::READ_AHEAD;
+    let queries = |first, earlier, fetched| export_queries(rows(), first, earlier, fetched);
+    // The first of an open: its rows, and what measures them.
+    assert_eq!(queries(None, false, held + 1), [rows()]);
+    assert_eq!(
+        queries(first(), false, held + 1),
+        [rows(), first().unwrap()]
+    );
+    // One after it: its rows twice, what measures them once.
+    assert_eq!(queries(None, true, held + 1), [rows(), rows()]);
+    assert_eq!(
+        queries(first(), true, held + 1),
+        [rows(), rows(), first().unwrap()]
+    );
+    // One read the read-ahead keeps is served from it.
+    assert_eq!(queries(None, true, held), [rows()]);
+}
+
+#[test]
+fn an_export_with_no_footer_read_counts_the_file_once_a_query() {
+    let size = 1_000_000_000;
+    let of = |step, queries: &[&[&str]]| figure(step, Some(queries), None, size);
+    assert_eq!(of(Step::Export, &[&["a"]]), size);
+    assert_eq!(of(Step::Export, &[&["a"], &["a"]]), 2 * size);
+    // Another step's queries read some of it each.
+    assert_eq!(of(Step::Pivot, &[&["a"], &["a", "b"]]), size);
+    assert_eq!(figure(Step::Sort, None, None, size), size);
+}

@@ -53,6 +53,7 @@ impl Walk {
             Type::Number(_) | Type::Text(Text::Time | Text::Zoned) => Some(8),
             Type::Text(Text::Bytes | Text::Other)
             | Type::Json
+            | Type::Variant
             | Type::List(_)
             | Type::Object(_)
             | Type::Union(_)
@@ -177,7 +178,7 @@ fn column_held(column: &Column, texts: Texts) -> Held {
             bytes: blob(&value),
             items: None,
         },
-        Some((Type::Json | Type::Text(Text::Other), _)) | None => Held {
+        Some((Type::Json | Type::Variant | Type::Text(Text::Other), _)) | None => Held {
             bytes: text(&value, texts),
             items: None,
         },

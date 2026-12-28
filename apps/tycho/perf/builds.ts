@@ -38,14 +38,17 @@
 //   background read too, reads landing beside them, the last stored
 //   compressed.
 // - **A drop held for a build** (`drop-waits`): the same drop sent during
-//   a raw `CREATE`, which nothing checkpoints after. A write to a database
+//   a raw `CREATE`. A write to a database
 //   waits for its other queries there (Tycho's lanes, `web/src/engine/lanes.ts`), so the drop
 //   answers only after the `CREATE`, and the table comes out compressed: a
 //   drop committing mid-build, which left it uncompressed (the engine's
 //   `CLAUDE.md`, "DuckDB-Wasm gotchas"), can't happen through the
 //   lanes.
-// Compressed means every segment `persistent` (`pragma_storage_info`), read
-// before any `CHECKPOINT` but the app's. No console errors.
+// Compressed means every segment `persistent` (`pragma_storage_info`). A raw
+// `CREATE` is followed by a `CHECKPOINT tycho_view`, as the app's builds are
+// (`view_rows::checkpoint`): from DuckDB 2.0 on nothing else compresses a
+// table for certain. The app's own sort is read with none of the script's
+// after it. No console errors.
 //
 // Against the dev server by default (`just tycho dev`); pass the preview's
 // URL for the release build, and another file's path to use it instead.
@@ -207,6 +210,15 @@ const timed = (page: Page, sql: string, cancelMs: number | null) =>
     [sql, nextId++, cancelMs] as const,
   );
 
+/** Runs a copy's `CREATE` to its end, then the checkpoint the app sends
+ *  after its own (`ms` is the `CREATE`'s alone). */
+async function build(page: Page, sql: string): Promise<{ outcome: string; ms: number }> {
+  const built = await timed(page, sql, null);
+  if (built.outcome !== 'ok') return built;
+  const failed = await send(page, 'CHECKPOINT tycho_view');
+  return failed ? { outcome: `its checkpoint: ${failed}`, ms: built.ms } : built;
+}
+
 /** `base` dropped `ms` from now, timed. */
 // wait: fixed, the drop sent ms into the build
 const dropBaseIn = (page: Page, ms: number) => page.waitForTimeout(ms).then(() => timed(page, 'DROP TABLE IF EXISTS tycho_view.base', null));
@@ -260,7 +272,7 @@ async function cancelCase(page: Page, which: Case, source: string, buildMs: numb
   const dropped = await send(page, 'DROP TABLE IF EXISTS tycho_view.canceled');
   if (dropped) notes.push(`drop: ${dropped}`);
   notes.push(`${await countedMib(page)} MiB counted`);
-  const after = await timed(page, copySql('after', source, 'DESC'), null);
+  const after = await build(page, copySql('after', source, 'DESC'));
   const reader = which.reader ? await stopReader(page) : null;
   if (reader) notes.push(`${reader.reads} reads${reader.failed.length ? `, failed: ${reader.failed[0]}` : ''}`);
   notes.push(`after: ${after.outcome} in ${seconds(after.ms)}`);
@@ -374,12 +386,12 @@ async function readerJoin(page: Page, which: Case, source: string, check: Check)
     await page.waitForTimeout(50);
     const copy = `CREATE TABLE tycho_view.after AS SELECT * FROM (${kept(source)}) ORDER BY "neo" ${n % 2 ? 'DESC' : 'ASC'} NULLS LAST, __seiza_row`;
     const built = await Promise.race([
-      timed(page, copy, null),
+      build(page, copy),
       // wait: deadline
       new Promise<{ outcome: string; ms: number }>((done) => setTimeout(() => done({ outcome: 'no answer', ms: 60_000 }), 60_000)),
     ]);
     if (built.outcome === 'no answer') {
-      check(`${which.name}: each copy answers beside the reads`, false, `copy ${n}: no answer in 60 s, DuckDB's worker stuck in the commit's checkpoint (${builds.join('; ') || 'none before it'})`);
+      check(`${which.name}: each copy answers beside the reads`, false, `copy ${n}: no answer in 60 s, DuckDB's worker stuck in a checkpoint (${builds.join('; ') || 'none before it'})`);
       // The loops stopped, so nothing more is sent to a stuck worker.
       await page.evaluate(() => {
         const g = globalThis as { __polling?: { on: boolean }; __reader?: { on: boolean } };
@@ -411,6 +423,7 @@ async function dropWaits(page: Page, which: Case, source: string, buildMs: numbe
     timed(page, copySql('meanwhile', source, 'DESC'), null).then((built) => ({ ...built, at: Date.now() - started })),
     dropBaseIn(page, dropMs).then((drop) => ({ ...drop, at: Date.now() - started })),
   ]);
+  await send(page, 'CHECKPOINT tycho_view');
   const stored = built.outcome === 'ok' ? await loose(page, 'meanwhile') : `not built: ${built.outcome}`;
   const said = `base's drop sent ${seconds(dropMs)} in, answered at ${seconds(drop.at)} (${drop.outcome}); the CREATE answered at ${seconds(built.at)}`;
   check(`${which.name}: the drop answers after the build`, drop.outcome === 'ok' && drop.at >= built.at, said);
@@ -441,7 +454,7 @@ for (const which of CASES.filter((one) => !only || only.includes(one.name))) {
       if (message.type() === 'error') errors.push(message.text());
     });
     const source = await open(page);
-    const base = await timed(page, copySql('base', source, 'ASC'), null);
+    const base = await build(page, copySql('base', source, 'ASC'));
     if (base.outcome !== 'ok') throw new Error(`base: ${base.outcome}`);
     const baseLoose = await loose(page, 'base');
     if (!baseLoose.startsWith('0/')) throw new Error(`base isn't stored compressed: ${baseLoose} segments not persistent`);

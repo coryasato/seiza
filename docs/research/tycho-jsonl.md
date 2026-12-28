@@ -91,6 +91,8 @@ Read as Tycho would read a chunk: the first chunk sniffed (`DESCRIBE` of `read_j
 | an integer past 64 bits among small ones | `DOUBLE` (`1.2345678901234568e+29`: digits lost) |
 | an integer between 2^63 and 2^64 | **`BIGINT`, and then the read fails:** "Failed to cast value to numerical: 18446744073709551615" |
 
+**On DuckDB 2.0.1** (2026-12-27, `jsonl-read --only cases` again): three rows of the table moved. The `T` forms are sniffed as `TIMESTAMP`, and with an offset as `TIMESTAMP WITH TIME ZONE`; an integer between 2^63 and 2^64 as `HUGEINT`, and it reads. An empty key makes the whole line one `MAP`, or with `records = true` is refused as no record. The default sample missed changes 1.4.3 saw, which Tycho's `sample_size = -1` still sees. How Tycho reads each: `apps/tycho/docs/DECISIONS.md`, "Files and CSV", 2026-12-27.
+
 - **The `T` forms** read as timestamps only with a `timestampformat` given, which then un-reads the form with a space: one format a file. After the read, `TRY_CAST(… AS TIMESTAMP)` reads all three forms, and `AS TIMESTAMPTZ` applies an offset (`+02:00` to `06:30:00+00`).
 - **An unsigned 64-bit value** is the one case where the sniff's own type can't hold the sampled value. Read as `UBIGINT`, `HUGEINT`, `DOUBLE`, or `VARCHAR` by a fixed column it reads; `ignore_errors` reads it as NULL. A first chunk that fails this way needs a second try with the failing column widened, and the error names no column (below).
 - **The keys' order** is first appearance, a later key added at the end.

@@ -946,7 +946,8 @@ pub trait Reader {
 /// it chooses, and on long text that was one chunk of 5 s, in either format.
 /// How often is the format's ([`Reader::after`]): a JSON Lines file's after
 /// every chunk, a CSV's after every few (`docs/DECISIONS.md`, "Files and
-/// CSV", 2026-12-20 and 2026-12-25).
+/// CSV", 2026-12-20 and 2026-12-25). And once more as the load ends
+/// ([`Ingest::settle`]), since a table is uncompressed until a checkpoint.
 pub const CHECKPOINT_SQL: &str = "CHECKPOINT tycho_csv";
 
 /// How many times [`checkpoint`] sends it while a write in flight refuses
@@ -1082,8 +1083,41 @@ impl<H: Host, R: Reader> Ingest<H, R> {
     }
 
     /// Makes the next chunk's table. `None` once the whole file is in; a
-    /// file cut short ends in why, its rows before it in.
+    /// file cut short ends in why, its rows before it in. Either way, the
+    /// tables are settled before it's said ([`Ingest::settle`]).
     pub async fn next(&mut self) -> Option<Result<Chunk, EngineError>> {
+        let next = self.advance().await;
+        match &next {
+            Some(Ok(_)) => {}
+            // DuckDB itself is out of memory: a checkpoint that fails for
+            // it ends the database, and the rows kept with it.
+            Some(Err(error)) if !self.full && out_of_memory(&error.to_string()) => {}
+            _ => self.settle().await,
+        }
+        next
+    }
+
+    /// The load's last checkpoint, however it ended: a format that sends
+    /// one only every few chunks leaves its last ones uncompressed. For a
+    /// caller that stops asking before [`Ingest::next`] says the end.
+    pub async fn settle(&self) {
+        if self.index > 0 {
+            self.compact().await;
+        }
+    }
+
+    async fn compact(&self) {
+        checkpoint(|sql| async move { self.host.query(sql).await.map(drop) }).await;
+    }
+
+    /// The memory DuckDB holds, in bytes.
+    async fn memory(&self) -> Result<u64, EngineError> {
+        let answer = self.host.query(MEMORY_SQL).await?;
+        let bytes = column(&answer, "bytes").map_err(EngineError::Engine)?;
+        count(&answer, bytes).map_err(EngineError::Engine)
+    }
+
+    async fn advance(&mut self) -> Option<Result<Chunk, EngineError>> {
         if self.over {
             return self.ended();
         }
@@ -1134,8 +1168,13 @@ impl<H: Host, R: Reader> Ingest<H, R> {
         self.host.unregister(&file).await;
         let (created, next_end) = made?;
         self.host.let_go(end);
-        let memory = self.host.query(MEMORY_SQL).await?;
-        let memory = count(&memory, column(&memory, "bytes").map_err(failed)?).map_err(failed)?;
+        let mut memory = self.memory().await?;
+        // Its last tables may be uncompressed still: what they hold once
+        // compressed is what the budget is for.
+        if memory >= MEMORY_BUDGET {
+            self.compact().await;
+            memory = self.memory().await?;
+        }
         if let Err(why) = check_chunk((end - start) as u64, created.rows, memory) {
             self.full = true;
             return Err(failed(why));

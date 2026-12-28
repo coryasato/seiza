@@ -516,6 +516,8 @@ const VALUES: [string, string, string?][] = [
   ['union_value(n := NULL::INTEGER)::UNION(n INTEGER, s VARCHAR)', '{"n":null}'], ['NULL::UNION(n INTEGER, s VARCHAR)', 'null'],
   // A value that says its own type, by it; a shape, its text.
   ["{'a': 1, 'b': ['x', NULL]}::VARIANT", '{"a":1,"b":["x",null]}'], ["'x'::VARIANT", '"x"'], ['1.5::DOUBLE::VARIANT', '1.5'], ['NULL::VARIANT', 'null'],
+  // Inside a nested value, too.
+  ["{'v': {'a': 1}::VARIANT, 'n': 2}", '{"v":{"a":1},"n":2}'], ["[2::VARIANT, 'x'::VARIANT, NULL]", '[2,"x",null]'], ["MAP {'k': [1.5, 2]::VARIANT}", '{"k":[1.5,2.0]}'],
   ["'POINT (1 2)'::GEOMETRY", '"POINT (1 2)"'], ['NULL::GEOMETRY', 'null'],
   // A type the crate doesn't read: DuckDB's text of it, still JSON.
   [`row(1, 'a')`, '"(1, a)"'], ['row(NULL::DOUBLE)', '"(NULL,)"'],

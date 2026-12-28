@@ -10,6 +10,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Page } from '@playwright/test';
+import { uncompressed } from './compressed.ts';
 import { panel } from './panels.ts';
 
 export const TIMEOUT = 60_000;
@@ -585,7 +586,8 @@ export async function checkSizes(page: Page, check: Check, least = 0): Promise<v
  *  view names and every one named is there; each view of rows with a sort
  *  names its copy (a parked view holding an index built while parked
  *  shown first, `landHeld`, since its rows and copy land only then); each
- *  table stored compressed, read before the checkpoint, which then runs. */
+ *  table, and each of a file's chunks, stored compressed, read before the
+ *  checkpoint, which then runs. */
 /** A copy of ×3, compressed, is ~150 MiB; an index of it under 16. */
 const X3_COPY_MIB = 160;
 const X3_OTHER_MIB = 16;
@@ -640,12 +642,8 @@ export async function checkHeld(page: Page, check: Check, refusals = new Map<num
   const rows = new Set(listed.filter((view) => view.kind !== 'group').map((view) => view.id));
   const uncopied = built.filter((view) => rows.has(view.id) && view.sort && !view.copy);
   check('I3 every view of rows with a sort names its copy', uncopied.length === 0, uncopied.map((view) => `view ${view.id} by ${view.sort}${refusals.has(view.id) ? ` (shown by the check for its copy, which said: ${refusals.get(view.id)})` : ''}`).join(', '));
-  const loose: string[] = [];
-  for (const table of open) {
-    const kept = await read(page, `SELECT count(*) FILTER (WHERE NOT persistent) || '/' || count(*) FROM pragma_storage_info('tycho_view.${table}')`);
-    if (!kept.startsWith('0/')) loose.push(`${table} ${kept}`);
-  }
-  check('I4 every table is stored compressed', loose.length === 0, loose.join(', '));
+  const { loose } = await uncompressed((sql) => read(page, sql));
+  check("I4 every table is stored compressed, the file's own among them", loose.length === 0, loose.join(', '));
   // On ×3, what the tables hold is no more than what they are.
   const source = await page.evaluate(() => (globalThis as CheckGlobal).__tychoView?.source.name ?? '');
   if (source === 'asteroids-x3.parquet') {

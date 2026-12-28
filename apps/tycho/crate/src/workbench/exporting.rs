@@ -1040,6 +1040,9 @@ impl Workbench {
         let (sent, answer) = engine.query_background(&sql);
         let (request, reads) = (run.request.clone(), run.reads);
         request.set(Some(sent));
+        // As it's sent, while its file is the one open: a canceled one's
+        // answer may land after the next file has opened.
+        self.fetching.exported |= reads;
         cx.spawn(async move |this, cx| {
             let answer = answer.await;
             request.set(None);
@@ -1380,6 +1383,13 @@ impl Workbench {
         );
         run.counted.set(counted);
         counted
+    }
+
+    /// Whether export `export`'s rows are read from the opened file as they
+    /// stand now, not from a table DuckDB holds.
+    pub(super) fn export_reads_file(&self, export: ExportId, cx: &App) -> bool {
+        (self.exports.machines.get(export))
+            .is_some_and(|machine| self.reads_file_rows(machine.view(), cx))
     }
 
     /// Whether `file` is still the file open.

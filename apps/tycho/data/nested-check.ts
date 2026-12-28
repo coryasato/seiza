@@ -296,6 +296,11 @@ await row('a variant, by what each holds', [
   ['number', '12::VARIANT', 'VARIANT', [], 'plain'],
   ['none', 'NULL', 'VARIANT', [], 'NULL'],
 ]);
+// One inside a nested value: from a table, since DuckDB's Parquet writer
+// takes one only as a column.
+await row('a variant inside a struct and a list', [
+  ['inside', "{'v': {'a': 1}::VARIANT, 'l': [2::VARIANT, 'x'::VARIANT, NULL]}", 'STRUCT(v VARIANT, l VARIANT[])', ['2 fields', 'v: ', '  1 field', '  a: 1', 'l: ', '  3 items', '  0: 2', '  1: "x"', '  2: NULL'], '{"v":{"a":1},"l":[2,"x",null]}'],
+], { parquet: false });
 // Each side of the tree's limit, 4,000,000 characters: two bytes each here,
 // so a limit in bytes would part them wrongly.
 await row('a value at the limit, and one past it', [

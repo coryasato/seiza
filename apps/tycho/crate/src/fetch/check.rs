@@ -94,7 +94,12 @@ fn print_figures() {
                     .collect();
                 let queries: Vec<&[&str]> = queries.iter().map(Vec::as_slice).collect();
                 (
-                    crate::remote::figure(Some(&queries), Some(layout), size),
+                    crate::remote::figure(
+                        crate::remote::Step::Grouping,
+                        Some(&queries),
+                        Some(layout),
+                        size,
+                    ),
                     queries.iter().map(|query| layout.compressed(query)).sum(),
                 )
             }

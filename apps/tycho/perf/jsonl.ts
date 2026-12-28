@@ -125,6 +125,7 @@ import { chromium, firefox, webkit, type BrowserType, type ConsoleMessage, type 
 import { waitMark } from '../../../shared-web/perf/harness.ts';
 import { EXPECTED, type Expected } from '../data/jsonl-expected.ts';
 import { answerTo } from './answers.ts';
+import { uncompressed } from './compressed.ts';
 import { firstPaintRequest } from './first-paint.ts';
 import { panel } from './panels.ts';
 
@@ -747,7 +748,8 @@ const schemasHeld = (page: Page, count: number) =>
   );
 
 /** Nothing left held: the open file's one schema of chunk tables (none for
- *  none), and every table in `tycho_view` one a view names. */
+ *  none), every table in `tycho_view` one a view names, and each stored
+ *  compressed. */
 async function nothingHeld(page: Page, check: Check, when: string): Promise<void> {
   await idle(page).catch(() => undefined);
   const count = (await probe(page)).ingest !== null ? 1 : 0;
@@ -759,6 +761,8 @@ async function nothingHeld(page: Page, check: Check, when: string): Promise<void
   );
   const strayTables = tables.filter((table) => !named.some((name) => name.split('.').at(-1) === table));
   check(`${when}: no table in tycho_view that no view names`, strayTables.length === 0, strayTables.join(', ') || `${tables.length} held, each named`);
+  const { tables: read, loose } = await uncompressed((sql) => hand(page, sql));
+  check(`${when}: every table is stored compressed`, loose.length === 0, loose.join(', ') || `${read} read`);
 }
 
 // ------------------------------------------------------------ the scenarios

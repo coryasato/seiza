@@ -1,8 +1,8 @@
 //! A nested type's name read into a tree (`docs/DECISIONS.md`, "Scope",
 //! 2026-12-21, "The Row tab reads a nested value whole and draws it as a
 //! tree"): what each leaf of a value is, a struct's keys, and the same type
-//! with every leaf `VARCHAR`, which a value is cast to so that each leaf is
-//! written as DuckDB's own text of it. A JSONL export's line is written over
+//! with every leaf `VARCHAR` (a `VARIANT`'s, `JSON`), which a value is cast to
+//! so that each leaf is written as DuckDB's own text of it. A JSONL export's line is written over
 //! the same tree (`crate::export::jsonl`), a flat column's type a leaf alone.
 //!
 //! DuckDB writes a name bare or in quotes, its quotes doubled; a map as
@@ -29,6 +29,9 @@ pub enum Type {
     Map(Box<Type>),
     /// `JSON`, whose own text says what it holds.
     Json,
+    /// `VARIANT`, whose every value says its own type: read as `to_json`
+    /// writes it.
+    Variant,
     Number(Number),
     Boolean,
     /// Any other leaf: text, a time, bytes, a UUID, an `ENUM`.
@@ -93,7 +96,8 @@ fn text(name: &str) -> Text {
 const DEPTH: usize = 100;
 
 /// DuckDB's type name `name` read: its tree, and its name with every leaf
-/// `VARCHAR`. None for one this doesn't read.
+/// `VARCHAR`, but a `VARIANT`, whose text isn't its JSON. None for one this
+/// doesn't read.
 pub fn read(name: &str) -> Option<(Type, String)> {
     let mut reader = Reader { rest: name };
     let read = reader.one(0)?;
@@ -144,7 +148,12 @@ impl<'a> Reader<'a> {
             let (fields, text) = self.fields(depth)?;
             (Type::Union(fields), format!("UNION({text})"))
         } else if self.take("MAP(") {
-            let (_, key) = self.one(depth + 1)?;
+            let (key, key_text) = self.one(depth + 1)?;
+            // A key is text in JSON, whatever it is.
+            let key = match key {
+                Type::Variant => "VARCHAR".into(),
+                _ => key_text,
+            };
             let comma = self.take(", ");
             let (value, value_text) = self.one(depth + 1)?;
             if !comma || !self.take(")") {
@@ -158,7 +167,12 @@ impl<'a> Reader<'a> {
             // A struct whose fields have no names.
             return None;
         } else {
-            (self.leaf()?, "VARCHAR".into())
+            let leaf = self.leaf()?;
+            let text = match leaf {
+                Type::Variant => "JSON",
+                _ => "VARCHAR",
+            };
+            (leaf, text.into())
         };
         // Each `[]` or `[3]` after it, a list of what's read so far.
         let mut lists = depth;
@@ -249,6 +263,8 @@ impl<'a> Reader<'a> {
         }
         Some(if name == "JSON" {
             Type::Json
+        } else if super::variant(name) {
+            Type::Variant
         } else {
             match Kind::of(&ColumnInfo::new("", name)) {
                 Kind::Number => Type::Number(number(name)),
@@ -302,12 +318,27 @@ mod tests {
             ),
             ("ENUM('a', 'b, ]', 'it''s')[]", "VARCHAR[]"),
             ("JSON", "VARCHAR"),
+            (
+                "STRUCT(v VARIANT, n INTEGER)[]",
+                "STRUCT(v JSON, n VARCHAR)[]",
+            ),
+            ("MAP(VARIANT, VARIANT)", "MAP(VARCHAR, JSON)"),
         ] {
             assert_eq!(textual(name).as_deref(), Some(text), "{name}");
         }
         for name in crate::nested::TYPES {
             assert!(read(name).is_some(), "{name}");
         }
+    }
+
+    #[test]
+    fn a_map_in_a_maps_key_is_as_deep_as_one_in_its_value() {
+        let keyed = |levels| {
+            let (open, close) = ("MAP(".repeat(levels), ", INTEGER)".repeat(levels));
+            read(&format!("{open}INTEGER{close}"))
+        };
+        assert!(keyed(DEPTH).is_some());
+        assert!(keyed(DEPTH + 1).is_none());
     }
 
     #[test]
@@ -322,6 +353,7 @@ mod tests {
             ("DOUBLE[]", Type::Number(Number::Float)),
             ("BOOLEAN[]", Type::Boolean),
             ("JSON[]", Type::Json),
+            ("VARIANT[]", Type::Variant),
             ("VARCHAR[]", Type::Text(Text::Other)),
             ("DATE[]", Type::Text(Text::Other)),
             ("TIME[]", Type::Text(Text::Other)),

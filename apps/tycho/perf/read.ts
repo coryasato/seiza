@@ -117,6 +117,7 @@ import { join } from 'node:path';
 import { gzipSync, zstdCompressSync } from 'node:zlib';
 import { chromium, firefox, webkit, type BrowserType, type ConsoleMessage, type Page } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
+import { uncompressed } from './compressed.ts';
 import { panel } from './panels.ts';
 
 const DATA = join(import.meta.dirname, '../data');
@@ -692,6 +693,8 @@ async function nothingHeld(page: Page, check: Check, when: string): Promise<void
   );
   const stray = tables.filter((table) => !named.some((name) => name.split('.').at(-1) === table));
   check(`${when}: no table in tycho_view that no view names`, stray.length === 0, stray.join(', ') || `${tables.length} held, each named`);
+  const { tables: read, loose } = await uncompressed((sql) => hand(page, sql));
+  check(`${when}: every table is stored compressed`, loose.length === 0, loose.join(', ') || `${read} read`);
 }
 
 // ------------------------------------------------------------ the scenarios

@@ -2791,3 +2791,17 @@ Results: no results note (Tycho records no measurements).
 - **Tables take less than on 1.32.0, not the same.** The last chunk of a CSV, and a whole file of one chunk, used to stay uncompressed; with the threshold low they don't.
 
 Results: no results note (Tycho records no measurements).
+
+## The DuckDB upgrade, part D, first session: measured again (duckdb M2, 2026-12-27)
+
+**Surprises:**
+- **The setting that compressed the tables also slowed the load.** Part C read what the tables held and not how long the load took. A checkpoint threshold of 1 KB checkpointed at every chunk beside the load's own, and a 1 GB JSON Lines file took half as long again.
+- **A median's cost moved from its groups to its rows.** `peaks` failed on one grouping with a median, and an average beside it cost what it always had. The estimate had never asked how many medians there were.
+- **A figure that holds in one run can fail in the next.** DuckDB 2.0 decides how far to read across a gap from how fast the host answered, so the same pivot fetched 456 MB or 2.1 GB. Only repeated runs showed it, and only a setting ended it.
+- **It wasn't the format, it was being second.** The one failing check was the JSON Lines export, after the CSV one. Turned round, the CSV failed. The live site on the old DuckDB fetches a whole file twice on its second export too: the check only ever exported rows far apart, whose figure had room to hide it.
+- **The setting that made remote reads exact made local ones slower.** Prefetching off gave the old version's bytes to the byte, and a pivot over a file on the device took a third longer. Tried on remote files alone, it would have gone in.
+- **The code review found what a flag set at the answer misses.** The second export's figure waited for the first one's `COPY` to answer: an export queued behind it was asked at half its figure and would have been asked again, and a canceled one's late answer would have marked the next file. Set as the `COPY` is sent, both go.
+- **A fix brought back a fault it had hidden.** With tables compressed at every commit, a load's memory was what it would keep; without, a CSV near the budget could be stopped for tables a checkpoint would shrink.
+- **A bench can outlive what it measured.** Two of `read-options`' passes timed ways to keep leading zeros, and stopped working once the app had one: nothing runs them between bumps, so nothing said so.
+
+Results: no results note (Tycho records no measurements).

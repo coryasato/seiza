@@ -35,6 +35,10 @@ pub(super) struct Fetching {
     /// own, or its view's totals'. Its grant or ask ends as it leaves the
     /// queue ([`Workbench::sweep_consent`]).
     keyed: Vec<(TaskId, consent::Step)>,
+    /// An export's `COPY` that reads the file's rows was sent since it was
+    /// opened, to its end or not: the next one's figure counts it
+    /// (`crate::remote::export_queries`).
+    pub(super) exported: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -71,7 +75,7 @@ impl Workbench {
         let (size, _) = remote.facts.as_ref()?;
         let host = remote.address.host();
         let layout = remote.footer.as_ref();
-        let bytes = crate::remote::figure(queries, layout, *size);
+        let bytes = crate::remote::figure(step, queries, layout, *size);
         let asks = crate::remote::ask(step, queries, layout, *size, &host);
         Some((bytes, asks))
     }
@@ -230,17 +234,23 @@ impl Workbench {
                     .iter()
                     .map(|column| column.name.clone())
                     .collect();
-                let measures = match work {
-                    Work::Export(export) => self.export_reads_first(*export, cx),
-                    _ => false,
+                let (measures, behind) = match work {
+                    Work::Export(export) => (
+                        self.export_reads_first(*export, cx),
+                        self.export_behind(*export, cx),
+                    ),
+                    _ => (false, false),
                 };
-                let mut queries = vec![reads.clone()];
-                if measures {
-                    let mut first = reads;
+                let first = measures.then(|| {
+                    let mut first = reads.clone();
                     first.extend(owned(controller.filters().columns()));
                     condition(&mut first);
-                    queries.push(first);
-                }
+                    first
+                });
+                let columns: Vec<&str> = reads.iter().map(String::as_str).collect();
+                let fetched = self.figure_of(Step::Export, &columns);
+                let earlier = self.fetching.exported || behind;
+                let queries = crate::remote::export_queries(reads, first, earlier, fetched);
                 (Step::Export, Some(queries))
             }
             _ => return None,
@@ -610,7 +620,7 @@ impl Workbench {
             // allowance (the bins' own query asks under it, covered).
             let twice = reading == Reading::Rows && binned.iter().any(|name| name == column);
             let queries: &[&[&str]] = if twice { &[&reads, &reads] } else { &[&reads] };
-            let bytes = crate::remote::figure(Some(queries), footer.as_ref(), size);
+            let bytes = crate::remote::figure(step, Some(queries), footer.as_ref(), size);
             let asks = crate::remote::ask(step, Some(queries), footer.as_ref(), size, &host);
             let step = consent::Step::Profile {
                 view: current,

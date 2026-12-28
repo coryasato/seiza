@@ -506,6 +506,7 @@ impl Workbench {
                     crate::peak::Build::Group {
                         rows: expected.unwrap_or(file_rows),
                         columns: grouping.columns_held(&file_columns),
+                        medians: grouping.medians(),
                         cells: grouping.cells(),
                     },
                     Work::Group {
@@ -765,6 +766,7 @@ impl Workbench {
                     crate::peak::Build::Group {
                         rows: expected.unwrap_or(file_rows),
                         columns: grouping.columns_held(&file_columns),
+                        medians: grouping.medians(),
                         cells: grouping.cells(),
                     },
                     Work::Duplicates {
@@ -924,6 +926,23 @@ impl Workbench {
                 self.tasks.ask(id, asks);
             }
         }
+    }
+
+    /// Whether another export that reads the file is ahead of export
+    /// `export`: running, or waiting before it. Its figure counts that one
+    /// from its first ask, so it isn't asked again at its turn.
+    pub(super) fn export_behind(&self, export: crate::export::machine::ExportId, cx: &App) -> bool {
+        let running = match self.works.running.as_ref().map(|running| &running.cancel) {
+            Some(Cancel::Export { export }) => Some(*export),
+            _ => None,
+        };
+        let waiting = (self.works.pending.iter()).filter_map(|(_, work)| match work {
+            Work::Export(id) => Some(*id),
+            _ => None,
+        });
+        (running.into_iter().chain(waiting))
+            .take_while(|&other| other != export)
+            .any(|other| self.export_reads_file(other, cx))
     }
 
     /// What waiting task `id` fetches as it stands now, where it reads a
@@ -1814,6 +1833,7 @@ impl Workbench {
         let estimate = crate::peak::Build::Group {
             rows,
             columns: grouping.columns_held(file),
+            medians: grouping.medians(),
             cells: grouping.cells(),
         }
         .estimate();
@@ -2443,6 +2463,7 @@ impl Workbench {
                 crate::peak::Build::Group {
                     rows: file_rows,
                     columns: grouping.columns_held(&file_columns),
+                    medians: grouping.medians(),
                     cells: grouping.cells(),
                 },
             ),
@@ -2460,6 +2481,7 @@ impl Workbench {
                 crate::peak::Build::Group {
                     rows: file_rows,
                     columns: grouping.columns_held(&file_columns),
+                    medians: grouping.medians(),
                     cells: grouping.cells(),
                 },
             ),

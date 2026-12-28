@@ -63,7 +63,7 @@ fn holds(kind: &Type) -> bool {
         Type::Number(Number::Float) => true,
         Type::List(of) | Type::Map(of) => holds(of),
         Type::Object(fields) | Type::Union(fields) => fields.iter().any(|(_, kind)| holds(kind)),
-        Type::Number(_) | Type::Boolean | Type::Text(_) | Type::Json => false,
+        Type::Number(_) | Type::Boolean | Type::Text(_) | Type::Json | Type::Variant => false,
     }
 }
 
@@ -123,7 +123,8 @@ fn held_sql(value: &str, kind: &Type, test: &str, depth: usize) -> String {
         | Type::Number(_)
         | Type::Boolean
         | Type::Text(_)
-        | Type::Json => "0".into(),
+        | Type::Json
+        | Type::Variant => "0".into(),
     }
 }
 

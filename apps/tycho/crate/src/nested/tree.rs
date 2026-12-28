@@ -501,6 +501,8 @@ impl<'t> Token<'_, 't> {
 /// nothing. A `JSON` leaf of a typed value is that JSON as a text, so it
 /// is read again as its own.
 fn token<'r, 't>(raw: &'r str, kind: Option<&'t Type>) -> Token<'r, 't> {
+    // A `VARIANT` leaf is its JSON itself, which says what it holds.
+    let kind = kind.filter(|kind| **kind != Type::Variant);
     match raw.trim_ascii_start().as_bytes().first() {
         Some(b'[' | b'{') => Token::Nested(Cow::Borrowed(raw), kind),
         Some(b'"') => {

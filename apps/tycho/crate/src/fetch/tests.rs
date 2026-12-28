@@ -135,7 +135,12 @@ fn a_figure_is_never_past_the_files_size() {
     // A 23 MB file read whole: the steps would say about 43 MB.
     let layout = file(23, &[1_000_000]);
     let size = 23_000_000;
-    let figure = crate::remote::figure(Some(&[&["a"]]), Some(&layout), size);
+    let figure = crate::remote::figure(
+        crate::remote::Step::Export,
+        Some(&[&["a"]]),
+        Some(&layout),
+        size,
+    );
     assert_eq!(figure, size);
     // So an export of it asks nothing: it's under the line.
     assert_eq!(
@@ -150,7 +155,12 @@ fn a_figure_is_never_past_the_files_size() {
     );
     // Two queries may each read it.
     assert_eq!(
-        crate::remote::figure(Some(&[&["a"], &["a"]]), Some(&layout), size),
+        crate::remote::figure(
+            crate::remote::Step::Export,
+            Some(&[&["a"], &["a"]]),
+            Some(&layout),
+            size
+        ),
         2 * size
     );
 }
@@ -184,7 +194,12 @@ fn a_hostile_footers_figures_never_wrap() {
     assert!(layout.range(0..3_000) >= 1_000_000_000);
     assert!(layout.compressed(&["a"]) >= 1_000_000_000);
     // So a step over it asks.
-    let figure = crate::remote::figure(Some(&[&["a"]]), Some(&layout), HOSTILE_SIZE);
+    let figure = crate::remote::figure(
+        crate::remote::Step::Export,
+        Some(&[&["a"]]),
+        Some(&layout),
+        HOSTILE_SIZE,
+    );
     assert_eq!(figure, HOSTILE_SIZE);
     assert!(
         crate::remote::ask(

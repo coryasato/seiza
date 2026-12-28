@@ -18,7 +18,7 @@ A JSON Lines file's nested key is a `JSON` column, the file's own text: it is re
 | 23 digits, `DECIMAL(38,0)[]` | whole | whole in the text, lost by a parser that reads doubles | `["12345678901234567890123"]` |
 | `MAP(INTEGER, …)` | `{2=[a, NULL], 10=[]}` | `{"2":["a",null],"10":[]}` | the same |
 | `MAP(STRUCT, …)` | `{{'k': 1}=2}` | the key as DuckDB's text, `{"{'k': 1}":2}` | the same, its value `"2"` |
-| `BLOB[]` | `[\xAA\x00Az]` | the escapes as text | the same |
+| `BLOB[]` | `[\xAA\x00Az]` (from DuckDB 2.0 on, `['\\xAA\\x00Az']`) | the escapes as text | the same |
 | names that need quotes | quoted | whole | whole |
 
 **Proposed: the third form.** The value is cast to its own type with every leaf `VARCHAR`, then written by `to_json`. Every leaf is then the text DuckDB prints in a cell of that type, NULL stays `null`, and a leaf's kind (whether it's drawn in quotes) comes from the column's type, not from the JSON. It costs no more to read than plain `to_json` (below; an embedding's is a third smaller, its floats not respelled as doubles). It needs the type's name read into a tree: about 60 lines in the bench's prototype (`textType`), which handled every type here, quoted names with commas, brackets, and doubled quotes among them. An `ENUM`'s name, which holds quoted values, isn't among them and wants a test.

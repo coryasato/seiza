@@ -1669,12 +1669,11 @@ const CHECKPOINT_TRIES: usize = 3;
 
 /// Checkpoints `database` once a build in it has answered, so its tables
 /// are stored compressed and a dropped table's memory is given back before
-/// the build's turn ends. DuckDB checkpoints as a `CREATE TABLE … AS`
-/// commits (from 2.0 on, because the lockdown sets
-/// `engine::CHECKPOINT_THRESHOLD_SQL`), except when a `DROP TABLE` of a
-/// table there committed while it ran: the build then stays uncompressed
-/// (~6× the memory) and the dropped table held, until the next checkpoint
-/// (the engine's `CLAUDE.md`, "DuckDB-Wasm gotchas"). With nothing to write it costs a few
+/// the build's turn ends. Nothing else does it for certain: from DuckDB 2.0
+/// on, a commit checkpoints only past 16 MiB of writes, and a table is
+/// uncompressed (~6× the memory) until a checkpoint (the engine's
+/// `CLAUDE.md`, "DuckDB-Wasm gotchas"). So every write that makes a table
+/// is followed by one. With nothing to write it costs a few
 /// milliseconds; with a build to compress, seconds, so it's sent in the
 /// build's own lane (`background`: [`Runner::query_background`]). A refusal
 /// for a write in flight (another view's `DROP`) is sent again behind it; a

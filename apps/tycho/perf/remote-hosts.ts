@@ -109,6 +109,10 @@ interface Host {
   /** The whole file, asked with no range, compressed (`Content-Encoding:
    *  gzip`); a range answered as it lies. */
   wholeGzip?: true;
+  /** `If-Match` allowed by the preflight and held to the file's `ETag`: a
+   *  412 where it doesn't match, as one sent URI-encoded doesn't
+   *  (duckdb-wasm #2306, the `httpfs` extension's). */
+  ifMatch?: true;
 }
 const CASES: Record<string, Host> = {
   full: {},
@@ -123,6 +127,7 @@ const CASES: Record<string, Host> = {
   gzip: { gzip: true },
   html: { html: true },
   redirect: { redirect: true },
+  'checks-if-match': { ifMatch: true },
   'head-403': { head: 403 },
   'head-200': { head: 200 },
   // The size given neither way: refused as it's registered.
@@ -139,6 +144,7 @@ interface Asked {
   case: string;
   method: string;
   range: string | null;
+  ifMatch: string | null;
   from: string | null;
   status: number;
   bytes: number;
@@ -151,7 +157,7 @@ function takeAsked(): string {
   if (!taken.length) return 'nothing asked';
   const counts = new Map<string, { n: number; bytes: number }>();
   for (const a of taken) {
-    const key = `${a.origin === 'third' ? 'third:' : ''}${a.method}${a.range ? '+Range' : ''}→${a.status}`;
+    const key = `${a.origin === 'third' ? 'third:' : ''}${a.method}${a.range ? '+Range' : ''}${a.ifMatch ? `+If-Match ${a.ifMatch}` : ''}→${a.status}`;
     const at = counts.get(key) ?? { n: 0, bytes: 0 };
     at.n += 1;
     at.bytes += a.bytes;
@@ -166,7 +172,8 @@ function answer(origin: 'second' | 'third', request: IncomingMessage, response: 
   const path = FILES[file];
   const method = request.method ?? 'GET';
   const range = request.headers.range ?? null;
-  const log = (status: number, bytes: number) => asked.push({ origin, case: name, method, range, from: request.headers.origin ?? null, status, bytes });
+  const ifMatch = request.headers['if-match'] ?? null;
+  const log = (status: number, bytes: number) => asked.push({ origin, case: name, method, range, ifMatch, from: request.headers.origin ?? null, status, bytes });
   const end = (status: number, headers: Record<string, string | number>, body?: Buffer) => {
     log(status, method === 'HEAD' ? 0 : (body?.byteLength ?? 0));
     response.writeHead(status, headers);
@@ -177,7 +184,7 @@ function answer(origin: 'second' | 'third', request: IncomingMessage, response: 
   if (!host.noCors && !host.noExpose) cors['Access-Control-Expose-Headers'] = 'Content-Range, Content-Length, Accept-Ranges, ETag';
   if (method === 'OPTIONS') {
     if (host.preflight === '405') return end(405, {});
-    return end(204, { ...cors, 'Access-Control-Allow-Methods': 'GET, HEAD', ...(host.preflight === 'refuses' ? {} : { 'Access-Control-Allow-Headers': 'Range' }) });
+    return end(204, { ...cors, 'Access-Control-Allow-Methods': 'GET, HEAD', ...(host.preflight === 'refuses' ? {} : { 'Access-Control-Allow-Headers': host.ifMatch ? 'Range, If-Match' : 'Range' }) });
   }
   if (host.stall) {
     log(0, 0);
@@ -195,6 +202,7 @@ function answer(origin: 'second' | 'third', request: IncomingMessage, response: 
     'Last-Modified': mtime.toUTCString(),
     ...(host.cache ? { 'Cache-Control': host.cache } : {}),
   };
+  if (host.ifMatch && ifMatch && ifMatch !== '*' && ifMatch !== base.ETag) return end(412, cors);
   if (method === 'HEAD' && host.head === 403) return end(403, cors);
   const wanted = /^bytes=(\d*)-(\d*)$/.exec(range ?? '');
   if (!wanted && host.wholeGzip && method === 'GET') {

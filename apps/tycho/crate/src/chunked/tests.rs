@@ -488,6 +488,143 @@ fn a_samples_windows_are_read_from_their_chunks() {
     }
 }
 
+/// A format that checkpoints none of its chunks itself: what's sent is the
+/// load's own.
+struct Plain;
+
+impl Reader for Plain {
+    type Scan = crate::jsonl::LineScan;
+
+    fn scan(&self) -> Self::Scan {
+        crate::jsonl::LineScan
+    }
+
+    fn chunk_file(&self, open: u64, index: u64) -> String {
+        format!("tycho/file-{open}-{index}")
+    }
+
+    fn columns(&self) -> Vec<ColumnInfo> {
+        vec![ColumnInfo::new("a", "BIGINT")]
+    }
+
+    async fn create<H: Host>(
+        &mut self,
+        host: &H,
+        chunk: Making<'_>,
+    ) -> Result<Created, EngineError> {
+        host.query(&format!("CREATE TABLE {}", chunk.table)).await?;
+        Ok(Created {
+            rows: 1,
+            ..Created::default()
+        })
+    }
+
+    async fn after<H: Host>(&mut self, _host: &H, _made: Made) -> Result<(), EngineError> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_loads_end_checkpoints_its_tables_however_it_ends() {
+    use super::testing::{Fake, created, memory, nothing};
+
+    const MEMORY: &str = "Out of Memory Error: could not allocate block of size 256.0 KiB";
+    const MISREAD: &str = "Invalid Input Error: a value";
+    // Two chunks: the first a line, the second the rest. `second` answers
+    // the second's `CREATE`, `held` DuckDB's memory after it.
+    let run = |second: Result<(), &'static str>, held: u64, settled: bool| {
+        let mut made = 0;
+        let fake = Fake::new(
+            b"{\"a\":1}\n{\"a\":2}\n".to_vec(),
+            Box::new(move |sql| {
+                if sql.starts_with("CREATE") {
+                    made += 1;
+                    match second {
+                        Err(why) if made == 2 => Err(EngineError::Engine(why.into())),
+                        _ => Ok(created(1)),
+                    }
+                } else if sql == MEMORY_SQL {
+                    Ok(memory(if made == 2 { held as i64 } else { 0 }))
+                } else {
+                    Ok(nothing())
+                }
+            }),
+        );
+        let first = First {
+            start: 0.0,
+            end: ChunkEnd::At {
+                at: 8.0,
+                last: false,
+            },
+            file: "tycho/file-1-0".into(),
+        };
+        let mut ingest = Ingest::new(&fake, Plain, 1, first);
+        assert!(now(ingest.next()).unwrap().is_ok());
+        assert!(fake.sent_starting("CHECKPOINT").is_empty(), "not mid-load");
+        if settled {
+            now(ingest.settle());
+        } else {
+            while let Some(Ok(_)) = now(ingest.next()) {}
+        }
+        fake.sent_starting("CHECKPOINT")
+    };
+    let once = [CHECKPOINT_SQL];
+    assert_eq!(run(Ok(()), 0, false), once, "read whole");
+    // Compacted before it's believed full, and settled after.
+    assert_eq!(
+        run(Ok(()), MEMORY_BUDGET + 1, false),
+        [CHECKPOINT_SQL, CHECKPOINT_SQL],
+        "at the budget"
+    );
+    assert_eq!(run(Err(MISREAD), 0, false), once, "a chunk refused");
+    assert_eq!(run(Ok(()), 0, true), once, "the visitor's Stop");
+    // A checkpoint that fails for memory ends the database.
+    assert!(run(Err(MEMORY), 0, false).is_empty(), "DuckDB's memory out");
+}
+
+/// Chunks not compressed yet are over the budget and fit once they are: the
+/// load goes on.
+#[test]
+fn a_load_at_its_budget_is_compacted_before_it_is_stopped() {
+    use super::testing::{Fake, created, memory, nothing};
+
+    for (compressed, whole) in [(1, true), (MEMORY_BUDGET, false)] {
+        let mut held = MEMORY_BUDGET;
+        let fake = Fake::new(
+            b"{\"a\":1}\n".to_vec(),
+            Box::new(move |sql| {
+                if sql.starts_with("CREATE") {
+                    return Ok(created(1));
+                }
+                if sql == CHECKPOINT_SQL {
+                    held = compressed;
+                }
+                Ok(if sql == MEMORY_SQL {
+                    memory(held as i64)
+                } else {
+                    nothing()
+                })
+            }),
+        );
+        let first = First {
+            start: 0.0,
+            end: ChunkEnd::At {
+                at: 8.0,
+                last: true,
+            },
+            file: "tycho/file-1-0".into(),
+        };
+        let mut ingest = Ingest::new(&fake, Plain, 1, first);
+        let chunk = now(ingest.next()).unwrap();
+        assert_eq!(chunk.is_ok(), whole, "{compressed}");
+        // Its first chunk never in, there's nothing to settle.
+        assert_eq!(fake.sent_starting("CHECKPOINT").len(), 1, "{compressed}");
+        if let Ok(chunk) = chunk {
+            assert_eq!(chunk.memory, compressed);
+        }
+    }
+}
+
 #[test]
 fn a_checkpoint_refused_is_tried_again_and_the_load_goes_on_if_it_stays_refused() {
     const REFUSED: &str =

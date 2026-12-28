@@ -1369,6 +1369,20 @@ impl Grouping {
         self.columns_read() + sums as u64
     }
 
+    /// How many medians its table holds, each once: a pivot's only where
+    /// it's the value its cells show. Their peak follows the rows
+    /// (`crate::peak::Build::Group`).
+    pub fn medians(&self) -> u64 {
+        let median = |summary: &&Summary| matches!(summary, Summary::Median(_));
+        let shown = self.summaries_shown();
+        let held = if self.across.is_some() {
+            1
+        } else {
+            shown.len()
+        };
+        shown.into_iter().take(held).filter(median).count() as u64
+    }
+
     /// The source's columns it reads, its keys', its spread's, and its
     /// summaries', each once, in that order (its filters' are
     /// [`Filters::columns`]): what a remote file's step fetches
@@ -3618,6 +3632,22 @@ mod tests {
         assert_eq!((held.columns_read(), held.columns_held(&priced)), (3, 4));
         held.across = Some(Across::new("price", None));
         assert_eq!(held.columns_held(&priced), 3);
+        // A median written twice is held once, and a pivot's cells show its
+        // first summary alone.
+        let median = |name: &str| Summary::Median(name.into());
+        held.across = None;
+        assert_eq!(held.medians(), 0);
+        held.summaries = vec![
+            sum("price"),
+            median("ratio"),
+            median("ratio"),
+            median("price"),
+        ];
+        assert_eq!(held.medians(), 2);
+        held.across = Some(Across::new("price", None));
+        assert_eq!(held.medians(), 0);
+        held.summaries.remove(0);
+        assert_eq!(held.medians(), 1);
         // A sum's cell with no rows stays NULL; a distinct's is 0. Two
         // keys, a period's spread on a timestamp.
         let mut summed = pivot(

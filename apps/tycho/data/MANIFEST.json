@@ -223,11 +223,11 @@
   },
   "drop/groupings.parquet": {
     "rows": 30000000,
-    "bytes": 9036056290,
-    "sha256": "04c1665f7b77f99cd88bf1d9a50607b0be9a6ba6d68f65eb9bc0520c34352860",
+    "bytes": 9036100943,
+    "sha256": "38474f98fcafabd7e38b37b2e4d50048b0dc763eb8fd775db87ca33b7dcdc1a7",
     "source": "drop_files.ts: a key column for each level of groups (1 to 30 million) in three widths, and x and n to summarize",
     "rowGroups": 245,
-    "writer": "DuckDB v1.4.5, ZSTD, ROW_GROUP_SIZE 122880"
+    "writer": "DuckDB v2.0.1, ZSTD, ROW_GROUP_SIZE 122880"
   },
   "fixtures-src/read/dates-both-later.csv": {
     "bytes": 41,
@@ -610,63 +610,63 @@
     "bytes": 97236170,
     "sha256": "3266ac9220c4f84a1485b805246e96b2988a7b36737d837c727fdcb5a4b38076",
     "source": "the asteroid CSV's first rows, eighteen flat keys; 349,349 rows",
-    "writer": "DuckDB v1.4.5, JSON Lines"
+    "writer": "DuckDB v2.0.1, JSON Lines"
   },
   "drop/flat-100m.csv": {
     "rows": 349349,
     "bytes": 41608560,
     "sha256": "4197b3c97b0fe082594168af3c53bacc3de0c51e86ea845a286a6d2015086b62",
     "source": "the asteroid CSV's first rows, eighteen flat keys; 349,349 rows",
-    "writer": "DuckDB v1.4.5, CSV"
+    "writer": "DuckDB v2.0.1, CSV"
   },
   "drop/flat-1g.jsonl": {
     "rows": 3493492,
     "bytes": 962816086,
     "sha256": "862474c8b12009b8442b70156b21fe2bfcf8abc83dd5be47c17522ee23bfa8d0",
     "source": "the asteroid CSV's first rows, eighteen flat keys; 3,493,492 rows",
-    "writer": "DuckDB v1.4.5, JSON Lines"
+    "writer": "DuckDB v2.0.1, JSON Lines"
   },
   "drop/flat-1g.csv": {
     "rows": 3493492,
     "bytes": 399779160,
     "sha256": "4dba2233e662b0c2888b9ef31947c2b7910147f3bd0aee31ec3b084ea3c7dfd1",
     "source": "the asteroid CSV's first rows, eighteen flat keys; 3,493,492 rows",
-    "writer": "DuckDB v1.4.5, CSV"
+    "writer": "DuckDB v2.0.1, CSV"
   },
   "drop/text-100m.jsonl": {
     "rows": 31401,
     "bytes": 100237005,
     "sha256": "c1860245fd2a84bb7c44d4d196dcc8b12aa338fa2c8bb7324c040edfa059a10b",
     "source": "generated: an id, a model, a prompt and a reply of 40 to 440 words each from 5,000 made-up words, a score, a latency, a time; 31,401 rows",
-    "writer": "DuckDB v1.4.5, JSON Lines"
+    "writer": "DuckDB v2.0.1, JSON Lines"
   },
   "drop/text-1g.jsonl": {
     "rows": 314011,
     "bytes": 1000289761,
     "sha256": "6690edb67f5ddab46c6d69ca77a7f1891c82b5d35e97e54dc0093071b26af178",
     "source": "generated: an id, a model, a prompt and a reply of 40 to 440 words each from 5,000 made-up words, a score, a latency, a time; 314,011 rows",
-    "writer": "DuckDB v1.4.5, JSON Lines"
+    "writer": "DuckDB v2.0.1, JSON Lines"
   },
   "drop/embeddings-100m.jsonl": {
     "rows": 6614,
     "bytes": 99996836,
     "sha256": "a445590e2e7f7e6b84ee649a2ddf8d4bb8a2db40566358a54c8f91888f739aa0",
     "source": "generated: an id, a label, and a list of 768 floats; 6,614 rows",
-    "writer": "DuckDB v1.4.5, JSON Lines"
+    "writer": "DuckDB v2.0.1, JSON Lines"
   },
   "drop/embeddings-1g.jsonl": {
     "rows": 66147,
     "bytes": 1000162638,
     "sha256": "88b8c321e87648d27501cc20b792b0b51edfa1e44b40738069d4e789c511e43e",
     "source": "generated: an id, a label, and a list of 768 floats; 66,147 rows",
-    "writer": "DuckDB v1.4.5, JSON Lines"
+    "writer": "DuckDB v2.0.1, JSON Lines"
   },
   "drop/text-4g.jsonl": {
     "rows": 1256046,
     "bytes": 4000792268,
     "sha256": "a0ae1ec0a424139cec3aa04bc04d2724a9e65b4fcfcca96ce14460f3fb2ae1bb",
     "source": "generated: an id, a model, a prompt and a reply of 40 to 440 words each from 5,000 made-up words, a score, a latency, a time; 1,256,046 rows",
-    "writer": "DuckDB v1.4.5, JSON Lines"
+    "writer": "DuckDB v2.0.1, JSON Lines"
   },
   "fixtures-src/jsonl/keys-nested-later.jsonl": {
     "bytes": 120,
@@ -728,17 +728,17 @@
   },
   "drop/compresses.parquet": {
     "rows": 40000,
-    "bytes": 159847,
-    "sha256": "237735ec5a8d8e14de19fd68f8df2c7d4e50543466ddcb9688d66c2755bfadc9",
+    "bytes": 95400,
+    "sha256": "5ea887760310b243125d3680e9a50132a0b42b819b598df01709d64391409e73",
     "source": "generated: 40,000 rows of an id, a class, a list of 768 small integers, and one of 50 texts of 5 kB, which compress to almost nothing",
-    "writer": "DuckDB v1.4.5, ZSTD, ROW_GROUP_SIZE 30720"
+    "writer": "DuckDB v2.0.1, ZSTD, ROW_GROUP_SIZE 30720"
   },
   "drop/widens.jsonl": {
     "rows": 60000,
     "bytes": 74184890,
     "sha256": "496493c8bf17f83f7aa323d7d42d0dff9e0538293fcfdf1cb0bd949e99bf5d91",
     "source": "generated: 60,000 rows of an id, a class, and a text, one word in the first three quarters and one of 50 of 5 kB in the last",
-    "writer": "DuckDB v1.4.5, JSON Lines"
+    "writer": "DuckDB v2.0.1, JSON Lines"
   },
   "drop/messy.csv": {
     "rows": 6000,
@@ -759,13 +759,13 @@
     "bytes": 979565077,
     "sha256": "f0ac2c617f0220fa1bd117eae4fe9d190538a3b81e219b16ba5ec5be5dbcffe6",
     "source": "generated: an id, a model, a prompt and a reply of 40 to 440 words each from 5,000 made-up words, a score, a latency, a time; 314,011 rows",
-    "writer": "DuckDB v1.4.5, CSV"
+    "writer": "DuckDB v2.0.1, CSV"
   },
   "drop/text-100m.csv": {
     "rows": 31401,
     "bytes": 98164581,
     "sha256": "e1d7954fe6d0742429d2bd5fbbbbb1d3251a318c86a7088fb0e1148f11bcf6e1",
     "source": "generated: an id, a model, a prompt and a reply of 40 to 440 words each from 5,000 made-up words, a score, a latency, a time; 31,401 rows",
-    "writer": "DuckDB v1.4.5, CSV"
+    "writer": "DuckDB v2.0.1, CSV"
   }
 }

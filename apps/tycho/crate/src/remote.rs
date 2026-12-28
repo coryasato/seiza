@@ -1347,7 +1347,7 @@ pub fn ask(
         .iter()
         .flat_map(|q| q.iter().copied())
         .collect();
-    asks_for(step, &named, figure(queries, layout, size), host)
+    asks_for(step, &named, figure(step, queries, layout, size), host)
 }
 
 /// [`ask`]'s words for a step reading `columns` that fetches `bytes`, a
@@ -1369,20 +1369,43 @@ pub fn asks_for(step: Step, columns: &[&str], bytes: u64, host: &str) -> Option<
 /// function, `Layout::columns`: a pivot's values read and its build each
 /// fetch its columns), each query's at most the file's `size`; the file's
 /// whole `size` for a sort (`None`), and
-/// for any step where the footer wasn't read.
+/// for any step where the footer wasn't read, but an export's, whose every
+/// query may then read it all.
 pub fn figure(
+    step: Step,
     queries: Option<&[&[&str]]>,
     layout: Option<&crate::fetch::Layout>,
     size: u64,
 ) -> u64 {
     match (queries, layout) {
-        // Never past the file: a query reads it once at most.
+        // Never past the file: a query reads it once at most, but for an
+        // export after another ([`export_queries`]).
         (Some(queries), Some(layout)) => queries
             .iter()
             .map(|columns| layout.columns(columns).min(size))
             .sum(),
+        (Some(queries), None) if step == Step::Export => size.saturating_mul(queries.len() as u64),
         _ => size,
     }
+}
+
+/// The queries of an export that reads `rows`' columns of a remote file, and
+/// `first`'s where it measures its size first. An export after an `earlier`
+/// one of the same open counts its rows' read twice: where DuckDB-Wasm's
+/// read-ahead stands after a whole read, the next may fetch each byte twice
+/// (1,918 MB of the 1 GB file, then 979 the time after: `docs/DECISIONS.md`,
+/// "Scope", 2026-12-27). Not where one read, `fetched` bytes, fits what the
+/// read-ahead keeps, which the next is served from.
+pub fn export_queries(
+    rows: Vec<String>,
+    first: Option<Vec<String>>,
+    earlier: bool,
+    fetched: u64,
+) -> Vec<Vec<String>> {
+    let twice = earlier && fetched > crate::peak::READ_AHEAD;
+    let mut queries = vec![rows; if twice { 2 } else { 1 }];
+    queries.extend(first);
+    queries
 }
 
 /// Each column once, in the order first named.

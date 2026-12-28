@@ -53,9 +53,6 @@ pub fn line_sql(columns: &[Column]) -> String {
     let fields = columns.iter().map(|column| {
         let value = quote_identifier(&column.sql);
         let value = match types::read(&column.data_type) {
-            _ if crate::nested::variant(&column.data_type) => {
-                value_sql(&format!("to_json({value})"), &Type::Json, 0)
-            }
             Some((kind, _)) => value_sql(&value, &kind, 0),
             None => string_sql(&value),
         };
@@ -139,6 +136,7 @@ fn value_sql(value: &str, kind: &Type, depth: usize) -> String {
              ELSE {} END",
             string_sql(value)
         ),
+        Type::Variant => value_sql(&format!("to_json({value})"), &Type::Json, depth),
         Type::List(of) => {
             let item = item(depth);
             or_null(format!(
@@ -209,9 +207,8 @@ enum Measure {
 impl Measure {
     fn of(data_type: &str) -> Self {
         match types::read(data_type) {
-            _ if crate::nested::variant(data_type) => Self::Json,
             Some((Type::Number(_) | Type::Boolean, _)) => Self::Bare,
-            Some((Type::Json, _)) => Self::Json,
+            Some((Type::Json | Type::Variant, _)) => Self::Json,
             Some((Type::Text(_), _)) | None => Self::Quoted,
             Some((kind, _)) => Self::Nested(an_item(&kind)),
         }
@@ -259,7 +256,7 @@ fn an_item(kind: &Type) -> i64 {
     let leaf = |kind: &Type| match kind {
         Type::Number(_) | Type::Boolean => Some(0),
         Type::Text(_) => Some(2),
-        Type::Json => Some(0),
+        Type::Json | Type::Variant => Some(0),
         Type::List(_) | Type::Object(_) | Type::Map(_) | Type::Union(_) => None,
     };
     // Each less the space after its comma (and a struct's, after its colon).
@@ -279,7 +276,7 @@ fn an_item(kind: &Type) -> i64 {
             })
             .max()
             .unwrap_or(0),
-        Type::Number(_) | Type::Boolean | Type::Text(_) | Type::Json => 0,
+        Type::Number(_) | Type::Boolean | Type::Text(_) | Type::Json | Type::Variant => 0,
     }
 }
 

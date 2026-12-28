@@ -710,6 +710,11 @@ class Bound {
     this.begin(`what follows ${this.what.replace(/^what follows /, '')}`, null);
   }
 
+  /** Waits for the host's quiet alone, whatever task still asks. */
+  async quiet(what: string, timeout = 5 * TIMEOUT): Promise<void> {
+    await until(`the host quiet after ${what}`, async () => !reading() && (asked.at(-1)?.at ?? 0) < Date.now() - 1500, (v) => v, timeout);
+  }
+
   private check(): void {
     const to = Date.now();
     const served = asked.filter((a) => a.at >= this.from && a.at < to).reduce((sum, a) => sum + a.bytes, 0);
@@ -2099,17 +2104,26 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       const watching = setInterval(() => void tasksOf(page).then((t) => t.forEach((x) => x.kind === 'export' && x.reads && !lines.includes(x.reads) && lines.push(x.reads))).catch(() => {}), 50);
       const download = page.waitForEvent('download', { timeout: 5 * TIMEOUT });
       await pressWhenPressable(page, '[data-fetch]');
+      // Its JSONL, asked while the CSV is written: behind an export of the
+      // same open, its rows' read is said twice from the first.
+      await until('the CSV export running', () => tasksOf(page), (t) => t.some((x) => x.kind === 'export' && x.running), 15_000);
+      const counted = sent.length;
+      await command(page, 'export jsonl');
+      const behind = await until("the queued export's ask", () => tasksOf(page), (t) => t.some((x) => x.kind === 'export' && !!x.asks), 15_000).catch(() => tasksOf(page));
+      const early = behind.find((x) => x.kind === 'export' && !!x.asks);
+      const waited = behind.some((x) => x.kind === 'export' && x.running);
       const file = await download.catch(() => null);
       clearInterval(watching);
       say('…measured at its turn under its ask, then saved', !!file && /\.csv$/.test(file.suggestedFilename()) && lines.some((l) => /^Measuring its size first/.test(l)), { file: file?.suggestedFilename(), lines });
-      await bound.settled(page);
+      // The host's quiet alone: the JSONL export waits on its ask.
+      await bound.quiet('the CSV export');
       // As JSONL: asked alike, its values never counted, since the count
       // would read the file a second time.
       bound.begin('an export as JSONL, asked', null);
-      const counted = sent.length;
-      await command(page, 'export jsonl');
       const askedLines = await until("the export's ask", () => notice(page), (t) => !!t?.startsWith('This export reads'), 15_000).catch(() => notice(page));
-      bound.begin('the JSONL export, pressed', figure(await text(page, '[data-fetch]')));
+      const pressed = figure(await text(page, '[data-fetch]'));
+      say('…its figure, asked behind the CSV export, is the one it is pressed at', waited && !!early?.asks && figure(early.asks) === pressed && pressed > 2.5e9, { waited, early: early?.asks, pressed });
+      bound.begin('the JSONL export, pressed', pressed);
       const saving = page.waitForEvent('download', { timeout: 5 * TIMEOUT });
       await pressWhenPressable(page, '[data-fetch]');
       const jsonl = await saving.catch(() => null);

@@ -15,7 +15,7 @@
 //! commits; ~11 times what it keeps), an index at about 17 bytes a row it
 //! reads, a grouping by its groups and the columns it reads, not its rows
 //! (up to 286 MiB over 1.57 M groups, on ×3 and ×27 alike), never more
-//! than its rows could need. A view whose rows are kept by a
+//! than its rows could need, and each of its medians by the rows. A view whose rows are kept by a
 //! grouping's condition ("Show all rows") costs every build over it that
 //! condition again, read over the file's rows ([`Condition`]). Each
 //! carries a margin over the largest measured.
@@ -79,7 +79,7 @@ const CONDITION_ROW: u64 = 28;
 /// A grouping's peak, fixed and for each column it reads: its groups drive
 /// it, not the rows it reads, and aren't known before it's built.
 /// Measured over 1.57 M groups, the same on ×3 (4.7 M rows) and ×27 (42
-/// M): one column 93 MiB, two 178–224 (a median among them), six 251–286;
+/// M): one column 93 MiB, two 178–224, six 251–286;
 /// a few groups 2 MiB. A sum of floats counts as two columns
 /// (`Grouping::columns_held`): five of them 443. So 192 MiB and 32 a column; past that many groups,
 /// DuckDB's own error is said on its view. Long keys (an embedding's text,
@@ -93,6 +93,16 @@ const GROUP_COLUMN: u64 = 32 * MIB;
 /// at 62 bytes for one column, 150 for two, 191 for six.
 const GROUP_ROW: u64 = 64;
 const GROUP_ROW_COLUMN: u64 = 56;
+
+/// A median's part of a grouping's peak, a row it reads: from DuckDB 2.0 on
+/// its state holds every value (before, a median cost what an average did).
+/// Measured with the columns' reserve, in DuckDB's count: over ×3's 4.7 M
+/// rows, one median 294 MiB and three 523; over ×27's 42 M, one 389 (13
+/// groups) and 642 (1.57 M), three 1,125 and 1,558; a pivot's 400. So 20,
+/// the closest three over ×3, at 589. DuckDB's worker's heap grows by more
+/// than its count (three over ×27's 13 groups, 2,640), under it still
+/// (`docs/DECISIONS.md`, "Scope", 2026-12-27).
+const GROUP_MEDIAN_ROW: u64 = 20;
 
 /// A pivot's peak a cell, over its grouping's: the peak follows the row
 /// keys by the columns, measured at 19 to 21 bytes a cell over 1.57 M row
@@ -265,9 +275,16 @@ pub enum Build {
         condition: Option<Condition>,
     },
     /// A grouping or `duplicates`, holding `columns` columns
-    /// (`crate::group::Grouping::columns_held`) of `rows` rows; a pivot with them, of `cells` cells (its row keys by its
-    /// spread columns, `crate::group::Grouping::cells`; 0 for any other).
-    Group { rows: u64, columns: u64, cells: u64 },
+    /// (`crate::group::Grouping::columns_held`) of `rows` rows, `medians`
+    /// medians among its summaries (`crate::group::Grouping::medians`); a
+    /// pivot with them, of `cells` cells (its row keys by its spread
+    /// columns, `crate::group::Grouping::cells`; 0 for any other).
+    Group {
+        rows: u64,
+        columns: u64,
+        medians: u64,
+        cells: u64,
+    },
     /// A grouped view's totals read from `rows` rows: through a semi join
     /// to `kept` groups where a filter keeps some (0 with none), with
     /// `distinct` distinct counts holding at most `values` distinct
@@ -344,6 +361,7 @@ impl Build {
             Build::Group {
                 rows,
                 columns,
+                medians,
                 cells,
             } => {
                 let columns = columns.max(1);
@@ -353,6 +371,10 @@ impl Build {
                 );
                 reserve
                     .min(groups)
+                    .saturating_add(
+                        rows.saturating_mul(medians)
+                            .saturating_mul(GROUP_MEDIAN_ROW),
+                    )
                     .saturating_add(cells.saturating_mul(PIVOT_CELL))
             }
             Build::Totals {
@@ -893,6 +915,7 @@ mod tests {
             Build::Group {
                 rows,
                 columns,
+                medians: 0,
                 cells: 0,
             }
             .estimate()
@@ -900,8 +923,7 @@ mod tests {
         };
         // Over 1.57 M groups, ×3 (4.7 M rows) and ×27 (42 M) alike:
         // `duplicates pdes` (one column) 93 on both; `group pdes count
-        // avg(H)` (two) 224 and 178, with a median the same; six columns
-        // 286 and 251.
+        // avg(H)` (two) 224 and 178; six columns 286 and 251.
         for rows in [4_702_569, 42_323_121] {
             assert!(peak(rows, 1) > 93, "{rows}");
             assert!(peak(rows, 2) > 224, "{rows}");
@@ -918,11 +940,35 @@ mod tests {
     }
 
     #[test]
+    fn a_groupings_medians_are_estimated_by_its_rows() {
+        let peak = |rows: u64, columns: u64, medians: u64| {
+            Build::Group {
+                rows,
+                columns,
+                medians,
+                cells: 0,
+            }
+            .estimate()
+                / MIB
+        };
+        let (x3, x27) = (4_702_569, 42_323_121);
+        // Measured, over 1.57 M groups: one median, then three.
+        assert_eq!(peak(x3, 2, 1), 345);
+        assert!(peak(x3, 4, 3) > 523, "{}", peak(x3, 4, 3));
+        assert!(peak(x27, 2, 1) > 642, "{}", peak(x27, 2, 1));
+        assert!(peak(x27, 4, 3) > 1558, "{}", peak(x27, 4, 3));
+        // Three over ×27 still start, with other views' tables held.
+        assert!(refusal(170 * MIB, peak(x27, 4, 3) * MIB).is_none());
+        assert!(refusal(180 * MIB, peak(x27, 4, 3) * MIB).is_some());
+    }
+
+    #[test]
     fn a_pivots_estimate_counts_its_cells() {
         let peak = |cells: u64| {
             Build::Group {
                 rows: 4_702_569,
                 columns: 2,
+                medians: 0,
                 cells,
             }
             .estimate()
