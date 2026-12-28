@@ -31,7 +31,7 @@ Each folder's architecture, gotchas, and commands are in its own `CLAUDE.md`, wh
 |---|---|---|
 | `crate/` | The app: the workbench, the engine's events and Tycho's calls to it, a view's rows over the engine's source, the theme, files, CSV, keys, errors and limits, and what a change anywhere in the crate keeps | `crate/CLAUDE.md` |
 | `web/` | The Vite host and the page's frame (React, prerendered): the host, Tycho's plugins of the engine (what runs in DuckDB's worker, the lanes, the calls), the store, the canvas's slot, keys and focus, the token file | `web/CLAUDE.md` |
-| `worker/` | Hosting: the Worker, R2 (DuckDB's two wasm bundles), the deploy | `worker/CLAUDE.md` |
+| `worker/` | Hosting: the Worker, R2 (DuckDB's wasm), the deploy | `worker/CLAUDE.md` |
 | `data/` | The sample's build (GCAT), and the test files built from the observatory's asteroid sample | `data/CLAUDE.md` |
 | `perf/` | The checks every change meets (the wasm's size, smoke, the lockdown, the engine end to end), the check by hand on the 1 GB file, the probes the crate publishes, every check's command; `results/`, version 1's measurements, as history | `perf/CLAUDE.md` |
 

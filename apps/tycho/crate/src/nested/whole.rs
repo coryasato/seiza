@@ -123,10 +123,12 @@ pub enum Copied {
 }
 
 /// Whether `field`, a value of a column that has trees, is read whole: not
-/// NULL, and in a `JSON` column a list or an object by its text's start.
+/// NULL, and in a `JSON` or a `VARIANT` column a list or an object by its
+/// text's start.
 fn is_due(column: &ColumnInfo, field: &Field) -> bool {
     field.value.as_deref().is_some_and(|text| {
-        column.data_type != "JSON" || text.trim_ascii_start().starts_with(['[', '{'])
+        let any = column.data_type == "JSON" || crate::nested::variant(&column.data_type);
+        !any || text.trim_ascii_start().starts_with(['[', '{'])
     })
 }
 

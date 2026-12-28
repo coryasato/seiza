@@ -1606,7 +1606,7 @@ async function loadCuts(browser: string): Promise<void> {
   const before = await open(browser);
   try {
     await step(before, 'cut before the engine loads', async () => {
-      gate.hold = /\/assets\/duckdb-(eh|mvp)-[\w-]+\.wasm$/;
+      gate.hold = /\/assets\/duckdb-base-[\w-]+\.wasm$/;
       await before.page.goto(`${APP}/?bench`);
       await firstFrame(before.page);
       await until('the wasm held', async () => gate.held.length, (n) => n > 0, TIMEOUT);
@@ -1690,7 +1690,7 @@ async function loadCuts(browser: string): Promise<void> {
   const slow = await open(browser);
   try {
     await step(slow, "a stalled load's size", async () => {
-      gate.slow = /\/assets\/duckdb-(eh|mvp)-[\w-]+\.wasm$/;
+      gate.slow = /\/assets\/duckdb-base-[\w-]+\.wasm$/;
       await slow.page.goto(`${APP}/?bench`);
       await until('ready', () => frame(slow.page), (f) => f?.engine.state === 'ready', 180_000);
       const texts = await slow.page.evaluate(() => [...new Set((globalThis as unknown as Global).__tv.frames.map((f) => f.text))]);

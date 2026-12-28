@@ -139,9 +139,8 @@ slotCanvas(document.getElementById('table-slot')!);
 // `loading`: DuckDB's wasm as it arrives, for the status bar (`trust.ts`).
 // `plugins`: Tycho's own code in DuckDB's worker (`engine/plugins.ts`: the
 // watch, which hands `reportWorker` what the worker fetched and had
-// refused, for the Connections section; the 0-byte open's cure; and the
-// lanes, which schedule every query the engine runs), a
-// chunk the bridge asks for as the engine loads, after the first frame,
+// refused, for the Connections section; and the lanes, which schedule every
+// query the engine runs), a chunk the bridge asks for as the engine loads, after the first frame,
 // and again under a new address if it failed (`importAgain`).
 const importPlugins = importAgain(() => import('./engine/plugins.ts'));
 type Plugins = Awaited<ReturnType<typeof importPlugins>>;

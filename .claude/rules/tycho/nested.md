@@ -15,7 +15,7 @@ paths:
 
 # Nested values (Tycho)
 
-A list, an object, a map, a union, or a `JSON` value, from a Parquet or a JSON Lines file: the kind its column is, the text its pages read, one value read whole for the Row tab's tree, and their checks. What each feature does with such a column is that feature's rule: the profile (`profile.md`), what tells two values apart (`grouping.md`), the filter editor (`find-filter.md`), an export (`export.md`), the copied context (`instructions.md`), each in `.claude/rules/tycho/`. Why each choice: `docs/DECISIONS.md`, "Scope", 2026-12-20 and 2026-12-21; the figures behind them, the notes (`docs/research/tycho-nested.md` at the repo root). Tycho's rules and map: `apps/tycho/CLAUDE.md`. Paths are relative to `apps/tycho/`.
+A list, an object, a map, a union, a `VARIANT`, a shape (`GEOMETRY`, which has no tree), or a `JSON` value, from a Parquet or a JSON Lines file: the kind its column is, the text its pages read, one value read whole for the Row tab's tree, and their checks. What each feature does with such a column is that feature's rule: the profile (`profile.md`), what tells two values apart (`grouping.md`), the filter editor (`find-filter.md`), an export (`export.md`), the copied context (`instructions.md`), each in `.claude/rules/tycho/`. Why each choice: `docs/DECISIONS.md`, "Scope", 2026-12-20 and 2026-12-21; the figures behind them, the notes (`docs/research/tycho-nested.md` at the repo root). Tycho's rules and map: `apps/tycho/CLAUDE.md`. Paths are relative to `apps/tycho/`.
 
 ## In the crate
 

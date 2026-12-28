@@ -179,7 +179,7 @@ export async function probeRemote(url: string, waitMs: number, signal: AbortSign
 /**
  * The worker's side of a URL's size, run before DuckDB's script, after
  * the read counter's (`reads.ts`, whose wrappers it calls: `plugins.ts`
- * lists it after). DuckDB-Wasm 1.32.0 sizes a
+ * lists it after). DuckDB-Wasm sizes a
  * URL's file as it opens it with a synchronous ranged `HEAD` (`Range:
  * bytes=0-`), wants a 206 with `Content-Length`, and, with range-only reads
  * (the engine's `RANGE_READS_ONLY`), has no other way: a host that answers that HEAD 200

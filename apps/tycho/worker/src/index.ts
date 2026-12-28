@@ -9,7 +9,7 @@
  *   Fast 4G before first paint. So the deploy writes a quality-11 `<file>.br`
  *   beside each one (`scripts/deploy.ts`), and a browser that takes br gets
  *   it as is; any other gets the file, compressed by Cloudflare.
- * - A file over the 25 MiB static-asset limit (DuckDB's two wasm bundles) is
+ * - A file over the 25 MiB static-asset limit (DuckDB's wasm) is
  *   in R2 under its own path, and the bucket holds nothing else; its `.br`
  *   fits in static assets. It's fetched whole, so no ranges.
  * - The page is served in one of its two states, by the switch's cookie
@@ -27,7 +27,7 @@ import { PRECOMPRESSED } from './precompressed.ts';
 import { isOn, refusal, REMOTE_PAGE, setCookie, SWITCH_OFF, SWITCH_ON, COOKIE } from './switch.ts';
 
 interface Env {
-  /** The bucket (`tycho-data`): DuckDB's two wasm bundles, and nothing else. */
+  /** The bucket (`tycho-data`): DuckDB's wasm, and nothing else. */
   TYCHO_DATA: R2Bucket;
   ASSETS: Fetcher;
 }

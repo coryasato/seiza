@@ -135,6 +135,7 @@ const BEFORE_LOCK = [
   'LOAD parquet',
   'SET GLOBAL parquet_metadata_cache = true',
   'LOAD json',
+  "SET GLOBAL checkpoint_threshold = '1KB'",
   "ATTACH IF NOT EXISTS ':memory:' AS tycho_csv (COMPRESS)",
   "ATTACH IF NOT EXISTS ':memory:' AS tycho_view (COMPRESS)",
   "SET allowed_directories = ['tycho/']",

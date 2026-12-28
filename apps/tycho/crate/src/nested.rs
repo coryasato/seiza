@@ -1,7 +1,7 @@
 //! A nested value's text in its cell (`docs/DECISIONS.md`, "Scope",
 //! 2026-12-20, "A JSON Lines file's nested value is kept as the file's own
 //! JSON; every nested cell shows its text…"): a list, an array, a struct, a
-//! map, a union, or a JSON value is read by a page as its text, cut where
+//! map, a union, a shape, or a JSON value is read by a page as its text, cut where
 //! the popover cuts any text ([`crate::row::MOST_CHARS`]), and one character
 //! more, so a cut is known. A Parquet file's text is DuckDB's own
 //! (`[{'role': user, …}]`), a `JSON` column's its JSON. The engine's reader
@@ -31,10 +31,16 @@ pub enum Shape {
     /// A list or an array: `[]` or `[3]` at the type's end, whatever its
     /// items' type.
     List,
-    /// A struct or a map.
+    /// A struct or a map. A struct whose fields have no names is a `TUPLE`
+    /// (DuckDB 2.0's name for one, as a Parquet file an older DuckDB wrote
+    /// can hold).
     Object,
-    /// A union, whose values are each one of its members'.
+    /// A union, whose values are each one of its members', or a `VARIANT`
+    /// ([`variant`]), whose values are of any type.
     Union,
+    /// A `GEOMETRY`: a point, a line, a polygon, …, shown as its text
+    /// (`POINT (1 2)`). DuckDB before 2.0 read a GeoParquet file's as bytes.
+    Geometry,
     /// `JSON`: a JSON Lines file's nested key, its JSON text, or one whose
     /// values mix kinds; its type doesn't say which.
     Json,
@@ -45,10 +51,17 @@ impl Shape {
     pub fn of(data_type: &str) -> Option<Self> {
         if data_type.ends_with(']') {
             Some(Self::List)
-        } else if data_type.starts_with("STRUCT(") || data_type.starts_with("MAP(") {
+        } else if ["STRUCT(", "TUPLE(", "MAP("]
+            .iter()
+            .any(|start| data_type.starts_with(start))
+        {
             Some(Self::Object)
-        } else if data_type.starts_with("UNION(") {
+        } else if data_type.starts_with("UNION(") || variant(data_type) {
             Some(Self::Union)
+        // Its reference system in it, where the file names one:
+        // `GEOMETRY('OGC:CRS84')`.
+        } else if data_type == "GEOMETRY" || data_type.starts_with("GEOMETRY(") {
+            Some(Self::Geometry)
         } else {
             (data_type == "JSON").then_some(Self::Json)
         }
@@ -62,9 +75,17 @@ impl Shape {
             Self::List => "holds lists: there's no order to sort them by",
             Self::Object => "holds objects: there's no order to sort them by",
             Self::Union => "holds nested values: there's no order to sort them by",
+            Self::Geometry => "holds shapes: there's no order to sort them by",
             Self::Json => "is kept as JSON: there's no order to sort it by",
         }
     }
+}
+
+/// Whether DuckDB's type `data_type` is a `VARIANT`, whose values each say
+/// their own type: a cell shows DuckDB's text of one, as any nested value's,
+/// and its tree and its JSON are read through `to_json`.
+pub fn variant(data_type: &str) -> bool {
+    data_type == "VARIANT"
 }
 
 /// Whether DuckDB's type `data_type` is nested ([`Shape::of`]).
@@ -166,6 +187,8 @@ pub(crate) const TYPES: &[&str] = &[
     "STRUCT(a INTEGER, b DOUBLE[])",
     "MAP(BIGINT, VARCHAR)",
     "UNION(n INTEGER, s VARCHAR)",
+    "VARIANT",
+    "GEOMETRY('OGC:CRS84')",
     "JSON",
 ];
 
@@ -185,8 +208,12 @@ mod tests {
             "VARCHAR[][]",
             "STRUCT(\"role\" VARCHAR, content VARCHAR)[]",
             "STRUCT(a INTEGER, b STRUCT(c VARCHAR))",
+            "TUPLE(INTEGER, VARCHAR)",
             "MAP(VARCHAR, INTEGER)",
             "UNION(n INTEGER, s VARCHAR)",
+            "VARIANT",
+            "GEOMETRY",
+            "GEOMETRY('OGC:CRS84')",
             "JSON",
         ] {
             assert!(nested(data_type), "{data_type}");

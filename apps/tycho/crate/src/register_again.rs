@@ -22,8 +22,8 @@
 //!
 //! **A file whose own bytes are bad is let be.** A read that fails in
 //! Thrift's words with no read refused before it under that name
-//! ([`Again::read_failed`]) is the file's fault, or a refusal no view of
-//! its rows heard: a new name tells them apart. After [`MOST_MISREAD`]
+//! ([`Again::read_failed`]) is the file's fault, or a refusal nothing
+//! heard: a new name tells them apart. After [`MOST_MISREAD`]
 //! names in a row nothing tries again, and the rows keep DuckDB's words,
 //! until a read is refused or the file closes.
 //!

@@ -12,9 +12,10 @@
 //!   their own order, NULL last. Its columns ([`Grouping::columns`]) are
 //!   named for the visitor (`launch_date (year)`, `count`, `sum(mass_kg)`).
 //! - **A period** is written behind a NULL `CASE`, every period alike: on
-//!   a Parquet file, DuckDB-Wasm's `date_trunc` of a NULL date leaves a
-//!   value of its own under each NULL, and a `GROUP BY` would group every
-//!   NULL row apart. Year to day are cast to a date, which DuckDB 1.4's
+//!   a Parquet file, DuckDB 1.4's `date_trunc` of a NULL date left a value
+//!   of its own under each NULL, and a `GROUP BY` grouped every NULL row
+//!   apart. Not so on 2.0, where the `CASE` stays (the engine's
+//!   `docs/DECISIONS.md`, "Engine and bridge", 2026-12-27). Year to day are cast to a date, which DuckDB 1.4's
 //!   `date_trunc` answers and a later one's doesn't (a timestamp). A
 //!   zoned timestamp is grouped in UTC: DuckDB-Wasm has no ICU.
 //! - **A group's rows** ([`Grouping::group_rows`]) are the grouping's
@@ -124,8 +125,16 @@ impl Period {
 
     /// `operand`, a value of `column`, grouped by this period, behind a
     /// NULL `CASE` whatever the period (see the module's note). A zoned
-    /// timestamp is its UTC time.
+    /// timestamp is its UTC time. A `DATE`'s year to day is counted on the
+    /// date itself ([`Period::of_date`]).
     pub fn sql(self, operand: &str, column: &ColumnInfo) -> String {
+        if column.data_type == "DATE"
+            && let Some(start) = self.of_date(operand)
+        {
+            return format!(
+                "CASE WHEN {operand} IS NULL THEN NULL WHEN isfinite({operand}) THEN {start} ELSE {operand} END"
+            );
+        }
         let value = if zoned(column) {
             format!("CAST({operand} AS TIMESTAMP)")
         } else {
@@ -140,6 +149,22 @@ impl Period {
             ),
         };
         format!("CASE WHEN {operand} IS NULL THEN NULL ELSE {period} END")
+    }
+
+    /// The first day of `date`'s year, quarter, month, or week, or the day
+    /// itself, for a finite `DATE`; none for a weekday or an hour. Never
+    /// `date_trunc`, which from DuckDB 2.0 on goes through a timestamp: one
+    /// date past the year 294247, as a "no end" value can be, failed the
+    /// whole grouping (`docs/DECISIONS.md`, "Scope", 2026-12-27).
+    fn of_date(self, date: &str) -> Option<String> {
+        Some(match self {
+            Period::Year => format!("make_date(year({date}), 1, 1)"),
+            Period::Quarter => format!("make_date(year({date}), quarter({date}) * 3 - 2, 1)"),
+            Period::Month => format!("make_date(year({date}), month({date}), 1)"),
+            Period::Week => format!("{date} - CAST(isodow({date}) - 1 AS INTEGER)"),
+            Period::Day => date.to_owned(),
+            Period::Weekday | Period::Hour => return None,
+        })
     }
 
     /// DuckDB's type of [`Period::sql`]: a date, a timestamp's year to day
@@ -1819,7 +1844,7 @@ impl Grouping {
     /// the rows it grouped (`n`, to check against the rows in view: a
     /// second guard against a build that stores fewer rows than it was given
     /// and says nothing, as DuckDB-Wasm did over a file opened past 2 GiB of
-    /// heap before the engine's patch), and the groups of more than one
+    /// heap before DuckDB 2.0), and the groups of more than one
     /// row and their rows (`keys`, `repeated`: `duplicates`' answer, read
     /// by [`Stored::read`]), and the largest count (`most`, the count's
     /// bars' whole range); for a pivot whose cells hold numbers, the
@@ -3608,7 +3633,7 @@ mod tests {
         assert!(sql.contains(
             "SELECT k0, k1, CASE WHEN s = 12 THEN 0 ELSE 1 END AS j, count(*) AS n, \
              CASE WHEN abs(sum(x)) < 1e15 THEN CAST(format('{:.15g}', fsum(x)) AS DOUBLE) ELSE sum(x) END AS v FROM \
-             (SELECT CASE WHEN c0 IS NULL THEN NULL ELSE CAST(date_trunc('year', c0) AS DATE) END AS k0, c1 AS k1, \
+             (SELECT CASE WHEN c0 IS NULL THEN NULL WHEN isfinite(c0) THEN make_date(year(c0), 1, 1) ELSE c0 END AS k0, c1 AS k1, \
              CASE WHEN c2 IS NULL THEN NULL ELSE hour(c2) END AS s, nullif(c3, 'nan'::DOUBLE) AS x FROM"
         ), "{sql}");
         assert!(
@@ -3653,8 +3678,8 @@ mod tests {
             .unwrap();
         assert_eq!(
             sql,
-            "WITH r AS (SELECT c0 AS k0, CASE WHEN c1 IS NULL THEN NULL ELSE CAST(date_trunc('year', c1) AS DATE) END AS k1, \
-             CASE WHEN c2 IS NULL THEN NULL ELSE CAST(date_trunc('month', c2) AS DATE) END AS s \
+            "WITH r AS (SELECT c0 AS k0, CASE WHEN c1 IS NULL THEN NULL WHEN isfinite(c1) THEN make_date(year(c1), 1, 1) ELSE c1 END AS k1, \
+             CASE WHEN c2 IS NULL THEN NULL WHEN isfinite(c2) THEN make_date(year(c2), month(c2), 1) ELSE c2 END AS s \
              FROM (SELECT c0, c1, c2 FROM (SELECT \"country\" AS c0, \"launch_date\" AS c1, \"end_date\" AS c2, true AS k FROM read_parquet('f.parquet')))), \
              d AS (SELECT s, count(*) AS n FROM r GROUP BY ALL) \
              SELECT CAST(NULL AS VARCHAR) AS v, \
@@ -4114,11 +4139,11 @@ mod tests {
         assert_eq!(rows[1].period, Some(Period::Year));
         assert_eq!(
             rows[1].sql(&source[2]).unwrap(),
-            "CASE WHEN \"launch_date\" IS NULL THEN NULL ELSE CAST(date_trunc('year', \"launch_date\") AS DATE) END = DATE '1999-01-01'"
+            "CASE WHEN \"launch_date\" IS NULL THEN NULL WHEN isfinite(\"launch_date\") THEN make_date(year(\"launch_date\"), 1, 1) ELSE \"launch_date\" END = DATE '1999-01-01'"
         );
         let rows = years.cell_rows(&china, Cell::Other).unwrap();
         let rows = rows.drawn();
-        let period = "CASE WHEN \"launch_date\" IS NULL THEN NULL ELSE CAST(date_trunc('year', \"launch_date\") AS DATE) END";
+        let period = "CASE WHEN \"launch_date\" IS NULL THEN NULL WHEN isfinite(\"launch_date\") THEN make_date(year(\"launch_date\"), 1, 1) ELSE \"launch_date\" END";
         assert_eq!(
             rows[1].sql(&source[2]).unwrap(),
             format!("{period} IS NULL OR {period} NOT IN (DATE '1999-01-01', DATE '2024-01-01')")
@@ -4171,8 +4196,24 @@ mod tests {
         let date = column("d", "DATE");
         assert_eq!(
             Period::Year.sql("c0", &date),
-            "CASE WHEN c0 IS NULL THEN NULL ELSE CAST(date_trunc('year', c0) AS DATE) END"
+            "CASE WHEN c0 IS NULL THEN NULL WHEN isfinite(c0) THEN make_date(year(c0), 1, 1) ELSE c0 END"
         );
+        for (period, start) in [
+            (
+                Period::Quarter,
+                "make_date(year(c0), quarter(c0) * 3 - 2, 1)",
+            ),
+            (Period::Month, "make_date(year(c0), month(c0), 1)"),
+            (Period::Week, "c0 - CAST(isodow(c0) - 1 AS INTEGER)"),
+            (Period::Day, "c0"),
+        ] {
+            assert_eq!(
+                period.sql("c0", &date),
+                format!(
+                    "CASE WHEN c0 IS NULL THEN NULL WHEN isfinite(c0) THEN {start} ELSE c0 END"
+                )
+            );
+        }
         assert_eq!(
             Period::Weekday.sql("c0", &date),
             "CASE WHEN c0 IS NULL THEN NULL ELSE isodow(c0) END"
@@ -4542,7 +4583,7 @@ mod tests {
             grouping
                 .sql(Scan::parquet("tycho/file-1.parquet", 10), &gcat())
                 .unwrap(),
-            "SELECT CASE WHEN c0 IS NULL THEN NULL ELSE CAST(date_trunc('year', c0) AS DATE) END AS \"launch_date (year)\", \
+            "SELECT CASE WHEN c0 IS NULL THEN NULL WHEN isfinite(c0) THEN make_date(year(c0), 1, 1) ELSE c0 END AS \"launch_date (year)\", \
              c1 AS \"orbit\", count(*) AS \"count\", \
              CAST(count(*) AS DOUBLE) * 100 / sum(count(*)) OVER () AS \"share\", \
              CASE WHEN abs(sum(nullif(c2, 'nan'::DOUBLE))) < 1e15 THEN CAST(format('{:.15g}', fsum(nullif(c2, 'nan'::DOUBLE))) AS DOUBLE) ELSE sum(nullif(c2, 'nan'::DOUBLE)) END AS \"sum(mass_kg)\", \
@@ -4627,7 +4668,7 @@ mod tests {
         let source = gcat();
         assert_eq!(
             rows[1].sql(&source[2]).unwrap(),
-            "CASE WHEN \"launch_date\" IS NULL THEN NULL ELSE CAST(date_trunc('year', \"launch_date\") AS DATE) END = DATE '1999-01-01'"
+            "CASE WHEN \"launch_date\" IS NULL THEN NULL WHEN isfinite(\"launch_date\") THEN make_date(year(\"launch_date\"), 1, 1) ELSE \"launch_date\" END = DATE '1999-01-01'"
         );
         let weekday = Filter {
             period: Some(Period::Weekday),
@@ -4714,7 +4755,7 @@ mod tests {
             "{condition}"
         );
         assert!(condition.ends_with(
-            "__tycho_gs WHERE __tycho_gs.__tycho_g0 IS NOT DISTINCT FROM CASE WHEN \"end_date\" IS NULL THEN NULL ELSE CAST(date_trunc('year', \"end_date\") AS DATE) END)"
+            "__tycho_gs WHERE __tycho_gs.__tycho_g0 IS NOT DISTINCT FROM CASE WHEN \"end_date\" IS NULL THEN NULL WHEN isfinite(\"end_date\") THEN make_date(year(\"end_date\"), 1, 1) ELSE \"end_date\" END)"
         ), "{condition}");
     }
 
@@ -4870,6 +4911,74 @@ mod tests {
                 serde_json::json!({ "case": case, "expected": expected, "actual": actual })
             );
         };
+        // Each period of a date, the ones no timestamp holds among them,
+        // against its first day written by hand.
+        let dates = [
+            (
+                "2020-05-07",
+                ["2020-01-01", "2020-04-01", "2020-05-01", "2020-05-04"],
+            ),
+            (
+                "2021-01-03",
+                ["2021-01-01", "2021-01-01", "2021-01-01", "2020-12-28"],
+            ),
+            (
+                "300000-08-09",
+                [
+                    "300000-01-01",
+                    "300000-07-01",
+                    "300000-08-01",
+                    "300000-08-07",
+                ],
+            ),
+            (
+                "5881580-07-10",
+                [
+                    "5881580-01-01",
+                    "5881580-07-01",
+                    "5881580-07-01",
+                    "5881580-07-07",
+                ],
+            ),
+            (
+                "0044-03-15 (BC)",
+                [
+                    "0044-01-01 (BC)",
+                    "0044-01-01 (BC)",
+                    "0044-03-01 (BC)",
+                    "0044-03-11 (BC)",
+                ],
+            ),
+            ("infinity", ["infinity"; 4]),
+            ("-infinity", ["-infinity"; 4]),
+        ];
+        for (at, period) in [
+            Period::Year,
+            Period::Quarter,
+            Period::Month,
+            Period::Week,
+            Period::Day,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let rows: Vec<String> = dates
+                .iter()
+                .map(|(date, starts)| {
+                    let start = starts.get(at).unwrap_or(date);
+                    format!("(DATE '{date}', DATE '{start}')")
+                })
+                .collect();
+            line(
+                &format!("each {period} of a date, far ones too"),
+                format!("SELECT {}", rows.len() + 1),
+                format!(
+                    "SELECT count(*) FROM (VALUES {}, (NULL, NULL)) t(d, start) WHERE {} IS NOT DISTINCT FROM start",
+                    rows.join(", "),
+                    period.sql("d", &column("d", "DATE"))
+                ),
+            );
+        }
         // A group's count, read from the grouped table by its own columns
         // (no period: the grouped column is the period's value), against
         // its rows' count through `group_rows`.

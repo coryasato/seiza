@@ -402,7 +402,7 @@ const sortWaits = (page: Page) => page.$('#toolbar [aria-label="Stop the sort"]'
  *  its index landed between finding the row and the click, which then
  *  pressed the same button saying "Remove the filter: …" (read in the log,
  *  open: the click's `clear filter`). */
-async function stopFilterRow(page: Page, column: string): Promise<boolean | 'removed'> {
+async function stopFilterRow(page: Page, column: string, pressed?: (at: number) => void): Promise<boolean | 'removed'> {
   const clears = () => page.$$eval('#log li[data-entry] [data-command]', (commands, line) => commands.filter((command) => command.textContent === line).length, `clear filter ${column}`);
   const before = await clears();
   await page.click('#toolbar [data-tool=filter]');
@@ -413,6 +413,7 @@ async function stopFilterRow(page: Page, column: string): Promise<boolean | 'rem
     return false;
   }
   await stop.click();
+  pressed?.(await pageNow(page));
   // wait: to convert (the menu closed, the filter row gone)
   await page.waitForTimeout(300);
   if (await page.$('[data-menu]')) await page.keyboard.press('Escape');
@@ -732,7 +733,8 @@ async function filtersScenario(run: Run): Promise<void> {
     // on the shown view, with nothing else building, the shared index of
     // both lands in about a second.
     let last = 0;
-    const first = await stopFilterRow(page, 'H');
+    let pressed = 0;
+    const first = await stopFilterRow(page, 'H', (at) => (pressed = at));
     if (first === true) last = await pageNow(page);
     // Its index landed first: the click removed it (its own step's reply
     // kept), and the landing's first page, drawn short by design, is in
@@ -762,6 +764,9 @@ async function filtersScenario(run: Run): Promise<void> {
     else if (second === 'removed') run.skip(`${what}: the second's Stop`, 'its index landed before it, the click removing it', first === true);
     else run.skip(`${what}: the second's Stop`, `no row of it says Stop (${await filterCount(page)} filter(s) on the view)${first === true ? '' : ", as the first's skip left it"}`, first === true);
     // To the last Stop: a filter left to land draws its first page short.
+    // The second in before its own Stop may have landed any time after the
+    // first's press, so the frames are read to that press.
+    if (first === true && !second) last = pressed;
     if (last && first !== 'removed' && second !== 'removed') await kept(run, what, full, from, last);
     await idle(page);
     await command(page, 'clear all');

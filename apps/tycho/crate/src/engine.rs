@@ -15,13 +15,23 @@ const DIRECTORY: &str = "tycho";
 /// (`docs/DECISIONS.md`, "The engine's plugins", 2026-12-20).
 pub const JSON_LOAD_SQL: &str = "LOAD json";
 
+/// A table compressed as the write that made it commits. From DuckDB 2.0
+/// on, a table in a `(COMPRESS)` database is compressed only at a
+/// checkpoint, and a commit makes one only past this size, 16 MiB unless
+/// set: a small file's tables, or a load's last chunks, would stay several
+/// times their size. Global, since each query has a connection of its own,
+/// and before the lock, which refuses a `SET` (`docs/DECISIONS.md`,
+/// "Scope", 2026-12-27).
+pub const CHECKPOINT_THRESHOLD_SQL: &str = "SET GLOBAL checkpoint_threshold = '1KB'";
+
 /// Tycho's lockdown (`docs/DECISIONS.md`, "Engine and bridge"): what it
 /// can't send once the engine is locked goes first: the JSON extension's
-/// load, the CSV tables' database, and the view's (its filters' indexes,
-/// its sort's copy).
+/// load, the size a commit checkpoints at, the CSV tables' database, and
+/// the view's (its filters' indexes, its sort's copy).
 pub fn lockdown() -> Lockdown {
     Lockdown::new(DIRECTORY)
         .before(JSON_LOAD_SQL)
+        .before(CHECKPOINT_THRESHOLD_SQL)
         .before(crate::chunked::ATTACH_SQL)
         .before(crate::table::VIEW_ATTACH_SQL)
 }

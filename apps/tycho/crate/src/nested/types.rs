@@ -154,6 +154,9 @@ impl<'a> Reader<'a> {
                 Type::Map(Box::new(value)),
                 format!("MAP({key}, {value_text})"),
             )
+        } else if self.rest.starts_with("TUPLE(") {
+            // A struct whose fields have no names.
+            return None;
         } else {
             (self.leaf()?, "VARCHAR".into())
         };
@@ -359,6 +362,9 @@ mod tests {
             "STRUCT(INTEGER, INTEGER)",
             "STRUCT(TIMESTAMP WITH TIME ZONE)",
             "STRUCT(TIME WITH TIME ZONE[], INTEGER)",
+            "TUPLE(INTEGER, INTEGER)",
+            "TUPLE(TIMESTAMP WITH TIME ZONE)",
+            "TUPLE(INTEGER)[]",
             "STRUCT(a INTEGER",
             "STRUCT(a INTEGER) x",
             "STRUCT(\"a INTEGER)",

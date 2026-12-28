@@ -120,6 +120,10 @@ const CASES: &[Case] = &[
         files: &["names-case.jsonl"],
     },
     Case {
+        name: "an empty key",
+        files: &["names-empty.jsonl"],
+    },
+    Case {
         name: "words",
         files: &["words.jsonl"],
     },

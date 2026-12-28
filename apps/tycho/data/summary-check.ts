@@ -233,7 +233,7 @@ async function byHand(test: Case): Promise<Figures> {
   } else if (figures.kind === 'times') {
     const values = test.columns
       .filter((column) => isTime(column.type))
-      .map(({ name }) => `SELECT epoch_us(CAST(${quote(name)} AS TIMESTAMP)) AS us FROM ${r} WHERE isfinite(CAST(${quote(name)} AS TIMESTAMP))`)
+      .map(({ name }) => `SELECT epoch_us(${quote(name)}) AS us FROM ${r} WHERE isfinite(CAST(${quote(name)} AS TIMESTAMP))`)
       .join(' UNION ALL ');
     const [row] = await textRows(`(SELECT min(us), max(us) FROM (${values}))`);
     figures.earliest = row?.[0] ?? null;

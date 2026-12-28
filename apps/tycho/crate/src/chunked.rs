@@ -478,11 +478,11 @@ pub fn created_rows(result: &QueryResult) -> Result<u64, String> {
 pub use seiza_duckdb::sql::MEMORY_SQL;
 
 /// How much memory DuckDB may hold before a load stops: 1.5 GiB.
-/// Set under the ~2.1 GiB where DuckDB-Wasm 1.32.0 (memory limit 3.1 GiB)
-/// stopped storing rows without saying so (an 8.6 GB CSV lost 57 chunks):
-/// each chunk is a file, and an open past 2 GiB of heap read it as empty.
-/// The engine now keeps such an open whole or fails it (its `CLAUDE.md`,
-/// the gotchas); whether the budget moves is a question of its own
+/// Set under the ~2.1 GiB where DuckDB-Wasm, before DuckDB 2.0 (memory
+/// limit 3.1 GiB), stopped storing rows without saying so (an 8.6 GB CSV
+/// lost 57 chunks): each chunk is a file, and an open past 2 GiB of heap
+/// read it as empty. It opens one whole now (the engine's `CLAUDE.md`, the
+/// gotchas); whether the budget moves is a question of its own
 /// (`PLAN.md`, "Open questions"). The asteroid CSV takes 0.28 bytes of
 /// memory per byte of file, so 1.5 GiB holds ~5.4 GB of it; a CSV that
 /// compresses worse stops sooner.

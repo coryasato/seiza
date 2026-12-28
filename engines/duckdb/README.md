@@ -95,7 +95,7 @@ Nothing in the core needs cross-origin isolation; every seiza host is (COOP/COEP
 | *(base)* | The client, its status and events, the Arrow reader, and the SQL helpers | +12.3 KiB when first built, with Tycho's bridge self-test (arrow-rs would have added 127 KiB more) | [Tycho's 2026-09-23 note](../../apps/tycho/perf/results/2026-09-23-m2.md) |
 | `tall-table` | A `seiza-tall-table` source: query results as pages, Parquet files read a page at a time, their summary | — | [Tycho's results](../../apps/tycho/perf/results/) |
 
-The JS side loads after first paint and costs no first-paint bytes: the engine chunk (39.1 KiB br; Tycho's plugins are a chunk of their own beside it, 5.6 KiB br), DuckDB's worker (158 KiB), its wasm (5.5 MiB), and the Parquet extension (543 KiB), each at brotli 11.
+The JS side loads after first paint and costs no first-paint bytes: the engine chunk (39.1 KiB br; Tycho's plugins are a chunk of their own beside it, 4.4 KiB br), DuckDB's worker (158 KiB), its wasm (5.5 MiB), and the Parquet extension (543 KiB), each at brotli 11.
 
 ## Limits
 

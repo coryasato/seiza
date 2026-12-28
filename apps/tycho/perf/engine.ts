@@ -2,7 +2,7 @@
 // (`engines/duckdb/CLAUDE.md`, "Tests"): its self-test, the two ways it goes
 // down, and Retry after each; and its start gone silent. Every run has `?selftest`, which runs once the
 // engine's lockdown settles, after each Ready: so the self-test runs again
-// after every Retry. Eleven runs a browser:
+// after every Retry. Twelve runs a browser:
 //
 // 1. Self-test: `__tychoSelftest` passes (SELECT 42, every type the table
 //    shows, cancel within 200 ms and a query after it), after the lock.
@@ -46,6 +46,10 @@
 //    the sample waits on and opens at the next Retry. `unlisted`, no answer
 //    held: DuckDB's first call after opening never sent, its wasm missing
 //    from the worker's timeline, and the line is said all the same.
+// 7. Unable: a browser without wasm exceptions, which no DuckDB-Wasm bundle
+//    runs in (the feature taken away before the page loads). The status bar
+//    says the engine's words, and neither it nor the first screen offers a
+//    Retry, which can't help.
 //
 // A check never stops the engine through `__tychoBridge.stop()`: the bridge
 // forgets a stopped engine at the refusal its caller hears, so Rust would
@@ -580,6 +584,41 @@ async function keptRun(page: Page, holding?: Holding): Promise<Outcome[]> {
   return outcomes;
 }
 
+/** The engine's words in a browser without wasm exceptions
+ *  (`engines/duckdb/web/src/engine.ts`), which the app tells from every
+ *  other failed load's (`crate/src/frame.rs`, `unable`). */
+const UNABLE = "This browser can't run DuckDB: it has no WebAssembly exception handling";
+/** The module DuckDB-Wasm tries wasm exceptions with, no longer valid;
+ *  every other is as it was. The engine's own gate takes them away so too
+ *  (`engines/duckdb/checks/engine.ts`, `takeExceptions`). */
+function withoutExceptions() {
+  const g = globalThis as { __checkExceptionsAsked?: number };
+  const probe = [0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 10, 8, 1, 6, 0, 6, 64, 25, 11, 11];
+  g.__checkExceptionsAsked = 0;
+  const validate = WebAssembly.validate.bind(WebAssembly);
+  WebAssembly.validate = (source, ...rest) => {
+    const bytes = ArrayBuffer.isView(source) ? new Uint8Array(source.buffer, source.byteOffset, source.byteLength) : new Uint8Array(source);
+    if (bytes.length !== probe.length || !probe.every((byte, at) => bytes[at] === byte)) return validate(source, ...rest);
+    g.__checkExceptionsAsked = (g.__checkExceptionsAsked ?? 0) + 1;
+    return false;
+  };
+}
+
+async function unableRun(page: Page): Promise<Outcome[]> {
+  await waitWorkbench(page, "w.engine === 'failed'");
+  const line = page.locator('#first [data-first-line]');
+  await line.waitFor({ state: 'visible', timeout: TIMEOUT });
+  const asked = await page.evaluate(() => (globalThis as { __checkExceptionsAsked?: number }).__checkExceptionsAsked ?? 0);
+  const footer = await footerText(page);
+  const said = (await line.innerText()).replace(/\s+/g, ' ').trim();
+  const retries = await page.locator('[data-action=retry]').count();
+  return [
+    { what: "the status bar says the engine's words", ok: asked > 0 && footer === UNABLE, detail: `asked ${asked} time(s); "${footer}"` },
+    { what: 'the first screen says a newer browser can', ok: said === `${UNABLE}. A newer browser can.`, detail: `"${said}"` },
+    { what: 'no Retry is offered', ok: retries === 0, detail: `${retries} Retry` },
+  ];
+}
+
 /** A run that holds no answer, for the lowered wait alone. */
 const NOTHING = /^$/;
 const PARQUET = /\/parquet\.duckdb_extension\.wasm/;
@@ -603,6 +642,7 @@ const RUNS: { name: string; run: (page: Page, holding?: Holding) => Promise<Outc
   { name: 'slow', run: slowRun, hold: PARQUET },
   { name: 'kept', run: keptRun, hold: JSON_EXTENSION },
   { name: 'unlisted', run: unlistedRun, hold: NOTHING, before: async (context) => void (await context.addInitScript(unlisted)) },
+  { name: 'unable', run: unableRun, before: async (context) => void (await context.addInitScript(withoutExceptions)) },
 ];
 
 let failures = 0;

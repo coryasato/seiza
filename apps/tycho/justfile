@@ -15,11 +15,11 @@ dev: (wasm "debug") extensions
 # Release wasm (+ wasm-opt), Vite build, then report asset sizes, and the
 # page's weight before first paint (the document, the entry JS, the frame's
 # stylesheet, the app wasm, the UI font; reported, not gated). React loads
-# after the first frame and isn't in it. DuckDB's wasm bundles are over
-# Cloudflare's 25 MiB asset limit; they go to R2.
+# after the first frame and isn't in it. DuckDB's wasm is over
+# Cloudflare's 25 MiB asset limit; it goes to R2.
 build: (wasm "release") extensions
     npm run build --workspace @seiza/tycho-web
-    node {{root}}/shared-web/scripts/asset-sizes.ts {{web}}/dist --r2 duckdb-eh --r2 duckdb-mvp --first-paint index.html --first-paint assets/index- --first-paint assets/frame- --first-paint tycho_bg --first-paint IBMPlexSans-Regular
+    node {{root}}/shared-web/scripts/asset-sizes.ts {{web}}/dist --r2 duckdb-base --first-paint index.html --first-paint assets/index- --first-paint assets/frame- --first-paint tycho_bg --first-paint IBMPlexSans-Regular
 
 # Serve the release build with the same headers.
 preview:
@@ -168,7 +168,7 @@ data-deps:
 
 # The Worker's checks: its unit tests (fakes of the build and the bucket; the policy's texts),
 # then against `wrangler dev` on the release build (`just tycho build`
-# first), its local R2 filled with the build's two DuckDB wasm bundles: each
+# first), its local R2 filled with the build's DuckDB wasm:
 # served whole, byte for byte, with its headers; /data/* a 404; the page in
 # each state by the switch's cookie, and the switch's endpoints; the
 # instructions' two files at their paths, and a path beside them a 404.
@@ -303,8 +303,9 @@ lockdown url="http://localhost:5173/":
 
 # The engine end to end in Chromium, Firefox, and WebKit: its self-test,
 # the engine's chunk refused, its worker stopped under an open file, its
-# start gone silent (an extension's answer held), and Retry after each (the lock reported again, the self-test passing again, a
-# file opening). Against the dev server by default; pass the preview's URL
+# start gone silent (an extension's answer held), and Retry after each (the
+# lock reported again, the self-test passing again, a file opening); and a
+# browser without wasm exceptions, told so with no Retry. Against the dev server by default; pass the preview's URL
 # for the release build; --only names browsers, --runs the runs.
 engine url="http://localhost:5173/" *args:
     node {{app_dir}}/perf/engine.ts {{url}} {{args}}
@@ -319,11 +320,8 @@ recovery url="http://localhost:5173/" *args:
 
 # A file opened past 2 GiB of DuckDB's heap: with a 2.3 GiB table held and
 # after it's dropped, a CSV and a Parquet file each read whole five times
-# (the wrapper around DuckDB-Wasm's openFile, Tycho's plugin of the engine:
-# web/src/engine/open-file.ts). Chromium by default;
-# --only names browsers; --without wrapper|patch is the control (wrapper:
-# a read past 2 GiB short, the fault shown; patch: the guard alone, every
-# read past 2 GiB a failed open).
+# (before DuckDB 2.0 such a file opened as 0 bytes). Chromium by default;
+# --only names browsers.
 # Run after a DuckDB-Wasm bump. Against the dev server by default; pass the
 # preview's URL for the release build.
 heap url="http://localhost:5173/" *args:

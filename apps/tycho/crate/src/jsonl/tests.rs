@@ -170,6 +170,10 @@ fn each_sniffed_type_is_read_as_it_is_stored() {
     // Read as text and cast: a fixed read drops a later value's offset, a
     // date's time, a time of day's offset.
     assert_eq!(of("TIMESTAMP", true, false), pair("TIMESTAMP", Read::Time));
+    assert_eq!(
+        of("TIMESTAMP WITH TIME ZONE", true, false),
+        pair("TIMESTAMP", Read::Time)
+    );
     assert_eq!(of("DATE", true, false), pair("DATE", Read::Date));
     assert_eq!(of("TIME", true, false), pair("TIME", Read::Clock));
     // A nested key kept as the file's own JSON, whatever DuckDB typed it.
@@ -191,6 +195,7 @@ fn each_sniffed_type_is_read_as_it_is_stored() {
     // none, a key typed when one comes.
     assert_eq!(of("JSON", true, false), pair("JSON", Read::Mixed));
     assert_eq!(of("JSON", false, false), pair("JSON", Read::Pending));
+    assert_eq!(of("\"NULL\"", false, false), pair("JSON", Read::Pending));
     // Text whose every value is an ISO time.
     assert_eq!(of("VARCHAR", true, true), pair("TIMESTAMP", Read::Time));
 }
@@ -648,7 +653,7 @@ fn a_misfit_duckdb_names_no_column_of_is_found_by_the_chunks_sniff() {
 
 #[test]
 fn duckdbs_refusals_in_words() {
-    // Each message as native DuckDB 1.4.5 writes it.
+    // Each message as native DuckDB writes it, 1.4.5 and 2.0.1 alike.
     let records = "Binder Error: json_read expected records, but got non-record JSON instead.\n Try setting records='auto' or records='false'.\n\nLINE 1: …";
     assert_eq!(refused(records), Refused::NotLines);
     let pretty = "Invalid Input Error: Malformed JSON in file \"pretty.json\", at byte 2 in line 2: unexpected end of data. Try auto-detecting the JSON format";
@@ -1210,6 +1215,35 @@ mod loaded {
             run(b"{\"Name\":\"a\",\"name\":\"b\"}", twins),
             "evals.jsonl has keys that differ only by their case: \"Name\", \"name\". Tycho can't show both."
         );
+    }
+
+    #[test]
+    fn an_empty_key_is_named_where_the_sniff_takes_its_lines_for_no_records() {
+        let run = |sniffed: &str, keys: &[(&str, i64)]| {
+            let script = Script {
+                sniffs: VecDeque::from([refused(sniffed)]),
+                keys: VecDeque::from([keys_at(keys)]),
+                ..Script::default()
+            };
+            let (host, _) = fake(b"{\"a\":1,\"\":2}\n".to_vec(), script);
+            now(start(&host, 1, "evals.jsonl")).unwrap_err().to_string()
+        };
+        let no_records =
+            "Binder Error: json_read expected records, but got non-record JSON instead.";
+        assert_eq!(
+            run(no_records, &[("a", 0), ("", 0)]),
+            "evals.jsonl has a key that is empty. Tycho can't show it as a column."
+        );
+        // No empty key, and another refusal beside one: DuckDB's own.
+        assert_eq!(
+            run(no_records, &[("a", 0)]),
+            "evals.jsonl isn't JSONL. Some of its lines aren't objects. Tycho reads JSONL: one object on each line."
+        );
+        let long = run(
+            "Invalid Input Error: \"maximum_object_size\" of 16777216 bytes exceeded while reading file \"f\" (>33554428 bytes).",
+            &[("a", 0), ("", 0)],
+        );
+        assert!(long.contains(LONGEST_LINE), "{long}");
     }
 
     /// A load past its first chunk, of `script`'s answers after the first.

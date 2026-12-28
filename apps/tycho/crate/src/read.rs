@@ -1786,7 +1786,7 @@ impl Reading {
     /// error. A date written year first is cast, so an infinite one, one
     /// before year 1, and one past 9999 are themselves; a date or a time in
     /// another format is `strptime`'s, but for the words it reads as 1900; a
-    /// zoned time `read_csv` can't read, NULL to it, is a misfit.
+    /// zoned time that can't be read is a misfit.
     fn typed(&self, column: &ColumnInfo) -> String {
         let name = quote_identifier(&column.name);
         let data_type = column.data_type.as_str();

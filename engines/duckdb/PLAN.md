@@ -13,7 +13,7 @@ What's next for the DuckDB engine: the active milestone's "done when" checks, th
 | Milestone | Title | Status |
 |---|---|---|
 | M1 | The DuckDB upgrade, researched: which version, what it changes, and take it or wait | Done 2026-12-27: taken, 1.33.1-dev136.0 ([`docs/milestones.md`](docs/milestones.md)) |
-| M2 | The upgrade, taken | **Active**: Parts A and B done 2026-12-27; Part C next |
+| M2 | The upgrade, taken | **Active**: Parts A, B, and C done 2026-12-27; Part D next |
 
 **Closing a milestone:** every "done when" check passes, `just duckdb check` among them if the core changed; new decisions are in `docs/DECISIONS.md` (one that binds every app in the root's, "Toolchain and build"); a `docs/LESSONS.md` entry is written; and the spec and evidence move from here to the end of `docs/milestones.md`, leaving one row above. **M2 closes with the core's part and Tycho's "The DuckDB upgrade" section ticked,** and the observatory's contenders building and linting on it, their changed bytes a line in its drift note. The observatory's and Kirkwood's own sections are theirs to tick as they catch up, and neither app deploys on the new DuckDB before it has.
 
@@ -34,7 +34,7 @@ DuckDB-Wasm **1.32.0 → 1.33.1-dev136.0** (DuckDB 1.4.3 → 2.0.1) in the core 
 | C | Tycho working on it | Tycho's |
 | D | Tycho's figures measured again; then every check on the final build, the deploy, the close | Tycho's |
 
-**Between B and C Tycho isn't expected to work:** its `open-file` plugin was written for the old runtime, and its checks name the old bundles. No check of Part B needs it to, and it isn't deployed.
+**Tycho works on it since Part C,** and isn't deployed on it until Part D.
 
 ### Part B: the core (one session)
 

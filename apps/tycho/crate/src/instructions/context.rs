@@ -418,7 +418,7 @@ pub fn column_word(info: &ColumnInfo) -> &'static str {
     use crate::nested::Shape;
 
     match Shape::of(&info.data_type) {
-        None => type_word(info),
+        None | Some(Shape::Geometry) => type_word(info),
         Some(Shape::List) => "list",
         Some(Shape::Object) => "object",
         Some(Shape::Union | Shape::Json) => "json",

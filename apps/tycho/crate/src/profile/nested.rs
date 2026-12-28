@@ -152,7 +152,7 @@ fn form(column: &ColumnInfo, grouped: bool) -> Form {
         Some(Holds::Object) => {
             types::struct_keys(&column.data_type).map_or(Form::Text, Form::Fields)
         }
-        Some(Holds::Union) | None => Form::Text,
+        Some(Holds::Union | Holds::Geometry) | None => Form::Text,
     }
 }
 

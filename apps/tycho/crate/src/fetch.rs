@@ -6,7 +6,7 @@
 //! this.
 //!
 //! It reads the file's footer by row group and column chunk ([`Layout`],
-//! [`layout_sql`]) and models DuckDB-Wasm 1.32.0's read-ahead
+//! [`layout_sql`]) and models DuckDB-Wasm's read-ahead
 //! (`engines/duckdb/CLAUDE.md`, "Every page read costs at least ~1.39 MB"
 //! and "A query over a URL's file reads each column it names whole"):
 //!

@@ -510,12 +510,12 @@ const ZEROS = /^0[0-9]/;
 const LONG = ['9223372036854775808'];
 // The other types, each with the values the guard reads otherwise on
 // purpose, by hand: `read_csv` reads the words as 1900-01-01 under a format,
-// refuses the odd dates, and makes a zoned time it can't read NULL.
+// and refuses the odd dates.
 const TIMES = ['2025-01-31 10:00:00', '2025-01-31T10:00:00', '2025-01-31T10:00:00Z', '2025-01-31 10:00:00+02', '2025-01-31 10:00:00+02:30', '2025-01-31', '2025-01-31 10:00', '2025-01-31 10', '2025-01-31 10:00:00x', ' 2025-01-31 10:00:00 ', '2025-01-31 10:00:00.5', '2025-01-31 10:00:00.123456789', '2025/01/31 10:00:00', '2025-1-3 1:02:03', 'infinity', '-infinity', 'epoch', '0044-03-15 (BC) 10:00:00', '12026-01-01 10:00:00', 'x', '2025-01-31 25:00:00', '2025-01-31 24:00:00'];
 const TYPED: Record<string, { values: string[]; otherwise: Record<string, string> }> = {
   'DATE, year first': {
     values: ['2025-01-31', '2025-1-3', '2025-01-31 10:00:00', '2025-01-31T10:00', '2025-01-31x', '2025/01/31', ' 2025-01-31 ', '25-01-31', '0025-01-31', '2025-02-29', 'inf', '-2025-01-31', 'x', 'infinity', '-infinity', 'INFINITY', 'epoch', '12026-01-01', '0044-03-15 (BC)'],
-    otherwise: { infinity: 'read infinity', '-infinity': 'read -infinity', INFINITY: 'read infinity', epoch: 'refused', '12026-01-01': 'read 12026-01-01', '0044-03-15 (BC)': 'read 0044-03-15 (BC)' },
+    otherwise: { epoch: 'refused', '12026-01-01': 'read 12026-01-01', '0044-03-15 (BC)': 'read 0044-03-15 (BC)' },
   },
   'DATE, day first': {
     values: ['31/01/2025', '1/2/2025', '31/01/2025 10:00:00', ' 31/01/2025 ', '01/31/2025', '31/01/25', '31/1/12026', '29/02/2025', '2025-01-31', 'x', 'infinity', '-infinity', 'epoch'],
@@ -526,7 +526,7 @@ const TYPED: Record<string, { values: string[]; otherwise: Record<string, string
     values: ['31/01/2025 10:00:00', '1/2/2025 1:2:3', '31/01/2025', '31/01/2025 10:00:00.5', ' 31/01/2025 10:00:00 ', '01/31/2025 10:00:00', 'x', 'infinity', '-infinity', 'epoch'],
     otherwise: { infinity: 'refused', '-infinity': 'refused', epoch: 'refused' },
   },
-  'TIMESTAMP WITH TIME ZONE': { values: TIMES, otherwise: { '2025-01-31 10': 'refused', '2025-01-31 10:00:00x': 'refused', x: 'refused', '2025-01-31 25:00:00': 'refused' } },
+  'TIMESTAMP WITH TIME ZONE': { values: TIMES, otherwise: {} },
   TIME: { values: ['10:00:00', '1:02:03', '10:00', '10:00:00.5', '24:00:00', '25:00:00', '10:00:00x', ' 10:00:00 ', '10:00:00+02'], otherwise: {} },
   BOOLEAN: { values: ['true', 'false', 'TRUE', 't', 'f', '1', '0', 'yes', 'no', 'y', 'n', ' true', 'true ', 'x', 'T', 'on'], otherwise: {} },
 };

@@ -94,7 +94,10 @@ type Wait = 'readers' | 'writes' | 'lane';
  * ends. Natively the checkpoint waits for the reader's thread; DuckDB-Wasm
  * has one thread, and a reader paused between its slices never gets it back,
  * so the checkpoint spins for good and the worker with it (Tycho's
- * `docs/DECISIONS.md`, "The engine's plugins", 2026-12-02). So a write starts, and runs each next
+ * `docs/DECISIONS.md`, "The engine's plugins", 2026-12-02). Found on
+ * DuckDB 1.4; not seen on 2.0, 10 times of 10 beside a paused reader, and
+ * the rule stays (the engine's `docs/DECISIONS.md`, "Engine and bridge",
+ * 2026-12-27). So a write starts, and runs each next
  * slice, only while no other started query mentions its database (any query,
  * for a write that names none): another write there included, so writes to
  * one database don't overlap. Reads never wait for a write.

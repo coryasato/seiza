@@ -1665,7 +1665,7 @@ try {
         for (const name of BROWSERS) {
           for (const how of ['setOffline', 'the server gone'] as const) {
             await offlineAfter(ENGINES[name]!, name, origin, how, rows);
-            await offlineDuring(ENGINES[name]!, name, origin, how, "DuckDB's wasm", /\/assets\/duckdb-(eh|mvp)-[\w-]+\.wasm$/, rows);
+            await offlineDuring(ENGINES[name]!, name, origin, how, "DuckDB's wasm", /\/assets\/duckdb-base-[\w-]+\.wasm$/, rows);
           }
           await offlineDuring(ENGINES[name]!, name, origin, 'the server gone', 'everything after the first frame', /\/assets\/(engine-|duckdb-|hydrate-)|\.woff2$|\/duckdb-ext\//, rows);
         }

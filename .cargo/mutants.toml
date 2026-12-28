@@ -19,6 +19,12 @@ exclude_re = [
     # Built for the wasm alone, so no native test runs it: `just tycho
     # engine` reads its marks, its self-test, and its panel's steps.
     'engine\.rs:.* replace web::on_event with \(\)$',
+    # Built for the wasm alone too: `just tycho remote --only damaged` holds
+    # it, whose damaged file is registered again twice and no more (always
+    # true, it goes on), and again after a filter's build is refused (always
+    # false, it doesn't).
+    'sources\.rs:.* in web::ReadCounter::refused$',
+    'sources\.rs:.* replace web::ReadCounter::refused -> bool with (true|false)$',
     # Past the `COPY`, the bytes read are said only as a stored file is
     # saved to the one picked (`Machine::save`): a file built in DuckDB's
     # memory has none stored, so nothing reads what this would keep.
@@ -29,11 +35,11 @@ exclude_re = [
     'filter\.rs:1080:32: replace > with >= in time_literal$',
     # No week crosses between 1 BC and AD 1, which begins on a Monday: a BC
     # date's week-year is never 1.
-    'group\.rs:234:48: replace < with <= in Period::label$',
+    'group\.rs:259:48: replace < with <= in Period::label$',
     # Nor is another year's date in a week of 1 BC's, the year 0: 2 BC ends
     # on a Friday, in its own last week. A week-year of 0 is its date's own
     # year, written as the date's is.
-    'group\.rs:237:45: replace < with <= in Period::label$',
+    'group\.rs:262:45: replace < with <= in Period::label$',
     # A view whose task failed holds no pending entry (`Machine::plan`
     # settles them all), so a search of none finds none whatever it asks.
     'rows\.rs:1690:62: replace == with != in Machine::reread$',

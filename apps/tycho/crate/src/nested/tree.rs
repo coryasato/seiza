@@ -25,6 +25,7 @@ use seiza_duckdb::arrow::{QueryResult, Value as Cell};
 use seiza_duckdb::sql::{ColumnInfo, name_starts, quote_identifier};
 use serde::{Deserialize, Serialize};
 
+use super::Shape;
 use super::types::{self, Type};
 use crate::dataset::format_count;
 
@@ -56,6 +57,13 @@ fn json_sql(column: &ColumnInfo) -> Option<String> {
     }
     if column.data_type == "JSON" {
         return Some(format!("CAST({name} AS VARCHAR)"));
+    }
+    if super::variant(&column.data_type) {
+        return Some(format!("CAST(to_json({name}) AS VARCHAR)"));
+    }
+    // A shape is its text, with no parts to open.
+    if Shape::of(&column.data_type) == Some(Shape::Geometry) {
+        return None;
     }
     let (_, text) = types::read(&column.data_type)?;
     Some(format!("CAST(to_json(CAST({name} AS {text})) AS VARCHAR)"))
@@ -173,7 +181,7 @@ pub fn read(columns: &[ColumnInfo], result: &QueryResult) -> Option<HashMap<usiz
 impl Held {
     /// A value of `data_type` from its JSON.
     fn of(data_type: &str, json: String) -> Self {
-        let kind = if data_type == "JSON" {
+        let kind = if data_type == "JSON" || super::variant(data_type) {
             None
         } else {
             match types::read(data_type) {
@@ -945,10 +953,23 @@ mod tests {
         );
         assert_eq!(row_sql(&columns[..1], "SELECT * FROM t"), None);
         assert_eq!(row_sql(&[], "SELECT * FROM t"), None);
-        // Every type a file or a JSON Lines key gives has one.
+        // Every type a file or a JSON Lines key gives has one, but a shape.
         for data_type in crate::nested::TYPES {
-            assert!(json_sql(&ColumnInfo::new("v", *data_type)).is_some());
+            assert_eq!(
+                json_sql(&ColumnInfo::new("v", *data_type)).is_some(),
+                !data_type.starts_with("GEOMETRY"),
+                "{data_type}"
+            );
         }
+        // A `VARIANT` says its own type, so its JSON is asked of it whole.
+        assert_eq!(
+            json_sql(&ColumnInfo::new("v", "VARIANT")).unwrap(),
+            "CAST(to_json(\"v\") AS VARCHAR)"
+        );
+        assert_eq!(
+            Held::of("VARIANT", "{\"a\":1}".into()),
+            Held::of("JSON", "{\"a\":1}".into())
+        );
     }
 
     #[test]

@@ -1165,12 +1165,30 @@ pub struct Line {
     pub error: bool,
 }
 
+/// What the engine's words start with where no start can succeed: a browser
+/// that lacks what DuckDB's wasm needs (`engines/duckdb/web/src/engine.ts`,
+/// `NO_WASM_EXCEPTIONS`; held to it by `perf/engine.ts`'s `unable`).
+const UNABLE: &str = "This browser can't run DuckDB";
+
+/// Whether `message`, a failed start's, is one a Retry can't help.
+pub fn unable(message: &str) -> bool {
+    message.starts_with(UNABLE)
+}
+
 impl EngineView {
+    /// The engine's state in words, with Retry where one can help.
     pub fn of(status: &seiza_duckdb::EngineStatus) -> Self {
         use seiza_duckdb::EngineStatus;
         let (state, text) = match status {
             EngineStatus::Loading => ("loading", "Loading DuckDB"),
             EngineStatus::Ready { .. } => ("ready", "DuckDB ready"),
+            EngineStatus::Failed(message) if unable(message) => {
+                return Self {
+                    state: "failed",
+                    text: message.to_string(),
+                    retry: false,
+                };
+            }
             EngineStatus::Failed(_) => ("failed", "DuckDB didn't load"),
             EngineStatus::Stopped(_) => ("stopped", "DuckDB stopped"),
         };
@@ -3385,8 +3403,22 @@ mod tests {
             "ready"
         );
         assert_eq!(
-            EngineView::of(&EngineStatus::Failed("x".into())).state,
-            "failed"
+            EngineView::of(&EngineStatus::Failed("x".into())),
+            EngineView {
+                state: "failed",
+                text: "DuckDB didn't load".into(),
+                retry: true
+            }
+        );
+        // The engine's own words, and no Retry, where none can help.
+        let unable = "This browser can't run DuckDB: it has no WebAssembly exception handling";
+        assert_eq!(
+            EngineView::of(&EngineStatus::Failed(unable.into())),
+            EngineView {
+                state: "failed",
+                text: unable.into(),
+                retry: false
+            }
         );
     }
 }

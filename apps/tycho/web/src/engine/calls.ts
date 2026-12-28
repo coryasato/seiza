@@ -27,8 +27,8 @@ export interface FileInfo {
   size: number;
   /** A URL's facts; null for any other source. */
   remote: RemoteFacts | null;
-  /** Bytes DuckDB has read from it so far, live: a shared counter its
-   *  worker adds to (read with `Atomics.load`). Null for a storage's file,
+  /** Bytes DuckDB has read from it so far, and its reads refused, live: a
+   *  shared counter its worker adds to (read with `Atomics.load`). Null for a storage's file,
    *  or without cross-origin isolation. */
   bytesRead: BigInt64Array | null;
 }

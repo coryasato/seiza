@@ -1,5 +1,5 @@
-// Checks the Worker's R2 half end to end: DuckDB's oversize wasm bundles
-// come from the bucket whole (GET and HEAD), byte for byte web/dist's, with
+// Checks the Worker's R2 half end to end: DuckDB's oversize wasm
+// comes from the bucket whole (GET and HEAD), byte for byte web/dist's, with
 // their type, the isolation headers and the connection policy with the
 // headers beside it (`src/policy.ts`: the rest's text, in web/dist/_headers
 // too; the page's in its state), and `immutable`; a missing asset and anything
@@ -117,7 +117,7 @@ export async function checkBundles(origin: string, dist: string): Promise<string
     if (!ok) failures.push(`${name}: ${detail}`);
   };
   const oversize = oversizeAssets(dist);
-  expect('web/dist', oversize.length === 2, `${oversize.length} files over the asset limit (${oversize.join(', ')}), expected DuckDB's two wasm bundles: run \`just tycho build\``);
+  expect('web/dist', oversize.length === 1, `${oversize.length} files over the asset limit (${oversize.join(', ')}), expected DuckDB's wasm alone: run \`just tycho build\``);
   for (const path of oversize) {
     const local = readFileSync(join(dist, path));
     // A `.br` beside a bundle (a deploy's, `--dry-run` included) would be
@@ -360,7 +360,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       console.error(`FAIL\n${failures.map((failure) => `  ${failure}`).join('\n')}`);
       process.exitCode = 1;
     } else {
-      console.log(`PASS: ${given ? 'the deployed build' : 'the bundles from the local bucket, the switch, and the instructions'}`);
+      console.log(`PASS: ${given ? 'the deployed build' : 'DuckDB\'s wasm from the local bucket, the switch, and the instructions'}`);
     }
   } finally {
     await worker?.close();

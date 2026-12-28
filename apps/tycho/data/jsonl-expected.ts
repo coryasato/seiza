@@ -179,6 +179,9 @@ export const EXPECTED: Record<string, Expected> = {
     refused: 'names-case.jsonl has keys that differ only by their case:',
     says: ['"Name"', '"name"', '"NAME"', "Tycho can't show them all"],
   },
+  'an empty key': {
+    refused: "names-empty.jsonl has a key that is empty. Tycho can't show it as a column.",
+  },
   // "NaN", "Infinity", and "-Infinity", spelled so, are numbers beside
   // decimals and alone (`peak`, `only_nan`); beside whole numbers they leave
   // the column as JSON, every digit kept (`whole`, `huge`), as "nan", "inf",

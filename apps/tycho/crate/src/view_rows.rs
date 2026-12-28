@@ -30,11 +30,11 @@
 //! could land on a table of the same name in the next engine.
 //!
 //! Every index or copy is checked against the count it was built from, so
-//! a short one fails, never "no rows": DuckDB-Wasm 1.32.0 alone opens a file
-//! past 2 GiB of heap as empty, and a `CREATE TABLE … AS` over it stores
-//! nothing and says nothing. Tycho's plugin now keeps such an open whole or
-//! fails it (`web/src/engine/open-file.ts`; the engine's `CLAUDE.md`, the
-//! gotchas); the count stays as a second guard.
+//! a short one fails, never "no rows": before DuckDB 2.0, DuckDB-Wasm
+//! opened a file past 2 GiB of heap as empty, and a `CREATE TABLE … AS`
+//! over it stored nothing and said nothing (the engine's `CLAUDE.md`, the
+//! gotchas). It opens such a file whole now (`perf/heap.ts`); the count
+//! stays, against any build that stores less than it read.
 
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
@@ -1670,10 +1670,11 @@ const CHECKPOINT_TRIES: usize = 3;
 /// Checkpoints `database` once a build in it has answered, so its tables
 /// are stored compressed and a dropped table's memory is given back before
 /// the build's turn ends. DuckDB checkpoints as a `CREATE TABLE … AS`
-/// commits, except when a `DROP TABLE` of a table there committed while it
-/// ran: the build then stays uncompressed (~6× the memory) and the dropped
-/// table held, until the next checkpoint (the engine's `CLAUDE.md`,
-/// "DuckDB-Wasm 1.32.0 gotchas"). With nothing to write it costs a few
+/// commits (from 2.0 on, because the lockdown sets
+/// `engine::CHECKPOINT_THRESHOLD_SQL`), except when a `DROP TABLE` of a
+/// table there committed while it ran: the build then stays uncompressed
+/// (~6× the memory) and the dropped table held, until the next checkpoint
+/// (the engine's `CLAUDE.md`, "DuckDB-Wasm gotchas"). With nothing to write it costs a few
 /// milliseconds; with a build to compress, seconds, so it's sent in the
 /// build's own lane (`background`: [`Runner::query_background`]). A refusal
 /// for a write in flight (another view's `DROP`) is sent again behind it; a

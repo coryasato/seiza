@@ -1,7 +1,7 @@
 // Starts the Worker under `wrangler dev` (local mode) on the release build
 // in web/dist, for check.ts. Its local R2 (Miniflare's, under
-// .wrangler/state/) is the bucket as production uses it: DuckDB's two wasm
-// bundles, which this puts there from the build, and nothing else.
+// .wrangler/state/) is the bucket as production uses it: DuckDB's
+// wasm, which this puts there from the build, and nothing else.
 
 import { execFileSync } from 'node:child_process';
 import { mkdirSync } from 'node:fs';

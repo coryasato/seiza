@@ -97,6 +97,11 @@
 //   tried again by itself; the file replaced on its host (a new date,
 //   another size) closed in its words with "Open it as it is now"; a host
 //   that gives no date read again and said.
+// - `damaged`: gcat with its first page header overwritten, dropped and
+//   from the host: the file opens, its rows fail in Thrift's words, and it
+//   is registered again twice and no more; then, from the host, a filter's
+//   build refused before the next page fails has it registered again; a
+//   screenshot of each, listed, since the rows' words are the canvas's.
 // - `stops`: DuckDB stopped under the file: unchanged (back, nothing
 //   said), changed (closed in the stop's words, offered), no date (back,
 //   said).
@@ -172,7 +177,7 @@
 // Against the release build (`just tycho preview`), whose server answers
 // the switch as the Worker does (`worker/src/switch.ts`).
 
-import { createReadStream, existsSync, mkdtempSync, readFileSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { gzipSync } from 'node:zlib';
@@ -350,11 +355,15 @@ await new Promise<void>((resolve) => server.listen(PORT, '127.0.0.1', resolve));
 type W = { state: string; name: string | null; rows: number | null; message: string | null; notice: string | null; engine: string; status: string | null; recovery: string };
 type CheckGlobal = {
   __tychoWorkbench?: W;
-  __tychoTable?: { rows: number; first: number; end: number; pending: number; selection: unknown };
+  __tychoTable?: { rows: number; first: number; end: number; pending: number; failed: number; selection: unknown };
   __tychoTableLayout?: { left: number; top: number; rowHeight: number; columns: { name: string; x: number; width: number; hidden?: boolean; icon?: unknown }[] };
   __tychoViews?: { views: unknown[]; tasks: unknown[] };
   __tychoBridge?: Record<string, (...args: unknown[]) => Promise<unknown>>;
   __checkHeld?: Map<string, string>;
+  /** Every name registered, in order, held still or not, and the words of
+   *  each query refused (`damaged`). */
+  __checkRegistered?: string[];
+  __checkRefusals?: string[];
   __checkWorkers?: Worker[];
   /** When a link's ask was drawn, and how long after it Allow's click
    *  landed (`links`). */
@@ -374,6 +383,8 @@ type CheckGlobal = {
 function instrument(): void {
   const g = globalThis as unknown as CheckGlobal;
   g.__checkHeld = new Map();
+  g.__checkRegistered = [];
+  g.__checkRefusals = [];
   let bridge: CheckGlobal['__tychoBridge'];
   Object.defineProperty(globalThis, '__tychoBridge', {
     configurable: true,
@@ -392,6 +403,7 @@ function instrument(): void {
         const answer = (await register(name, source)) as { name?: string } | undefined;
         const remote = typeof source === 'string' || (typeof source === 'object' && source !== null && 'url' in source);
         g.__checkHeld!.set(String(answer?.name ?? name), remote ? 'remote' : 'local');
+        g.__checkRegistered!.push(String(answer?.name ?? name));
         if (remote) g.__checkLastRemote = String(answer?.name ?? name);
         return answer;
       };
@@ -419,6 +431,7 @@ function instrument(): void {
           (g.__checkStale ??= []).push(text.slice(0, 160));
         const id = sent?.(Date.now(), text.slice(0, 240), reads, text.includes('file_row_number IN ('), text.includes('parquet_metadata('));
         const answer = query(sql, ...rest);
+        answer.catch((error: unknown) => g.__checkRefusals!.push(String(error)));
         void Promise.allSettled([answer, id]).then(([, id]) => id.status === 'fulfilled' && id.value !== undefined && done?.(id.value));
         // A `COPY`'s answer, or its failure at a stop, held back while the
         // check holds it (`notnow`), so an export's stop isn't answered.
@@ -1358,6 +1371,64 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await page.locator('[data-try-now]').click();
       w = await wbUntil(page, 'no date said', (w) => /gives no date/.test(w.notice ?? ''));
       say('no date: read again, and said', w.state === 'open' && w.notice === `${HOST} gives no date for x3.parquet, so Tycho couldn't check that it hasn't changed, and read it again as it is.`, w.notice);
+    },
+  },
+
+  damaged: {
+    async run({ page, say, browser }) {
+      fileOr('gcat.parquet');
+      // The first column's first page header, past the file's own mark: its
+      // footer reads, and no row of the first row group does.
+      const bytes = readFileSync(FILES['gcat.parquet']!);
+      bytes.fill(0xff, 4, 24);
+      BODIES['damaged.parquet'] = bytes;
+      const dir = mkdtempSync(join(tmpdir(), 'tycho-damaged-'));
+      const file = join(dir, 'damaged.parquet');
+      writeFileSync(file, bytes);
+      await turnOn(page);
+      for (const from of ['dropped', 'a URL'] as const) {
+        mode = 'up';
+        await go(page, BENCH);
+        if (from === 'dropped') {
+          await locked(page);
+          await dropFile(page, file);
+          await opened(page, 'damaged.parquet');
+        } else await openRemote(page, 'damaged.parquet');
+        const read = () =>
+          page.evaluate(() => {
+            const g = globalThis as unknown as CheckGlobal;
+            return { names: g.__checkRegistered!.filter((name) => name.endsWith('.parquet')), refusals: g.__checkRefusals!, table: g.__tychoTable };
+          });
+        // The name it opened under, then one at once and one 5 s later.
+        await page.waitForFunction(() => (globalThis as unknown as CheckGlobal).__checkRegistered!.filter((name) => name.endsWith('.parquet')).length >= 3, null, { timeout: 30_000 }).catch(() => {});
+        const twice = (await read()).names;
+        // wait: fixed, no third may come in this span: its window is 10 s
+        await page.waitForTimeout(14_000);
+        const { names, refusals, table } = await read();
+        say(`${from}: registered again twice and no more`, twice.length === 3 && names.length === 3, names);
+        // A read the table let go of (the file registered again under it)
+        // isn't a refusal.
+        const refused = refusals.filter((words) => !words.startsWith('AbortError: '));
+        const said = refused.filter((words) => /don't know what type:|TProtocolException|invalid TType/.test(words));
+        say('…each read refused in one of the three words the app reads', said.length >= 3 && said.length === refused.length, [...new Set(refused)]);
+        const w = (await workbench(page))!;
+        say('…the file open, its rows failed and none waiting', w.state === 'open' && w.engine === 'ready' && table!.failed > 0 && table!.pending === 0, { w, table });
+        await page.screenshot({ path: join(dir, `${browser}-${from === 'dropped' ? 'dropped' : 'url'}.png`) });
+        if (from === 'dropped') continue;
+        // A read refused to a query no table of rows sent, a filter's build:
+        // the next page's failure is then taken for the refusal's, and the
+        // file is registered again.
+        mode = 'down';
+        await command(page, 'filter inclination_deg > 90');
+        const built = await until('the build refused', async () => (await read()).refusals, (all) => all.some((words) => /Range request/.test(words)), 30_000).then(() => true, () => false);
+        await idle(page);
+        mode = 'up';
+        await page.locator('#table-slot canvas').first().hover();
+        await page.mouse.wheel(0, 60_000);
+        const again = await until('registered again', async () => (await read()).names, (all) => all.length > names.length, 30_000).catch(() => names);
+        say("a filter's build refused, then a page failed: registered again", built && again.length > names.length, { built, again, notice: await notice(page), refusals: (await read()).refusals.slice(refusals.length), status: (await workbench(page))?.status });
+      }
+      console.log(`           the rows' words are drawn on the canvas: ${dir}`);
     },
   },
 

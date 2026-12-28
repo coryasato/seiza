@@ -2777,3 +2777,17 @@ Results: no results note (Tycho records no measurements).
 - **A wait for a line can end on the line from before the press.** Firefox drew the new one a frame later, so the wait for the second silence ended on the first one's words. The check waits for "Starting DuckDB again…" between them.
 
 Results: no results note (Tycho records no measurements).
+
+## The DuckDB upgrade, part C: Tycho working on it (duckdb M2, 2026-12-27)
+
+**Surprises:**
+- **The words held; the types moved.** We expected DuckDB's refusals to change and they're the same letter for letter. What its sniffers call a column changed four ways, with no error: a whole number past 64 bits, a time with an offset, a key with no value, an unnamed struct.
+- **The native check passed what the page then failed.** `jsonl-check` had every sniffed type and no file with an empty key, which 2.0's sniff refuses as "not records", so Tycho told a visitor their lines weren't objects. The browser's check had the file. It's a native case now too.
+- **A faster DuckDB broke a check, not the app.** `interplay` saw a table with no rows after a Stop, twice, on a quiet machine too. The rows were whole at the press; the blank frame was the other filter landing 230 ms later, inside a wait of the check's own. Timing each frame against the press told them apart; the first explanation, written from the check's words, was wrong.
+- **A run that exits 0 may not have run the part you need.** `policy` passed without once holding DuckDB's wasm: the runs that hold it are `offline`'s, only when named.
+- **A search for what changed names finds only the names you know.** The sniffers' new types were looked for in what a CSV and a JSON file give. The code review asked what a Parquet file gives, and found two more, `GEOMETRY` and `VARIANT`: a shape's cell drew bytes that its own filter, on DuckDB's text, matched to nothing.
+- **A cast put right the type and hid a narrower function.** Part A's `CAST(date_trunc(…) AS DATE)` gave every version one type and text, on every date we tried. None was past the year 294247, where 2.0's `date_trunc` fails and the whole grouping with it.
+- **The place that hears everything was already there.** A refused read had to be heard from some twenty places that send a query; the read counter in DuckDB's worker already wrapped every read of the file, and starts over with each name.
+- **Tables take less than on 1.32.0, not the same.** The last chunk of a CSV, and a whole file of one chunk, used to stay uncompressed; with the threshold low they don't.
+
+Results: no results note (Tycho records no measurements).

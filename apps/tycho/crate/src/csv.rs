@@ -27,6 +27,18 @@ pub fn chunk_file(open: u64, index: u64) -> String {
     crate::engine::path(&format!("file-{open}-{index}.csv"))
 }
 
+/// The type a column the sniffer calls `sniffed` is read as. Whole numbers
+/// past 64 bits, `HUGEINT` and `BIGNUM` to DuckDB 2.0, are the `DOUBLE`
+/// they were before it, so the opening finds the ones a number would show
+/// with other digits, and keeps those columns as text
+/// (`read::Reading::opening_sql`).
+fn column_type(sniffed: &str) -> &str {
+    match sniffed {
+        "HUGEINT" | "BIGNUM" => "DOUBLE",
+        other => other,
+    }
+}
+
 /// How the file is written, read with `sniff_csv` from its first chunk, and
 /// its columns. One row per column; the dialect repeats on every row.
 /// `options` are the visitor's corrections, each after a comma
@@ -172,7 +184,7 @@ impl Dialect {
             .map(|row| {
                 Ok(ColumnInfo::new(
                     text(result, row, name)?,
-                    text(result, row, data_type)?,
+                    column_type(&text(result, row, data_type)?),
                 ))
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -310,8 +322,8 @@ const LONGEST_LINE: &str = "2 MB";
 const LINE_TOO_LONG: &str = "Maximum line size of ";
 const INVALID_UNICODE: &str = "Invalid unicode ";
 
-/// How each reason DuckDB gives for refusing a CSV's line starts (at the
-/// pin, 1.4.5).
+/// How each reason DuckDB gives for refusing a CSV's line starts (the
+/// same on 1.4.5 and 2.0.1).
 const REASONS: [&str; 6] = [
     LINE_TOO_LONG,
     INVALID_UNICODE,
@@ -961,7 +973,7 @@ mod tests {
     }
 
     /// What `sniff_csv` answered for the asteroid fixture's first chunk
-    /// (DuckDB 1.4.5), cut to two columns.
+    /// (2.0.1 answers so too, its `SkipRows` a `UBIGINT`), cut to two columns.
     fn sniffed(quote: &str, date_format: Option<&str>) -> QueryResult {
         let two = |value: &str| strings(&[Some(value), Some(value)]);
         result(vec![
@@ -995,6 +1007,16 @@ mod tests {
         let (single, _) = Dialect::from_sniff(&sniffed("'", None)).unwrap();
         assert_eq!((single.quote, single.escape), (Some(b'\''), Some(b'\'')));
         assert!(Dialect::from_sniff(&result(vec![("Quote", strings(&[]))])).is_err());
+    }
+
+    #[test]
+    fn whole_numbers_past_64_bits_are_sniffed_as_doubles() {
+        for sniffed in ["HUGEINT", "BIGNUM", "DOUBLE"] {
+            assert_eq!(column_type(sniffed), "DOUBLE", "{sniffed}");
+        }
+        for sniffed in ["BIGINT", "VARCHAR", "TIMESTAMP WITH TIME ZONE"] {
+            assert_eq!(column_type(sniffed), sniffed);
+        }
     }
 
     #[test]

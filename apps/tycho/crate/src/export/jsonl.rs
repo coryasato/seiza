@@ -53,6 +53,9 @@ pub fn line_sql(columns: &[Column]) -> String {
     let fields = columns.iter().map(|column| {
         let value = quote_identifier(&column.sql);
         let value = match types::read(&column.data_type) {
+            _ if crate::nested::variant(&column.data_type) => {
+                value_sql(&format!("to_json({value})"), &Type::Json, 0)
+            }
             Some((kind, _)) => value_sql(&value, &kind, 0),
             None => string_sql(&value),
         };
@@ -206,6 +209,7 @@ enum Measure {
 impl Measure {
     fn of(data_type: &str) -> Self {
         match types::read(data_type) {
+            _ if crate::nested::variant(data_type) => Self::Json,
             Some((Type::Number(_) | Type::Boolean, _)) => Self::Bare,
             Some((Type::Json, _)) => Self::Json,
             Some((Type::Text(_), _)) | None => Self::Quoted,

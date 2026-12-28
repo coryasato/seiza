@@ -23,6 +23,7 @@
 //   NULL, and mostly plain values, a text column's profile with Distinct;
 //   two long values that start alike told apart; NaN in a list, white space
 //   before one, and text that isn't JSON;
+// - a `VARIANT` and a `GEOMETRY`, text columns' profiles;
 // - a grouping's key, which its table holds as text whatever its type: a
 //   text column's profile, and a `JSON` one's still by what it holds;
 // - a value's tree and its copy, on every nested type and on what JSON has
@@ -211,8 +212,12 @@ await profile("a grouping's list key", 'VARCHAR', [json('[a]'), json('[a, b]'), 
 await profile("a grouping's struct key", 'VARCHAR', [json("{'x': 1}")], { line: 'its one value', top: [["{'x': 1}", '1']], nulls: '0', distinct: '1' }, { ...grouped, told: 'STRUCT(x INTEGER)' });
 await profile("a grouping's map key", 'VARCHAR', [json('{a=1}')], { line: 'its one value', top: [['{a=1}', '1']], nulls: '0', distinct: '1' }, { ...grouped, told: 'MAP(VARCHAR, INTEGER)' });
 await profile("a grouping's JSON key", 'VARCHAR', [json('["x","y"]'), json('[]'), 'NULL'], { line: '0 to 2 items, half have none', bins: [1, 0, 1], range: ['0', '2'], nulls: '1' }, { ...grouped, told: 'JSON' });
-// An unnamed field, its type's first word no key of the file's.
-await profile('a struct of an unnamed zoned time', 'STRUCT(TIMESTAMP WITH TIME ZONE)', "SELECT row(TIMESTAMPTZ '2026-01-05 08:30:00+00') AS v", { line: 'its one value', top: [["('2026-01-05 08:30:00+00')", '1']], nulls: '0', distinct: '1' });
+await profile('variants, as text', 'VARIANT', ['1', '1', "'a'", 'NULL'], { line: 'all 2 values', top: [['1', '2'], ['a', '1']], nulls: '1', distinct: '2' });
+// A GeoParquet file's shapes, its bytes read as DuckDB 2.0 reads them.
+await profile('shapes, as text', 'GEOMETRY', ["'POINT (1 2)'", "'POINT (1 2)'", "'LINESTRING (0 0, 1 1)'", 'NULL'], { line: 'all 2 values', top: [['POINT (1 2)', '2'], ['LINESTRING (0 0, 1 1)', '1']], nulls: '1', distinct: '2' });
+// An unnamed field, its type's first word no key of the file's: from a
+// table, since DuckDB's Parquet writer gives the field a name.
+await profile('a struct of an unnamed zoned time', 'TUPLE(TIMESTAMP WITH TIME ZONE)', "SELECT row(TIMESTAMPTZ '2026-01-05 08:30:00+00') AS v", { line: 'its one value', top: [["('2026-01-05 08:30:00+00',)", '1']], nulls: '0', distinct: '1' }, { parquet: false });
 
 // One row's values whole. What JSON has no form for, a column a case.
 type Value = [name: string, value: string, type: string, tree: string[], copy: string];
@@ -285,6 +290,12 @@ await row(
   ],
   { parquet: false },
 );
+// A Parquet file's `VARIANT`: each value's own type, as a `JSON` column's.
+await row('a variant, by what each holds', [
+  ['held', "{'a': 1, 'b': ['x', NULL]}::VARIANT", 'VARIANT', ['2 fields', 'a: 1', 'b: ', '  2 items', '  0: "x"', '  1: NULL'], '{"a":1,"b":["x",null]}'],
+  ['number', '12::VARIANT', 'VARIANT', [], 'plain'],
+  ['none', 'NULL', 'VARIANT', [], 'NULL'],
+]);
 // Each side of the tree's limit, 4,000,000 characters: two bytes each here,
 // so a limit in bytes would part them wrongly.
 await row('a value at the limit, and one past it', [

@@ -32,7 +32,7 @@ Each feature's detail is a rule in `.claude/rules/tycho/` that loads on its own 
 
 ## DuckDB-Wasm gotchas
 
-They're the engine's: `engines/duckdb/CLAUDE.md`, "DuckDB-Wasm 1.32.0 gotchas". Check them before debugging the table, a CSV load, or a failed read.
+They're the engine's: `engines/duckdb/CLAUDE.md`, "DuckDB-Wasm gotchas". Check them before debugging the table, a CSV load, or a failed read.
 
 ## Files
 

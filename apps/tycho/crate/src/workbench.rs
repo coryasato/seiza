@@ -4271,10 +4271,15 @@ impl Workbench {
     /// as it says.
     #[cfg(target_family = "wasm")]
     fn read_failed(&mut self, cx: &mut Context<Self>) {
+        // The counter hears every query's: a build's, a profile's, find's.
         let refused = self
-            .file_tables(cx)
-            .iter()
-            .any(|table| table.read(cx).delegate().view().refused());
+            .read_counter
+            .as_ref()
+            .is_some_and(crate::sources::ReadCounter::refused)
+            || self
+                .file_tables(cx)
+                .iter()
+                .any(|table| table.read(cx).delegate().view().refused());
         self.again.read_failed(refused, seiza::marks::now());
         self.register_again(cx);
     }
@@ -4282,8 +4287,9 @@ impl Workbench {
     /// The open Parquet file has failed reads: registers the file
     /// again under a new SQL name, then has the table read from it. After a
     /// failed HTTP range read, DuckDB-Wasm reads those bytes wrong under
-    /// that name for good ("TProtocolException: Invalid data"), network or
-    /// not, even registered again under it; a new name starts clean,
+    /// that name for good (in one of Thrift's three words for bytes it can't
+    /// parse, "TProtocolException" among them: `EngineError::is_misread`),
+    /// network or not, even registered again under it; a new name starts clean,
     /// at the cost of parsing the footer again. If registering fails too
     /// (still offline), the rows keep their error, and it tries again as
     /// its machine says (`crate::register_again`: its window, then "Try
@@ -4736,6 +4742,9 @@ impl Workbench {
             }
         }
         match (&engine, &self.load, &self.notice) {
+            (EngineStatus::Failed(message), _, _) if crate::frame::unable(message) => {
+                line(format!("{message}. A newer browser can."), true)
+            }
             (EngineStatus::Failed(message), _, _) => line(
                 // WebKit's import error ends in a period of its own.
                 format!(

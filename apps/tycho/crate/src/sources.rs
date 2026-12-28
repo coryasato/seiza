@@ -278,6 +278,12 @@ mod web {
                     .map_or(0, |bytes| bytes.max(0) as u64)
         }
 
+        /// Whether a read of the file was refused under this registration's
+        /// name, whichever query asked it (a page, a build, a profile).
+        pub fn refused(&self) -> bool {
+            i64::try_from(atomics_load(&self.counter, 1)).is_ok_and(|reads| reads > 0)
+        }
+
         /// This counter, for a file registered again: it counts on from
         /// what `before` (the last registration's, which stops counting)
         /// read.

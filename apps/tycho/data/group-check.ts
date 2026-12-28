@@ -1,7 +1,8 @@
 // A grouping's counts on native DuckDB, over GCAT: for each kind of key
 // (one, several, a period, NULL, a period's NULL, a zoned time, under
 // filters), a group's count against the count of its "Show rows" view's
-// rows; for "Show all rows", the rows its groups hold against the rows its
+// rows; each period of a date, dates past what a timestamp holds among
+// them, against its first day written by hand; for "Show all rows", the rows its groups hold against the rows its
 // condition keeps; `duplicates`' rows; nested keys that DuckDB calls equal
 // and prints apart (`[0.0]` and `[-0.0]`), each text's group, rows, and
 // counts against figures written by hand; and `in` and `not in`, with and

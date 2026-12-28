@@ -200,7 +200,8 @@ pub enum Read {
     /// Times: read as text and cast, an offset applied and the time stored
     /// at UTC, so a later value with a `T`, a `Z`, or an offset reads as
     /// the first chunk's did. DuckDB's sniffer reads some forms as
-    /// `TIMESTAMP` and leaves others text ([`typing_sql`] finds those), and
+    /// `TIMESTAMP`, ones with an offset as `TIMESTAMP WITH TIME ZONE`, and
+    /// leaves others text ([`typing_sql`] finds those), and
     /// its fixed read of a `TIMESTAMP` drops an offset with no error.
     Time,
     /// Dates: read as text, `DATE` where the value is a date alone (a
@@ -293,12 +294,12 @@ impl Column {
         let name = sniffed.name.clone();
         let (data_type, read) = match sniffed.data_type.as_str() {
             _ if held.numbers_and_words() => ("DOUBLE", Read::Decimal),
-            "JSON" if held.values == 0 => ("JSON", Read::Pending),
+            "JSON" | NO_VALUE if held.values == 0 => ("JSON", Read::Pending),
             "JSON" => ("JSON", Read::Mixed),
             "VARCHAR" if held.days < held.values && held.times == held.values => {
                 ("TIMESTAMP", Read::Time)
             }
-            "TIMESTAMP" => ("TIMESTAMP", Read::Time),
+            "TIMESTAMP" | "TIMESTAMP WITH TIME ZONE" => ("TIMESTAMP", Read::Time),
             "DATE" => ("DATE", Read::Date),
             "TIME" => ("TIME", Read::Clock),
             "DOUBLE" | "FLOAT" => ("DOUBLE", Read::Decimal),
@@ -472,6 +473,10 @@ pub fn infos(columns: &[Column]) -> Vec<ColumnInfo> {
         .map(|column| ColumnInfo::new(column.name.clone(), column.data_type.clone()))
         .collect()
 }
+
+/// The type of a key whose every value is null, as DuckDB 2.0's sniffer
+/// writes it (`JSON` before it).
+const NO_VALUE: &str = "\"NULL\"";
 
 /// Whether a column sniffed as `data_type` is read once more for what it
 /// holds: text, `JSON`, and a date, which `"Infinity"` alone is sniffed as.
@@ -1630,6 +1635,15 @@ pub async fn start<H: Host>(
     started.map(|()| (reader, first))
 }
 
+/// Whether a line of `file` holds an empty key; no where its keys can't be
+/// read.
+async fn has_empty_key<H: Host>(host: &H, file: &str) -> bool {
+    match host.query(&keys_sql(file)).await {
+        Ok(answer) => keys(&answer).is_ok_and(|keys| keys.iter().any(|key| key.name.is_empty())),
+        Err(_) => false,
+    }
+}
+
 /// [`start`]'s reading of its first chunk, registered as `file`.
 async fn sniff_first<H: Host>(
     host: &H,
@@ -1642,6 +1656,11 @@ async fn sniff_first<H: Host>(
     let columns = match sniff_typed(host, file).await {
         Ok(columns) => columns,
         Err(Sniffed::Query(EngineError::Engine(message))) => {
+            // DuckDB 2.0's sniff takes lines with an empty key for no
+            // records at all, so the keys say which it is.
+            if refused(&message) == Refused::NotLines && has_empty_key(host, file).await {
+                return Err(failed(Unnamable::Empty.refusal(name)));
+            }
             return Err(reader.refused(&message, 0, 0));
         }
         Err(Sniffed::Query(error)) => return Err(error),

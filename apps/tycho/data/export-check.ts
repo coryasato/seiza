@@ -514,8 +514,11 @@ const VALUES: [string, string, string?][] = [
   ['MAP {}::MAP(VARCHAR, INTEGER)', '{}'], ['NULL::MAP(VARCHAR, INTEGER)', 'null'], ["[MAP {'a': [{'x': 'nan'::FLOAT}]}]", '[{"a":[{"x":"NaN"}]}]'],
   ['union_value(n := 2)::UNION(n INTEGER, s VARCHAR)', '{"n":2}'], ["union_value(s := 'x')::UNION(n INTEGER, s VARCHAR)", '{"s":"x"}'],
   ['union_value(n := NULL::INTEGER)::UNION(n INTEGER, s VARCHAR)', '{"n":null}'], ['NULL::UNION(n INTEGER, s VARCHAR)', 'null'],
+  // A value that says its own type, by it; a shape, its text.
+  ["{'a': 1, 'b': ['x', NULL]}::VARIANT", '{"a":1,"b":["x",null]}'], ["'x'::VARIANT", '"x"'], ['1.5::DOUBLE::VARIANT', '1.5'], ['NULL::VARIANT', 'null'],
+  ["'POINT (1 2)'::GEOMETRY", '"POINT (1 2)"'], ['NULL::GEOMETRY', 'null'],
   // A type the crate doesn't read: DuckDB's text of it, still JSON.
-  [`row(1, 'a')`, '"(1, a)"'], ['row(NULL::DOUBLE)', '"(NULL)"'],
+  [`row(1, 'a')`, '"(1, a)"'], ['row(NULL::DOUBLE)', '"(NULL,)"'],
 ];
 /** What some of them hold in memory, by hand: bytes, a text's and a list's
  *  header 16 of them, and values in lists. */

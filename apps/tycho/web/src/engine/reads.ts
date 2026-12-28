@@ -1,6 +1,6 @@
 /**
- * The read counter: the bytes DuckDB reads from a registered file, counted
- * in its worker, where the page never sees them. A plugin of the engine's
+ * The read counter: the bytes DuckDB reads from a registered file, and its
+ * reads refused, counted in its worker, where the page never sees them. A plugin of the engine's
  * (its fragment), and `countReads`, which `calls.ts` calls before it
  * registers a file.
  */
@@ -23,7 +23,9 @@ export const fileKey = (file: File) => `file:${file.name}\0${file.size}\0${file.
  * synchronous XHRs (by byte range) for a URL and `FileReaderSync` on slices
  * for a dropped file. The fragment counts both into a shared counter per
  * file, which Rust reads with `Atomics.load` (`crate/src/sources.rs`,
- * `ReadCounter`). Null without cross-origin isolation (no
+ * `ReadCounter`), and beside the bytes the reads refused: a range that
+ * failed or wasn't answered 206, a slice the browser wouldn't read, whichever
+ * query asked it. Null without cross-origin isolation (no
  * `SharedArrayBuffer`); Tycho's page is always isolated.
  *
  * Posted before the engine's register message, and the worker takes
@@ -31,7 +33,7 @@ export const fileKey = (file: File) => `file:${file.name}\0${file.size}\0${file.
  */
 export function countReads(at: Attached, key: string): BigInt64Array | null {
   if (typeof SharedArrayBuffer === 'undefined') return null;
-  const counter = new BigInt64Array(new SharedArrayBuffer(8));
+  const counter = new BigInt64Array(new SharedArrayBuffer(16));
   at.worker.postMessage({ [COUNT_MESSAGE]: { key, counter } });
   return counter;
 }
@@ -39,7 +41,7 @@ export function countReads(at: Attached, key: string): BigInt64Array | null {
 /**
  * The worker's side of `countReads`, run before DuckDB's script. Wraps
  * `XMLHttpRequest` (counting each GET's response body) and `FileReaderSync`
- * (counting each read of a slice of a counted file: `Blob.prototype.slice` is
+ * (counting each read of a slice of a counted file, and both a refusal: `Blob.prototype.slice` is
  * wrapped to remember a slice's file). Runs as worker source, so it's plain JS.
  */
 const COUNT_READS_SOURCE = `{
@@ -49,6 +51,10 @@ const fileKey = (file) => 'file:' + file.name + '\\0' + file.size + '\\0' + file
 const add = (key, bytes) => {
   const counter = key && counters.get(key);
   if (counter && bytes > 0) Atomics.add(counter, 0, BigInt(bytes));
+};
+const refused = (key) => {
+  const counter = key && counters.get(key);
+  if (counter) Atomics.add(counter, 1, 1n);
 };
 self.addEventListener('message', (event) => {
   const message = event.data && event.data[${JSON.stringify(COUNT_MESSAGE)}];
@@ -63,7 +69,14 @@ XMLHttpRequest.prototype.open = function (method, url, ...rest) {
 };
 const send = XMLHttpRequest.prototype.send;
 XMLHttpRequest.prototype.send = function (...args) {
-  const result = send.apply(this, args);
+  let result;
+  try {
+    result = send.apply(this, args);
+  } catch (error) {
+    refused(this.__duckdbCountKey);
+    throw error;
+  }
+  if (this.__duckdbCountKey && this.readyState === 4 && this.status !== 206) refused(this.__duckdbCountKey);
   if (this.__duckdbCountKey && this.readyState === 4 && this.response) add(this.__duckdbCountKey, this.response.byteLength);
   return result;
 };
@@ -75,8 +88,14 @@ Blob.prototype.slice = function (...args) {
 };
 const read = FileReaderSync.prototype.readAsArrayBuffer;
 FileReaderSync.prototype.readAsArrayBuffer = function (blob) {
-  const bytes = read.call(this, blob);
   const root = roots.get(blob) ?? blob;
+  let bytes;
+  try {
+    bytes = read.call(this, blob);
+  } catch (error) {
+    if (root instanceof File) refused(fileKey(root));
+    throw error;
+  }
   if (root instanceof File) add(fileKey(root), bytes.byteLength);
   return bytes;
 };

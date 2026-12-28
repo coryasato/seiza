@@ -96,6 +96,21 @@ fn a_type_it_cant_read_is_a_string() {
 }
 
 #[test]
+fn a_variant_is_its_own_json_and_a_shape_its_text() {
+    assert!(
+        line_sql(&[column("v", "v", "VARIANT")])
+            .contains("json_valid(CAST(to_json(\"v\") AS VARCHAR))")
+    );
+    assert_eq!(Measure::of("VARIANT").bytes("{'a': 1}"), 8);
+    let shape = "GEOMETRY('OGC:CRS84')";
+    assert_eq!(
+        line_sql(&[column("v", "v", shape)]),
+        "concat('{\"v\":', coalesce(CAST(to_json(CAST(\"v\" AS VARCHAR)) AS VARCHAR), 'null'), '}')"
+    );
+    assert_eq!(Measure::of(shape).bytes("POINT (1 2)"), 13);
+}
+
+#[test]
 fn a_nested_value_is_written_by_its_types_at_every_depth() {
     // Each depth's parameter its own, and a NULL list `null`, not `[]`.
     let sql = value("DOUBLE[][]");

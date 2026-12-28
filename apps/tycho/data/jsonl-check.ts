@@ -46,7 +46,7 @@
 //   infinities alone;
 // - a first chunk refused as not JSON Lines (a line that isn't JSON,
 //   lines that aren't objects, a pretty-printed object), and keys that
-//   differ only by case refused by name.
+//   differ only by case, and an empty one, refused by name.
 //
 // Run: just tycho jsonl-check (needs `just tycho data-deps`, and
 // data/gcat.parquet: `just tycho data`).
