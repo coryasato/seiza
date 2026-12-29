@@ -25,6 +25,12 @@ exclude_re = [
     # false, it doesn't).
     'sources\.rs:.* in web::ReadCounter::refused$',
     'sources\.rs:.* replace web::ReadCounter::refused -> bool with (true|false)$',
+    # The same: `just tycho remote --only signed` holds it, whose link
+    # expires before its footer's read and is said with the host's 403.
+    'sources\.rs:.* replace web::ReadCounter::refused_status -> Option<u16> with ',
+    # Built for the wasm alone: every scenario of `just tycho remote` that
+    # opens a file goes through it.
+    'dataset\.rs:.* replace open_from -> Result<Opened, Unopened> with ',
     # Past the `COPY`, the bytes read are said only as a stored file is
     # saved to the one picked (`Machine::save`): a file built in DuckDB's
     # memory has none stored, so nothing reads what this would keep.

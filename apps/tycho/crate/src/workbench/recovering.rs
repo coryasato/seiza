@@ -1134,6 +1134,9 @@ impl Workbench {
             Err(error) => {
                 if !self.engine_went_down(cx) {
                     let why = match error {
+                        Unopened::Told(crate::remote::Refused::LetGo) => {
+                            "its host stopped answering".to_owned()
+                        }
                         Unopened::Engine(error) => error.to_string(),
                         Unopened::Host(refusal) => refusal.to_string(),
                         Unopened::Told(_) => "it isn't the Parquet file it was".to_owned(),

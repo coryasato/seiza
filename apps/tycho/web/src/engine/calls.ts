@@ -12,7 +12,7 @@
 
 import type { Bridge } from '@seiza/duckdb/bridge';
 import { countReads, fileKey } from './reads.ts';
-import { abortError, probeRemote, REMOTE_WAIT_MS, type RemoteFacts, type RemoteSource } from './remote.ts';
+import { abortError, probeRemote, registering, REMOTE_WAIT_MS, type RemoteFacts, type RemoteSource } from './remote.ts';
 import { closeInWorker, openInWorker, storageHandle } from './storage.ts';
 import { attached, stopped, untilEnded } from './worker.ts';
 
@@ -71,6 +71,7 @@ export async function registerRemote(bridge: Bridge, name: string, source: strin
   // start a new engine at the call below.
   if (at.ended) throw stopped();
   const bytesRead = countReads(at, url);
+  registering(at, url);
   await bridge.registerFile(name, url);
   if (remote.signal?.aborted) {
     // Given up while DuckDB registered it: nothing is left held.

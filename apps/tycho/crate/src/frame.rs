@@ -1079,7 +1079,6 @@ impl RefusedView {
     /// The alert for a URL's open that ended in `error`: a limit's is its
     /// words alone, as a dropped file's; none where the one line says it
     /// (DuckDB's own failure).
-    #[cfg(target_family = "wasm")]
     pub fn of(
         error: &crate::dataset::Unopened,
         address: &crate::remote::Address,

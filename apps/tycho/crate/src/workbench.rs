@@ -2330,13 +2330,39 @@ impl Workbench {
         cx.spawn(async move |this, cx| {
             let _ = dropped.await;
             let _ = this.update(cx, |this, cx| {
-                if this.held_by.as_ref().is_some_and(|(held, _)| *held == hold) {
-                    this.held_by = None;
+                if this.held_by.as_ref().is_some_and(|(held, _)| *held == hold)
+                    && let Some((_, host)) = this.held_by.take()
+                {
+                    this.let_go(&host);
                     cx.notify();
                 }
             });
         })
         .detach();
+    }
+
+    /// DuckDB's worker let go of `host`'s stalled read by itself: what says
+    /// "Restart DuckDB" of it (the first screen's alert, a notice over a
+    /// file kept) says the host's silence alone.
+    #[cfg(target_family = "wasm")]
+    fn let_go(&mut self, host: &str) {
+        use crate::remote::{Refused, refusal};
+        if let Load::Failed {
+            name,
+            refused: Some(refused),
+            ..
+        } = &mut self.load
+            && refused.restart
+        {
+            *refused = crate::frame::RefusedView::from_refused(Refused::LetGo, host, name);
+        }
+        if let Some(notice) = &mut self.notice
+            && notice.about == About::Address
+        {
+            let held = refusal(Refused::Stalled, host, "", false).detail;
+            let free = refusal(Refused::LetGo, host, "", false).detail;
+            notice.text = notice.text.replace(&held, &free).into();
+        }
     }
 
     /// An open while DuckDB's worker is held (`worker_held`) would wait
@@ -4343,11 +4369,36 @@ impl Workbench {
         self.again_do(next, cx);
     }
 
-    /// Whether a try may be due: the engine runs, and a table of the file's
-    /// rows (shown or parked) has failed reads. A timer or a failed
-    /// registration can come back after another file opened, or after a
-    /// success fixed it; with nothing failed, the host's silence said till
-    /// now is over.
+    /// Whether a read of the open URL's file was refused under its present
+    /// name, whichever query asked it.
+    #[cfg(target_family = "wasm")]
+    fn url_refused(&self) -> bool {
+        self.remote.is_some()
+            && self
+                .read_counter
+                .as_ref()
+                .is_some_and(crate::sources::ReadCounter::refused)
+    }
+
+    /// A step's read of a URL's file refused (a filter's, a profile's, an
+    /// export's), with no page failed after it: DuckDB reads those bytes
+    /// wrong under that name from then on, so the step asked again would
+    /// fail with the host never asked. The file is registered again as for
+    /// a page's. Looked for as the page is drawn, which every step's end
+    /// asks for.
+    #[cfg(target_family = "wasm")]
+    fn hear_refused(&mut self, cx: &mut Context<Self>) {
+        if self.again.state() == crate::register_again::State::Idle && self.url_refused() {
+            self.again.read_failed(true, seiza::marks::now());
+            self.register_again(cx);
+        }
+    }
+
+    /// Whether a try may be due: the engine runs, and a read of a URL's
+    /// file was refused, or a table of the file's rows (shown or parked)
+    /// has failed reads. A timer or a failed registration can come back after
+    /// another file opened, or after a success fixed it; with nothing
+    /// failed, the host's silence said till now is over.
     #[cfg(target_family = "wasm")]
     fn again_failed(&mut self, cx: &mut Context<Self>) -> bool {
         let engine_up = !cx
@@ -4358,7 +4409,8 @@ impl Workbench {
         let failed = self
             .file_tables(cx)
             .iter()
-            .any(|table| table.read(cx).has_failed_reads());
+            .any(|table| table.read(cx).has_failed_reads())
+            || self.url_refused();
         if engine_up && !failed {
             self.clear_notice_about(&[About::Unanswered]);
         }
@@ -4968,10 +5020,11 @@ impl Workbench {
                 )]
                 let mut view = notice.view();
                 // "Try now" waits while a try is out: a press then would
-                // do nothing.
+                // do nothing. The words say so, not the next try's wait.
                 #[cfg(target_family = "wasm")]
-                {
-                    view.trying = view.try_now && self.again.is_out();
+                if view.try_now && self.again.is_out() {
+                    view.trying = true;
+                    view.text = crate::remote::trying_now(&view.text);
                 }
                 Some(view)
             }
@@ -7216,6 +7269,8 @@ impl Render for Workbench {
             self.mark_csv_shown();
             self.recheck_find(cx);
         }
+        #[cfg(target_family = "wasm")]
+        self.hear_refused(cx);
         #[cfg(target_family = "wasm")]
         self.say_owed();
         self.publish(window, cx);

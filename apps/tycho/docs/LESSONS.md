@@ -2809,3 +2809,14 @@ Results: no results note (Tycho records no measurements).
 - **A rerun's exit codes were the clock's.** `echo "$(date) exit $?"` prints the exit of `date`. Three failed runs read as passing, and only their logs said otherwise.
 
 Results: no results note (Tycho records no measurements).
+
+## A read WebKit never answers (a session between milestones, 2026-12-28)
+
+**Surprises:**
+- **The hang needed neither DuckDB nor Tycho.** 2 rounds in 62 through the app; a bare worker reading in a loop from a host that cuts hung 7 times in a few minutes, and answered every question about the cure in under a minute each.
+- **One property counts two things.** A synchronous request's `timeout` is the whole read's in Chromium and Firefox and the silence's in WebKit, the one browser that needed it. Set everywhere, it would have cut slow, honest reads.
+- **The checks written for the review's findings found two more faults.** DuckDB reads on after a failed read, so a limit alone held the worker two or three times over; and a file it can't size is "No files found", which nothing took for a refused read, in any browser.
+- **The second review's finding was in every browser, and older.** Asking whether a step could be asked again after a silence, the check failed in Chromium and Firefox too: any step's cut read spoiled the file for that step until a page failed. Nothing had ever pressed the same step twice over a cut.
+- **"For good" was too strong.** One held read let go by itself after 80 s, on the build without the fix.
+
+Results: no results note (Tycho records no measurements).

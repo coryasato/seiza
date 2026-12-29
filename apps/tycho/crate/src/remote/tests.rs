@@ -861,6 +861,63 @@ fn a_step_says_its_cost() {
     );
 }
 
+/// A URL's open that ended in DuckDB's read: a refused one is what the host
+/// answered, or that it stopped answering; a file misread, any other
+/// failure, and a file from the device are DuckDB's own to say.
+#[test]
+fn an_open_that_ends_in_duckdbs_read() {
+    use crate::dataset::{Unopened, unread};
+    use crate::frame::RefusedView;
+    use crate::sources::Refusal;
+    use seiza_duckdb::EngineError;
+    const CUT: &str = "Error: Range request for https://data.example.org/big.parquet failed with error: TimeoutError";
+    const UNSIZED: &str = "IO Error: No files found that match the pattern \"tycho/url-1.parquet\"";
+    let engine = |words: &str| EngineError::Engine(words.into());
+    let address = Address::parse("https://data.example.org/big.parquet?token=secret").unwrap();
+    let of = |error: Unopened| RefusedView::of(&error, &address, "big.parquet");
+    for words in [CUT, UNSIZED] {
+        let said = of(unread(engine(words), true, None)).expect("the host's words");
+        assert_eq!(
+            said.title,
+            "data.example.org stopped answering while Tycho read the file's footer"
+        );
+        assert!(!said.restart);
+        assert!(matches!(
+            unread(engine(words), true, Some(403)),
+            Unopened::Host(Refusal::Status(403))
+        ));
+        assert!(matches!(
+            unread(engine(words), false, Some(403)),
+            Unopened::Engine(_)
+        ));
+    }
+    let misread = "Invalid Error: don't know what type: ";
+    for words in [misread, "Binder Error: no column"] {
+        assert!(of(unread(engine(words), true, Some(403))).is_none());
+    }
+    assert!(of(Unopened::Told(Refused::Stalled)).is_some_and(|said| said.restart));
+}
+
+/// Each notice "Try now" stands in, while a try is out: no wait is named.
+#[test]
+fn a_try_that_is_out() {
+    use crate::sources::Refusal;
+    let host = "huggingface.co";
+    assert_eq!(
+        trying_now(&stopped_answering(host, 5)),
+        "huggingface.co stopped answering. The rows already read stay; Tycho is trying again now."
+    );
+    assert_eq!(
+        trying_now(&stopped_trying(host)),
+        "huggingface.co still isn't answering. The rows already read stay; Tycho is trying again now."
+    );
+    assert_eq!(
+        trying_now(&tried_again(Some(&Refusal::Status(429)), host, 5)),
+        "huggingface.co asks Tycho to slow down (429). The rows already read stay; Tycho is trying again now."
+    );
+    assert_eq!(trying_now("Another notice."), "Another notice.");
+}
+
 #[test]
 fn a_read_that_fails_later() {
     use crate::sources::Refusal;
@@ -1300,6 +1357,17 @@ fn a_stalled_footer_says_restart() {
         "DuckDB is still waiting on it: Restart DuckDB to open another file."
     );
     assert!(Refused::Stalled.restarts());
+    // The worker let go: the host is as it was, and nothing to restart.
+    let let_go = refusal(Refused::LetGo, "data.example.org", "big.parquet", false);
+    assert_eq!(let_go.title, said.title);
+    assert_eq!(
+        let_go.detail,
+        "It may be slow or down. Try again, or download it, then drop it here."
+    );
+    assert!(!Refused::LetGo.restarts());
+    // On this computer too: the browser let the page reach it already.
+    let here = refusal(Refused::LetGo, "127.0.0.1:4296", "big.parquet", false);
+    assert_eq!(here.detail, let_go.detail);
     assert!(!Refused::Host(crate::sources::Refusal::TimedOut).restarts());
 }
 

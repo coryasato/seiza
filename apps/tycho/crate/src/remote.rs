@@ -828,6 +828,10 @@ pub enum Refused {
     /// read the footer, past the open's [`Deadline`]: DuckDB's worker is
     /// still held by the read, so the next open would wait behind it.
     Stalled,
+    /// The same, the worker free: the read failed under the open (a
+    /// connection cut, or WebKit's limit, `web/src/engine/remote.ts`), or
+    /// the worker let go of a [`Refused::Stalled`] one.
+    LetGo,
 }
 
 impl Refused {
@@ -1021,6 +1025,11 @@ pub fn refusal(why: Refused, host: &str, name: &str, phone: bool) -> Line {
         Refused::Stalled => line(
             format!("{host} stopped answering while Tycho read the file's footer"),
             "DuckDB is still waiting on it: Restart DuckDB to open another file.".into(),
+        ),
+        Refused::LetGo => line(
+            refusal(Refused::Stalled, host, name, phone).title,
+            // Not the browser's to refuse here: the host has answered.
+            format!("It may be slow or down. Try again, or {}", lower_first(way)),
         ),
         Refused::FooterTooLarge(length) => line(
             format!("{name}'s footer is too large to read here"),
@@ -1531,6 +1540,16 @@ pub fn stopped_trying(host: &str) -> String {
 }
 
 pub const TRY_NOW: &str = "Try now";
+
+/// `said`, a notice above, while a try is out: what comes next is this try,
+/// which a host that says nothing can hold for a while, not a wait.
+pub fn trying_now(said: &str) -> String {
+    const KEPT: &str = "The rows already read stay; ";
+    match said.split_once(KEPT) {
+        Some((before, _)) => format!("{before}{KEPT}Tycho is trying again now."),
+        None => said.to_owned(),
+    }
+}
 
 /// The notice while a read that failed is tried again, by what the host
 /// answered: a 429 asks Tycho to slow down (the same wait, the same

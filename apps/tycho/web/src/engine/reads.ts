@@ -25,15 +25,17 @@ export const fileKey = (file: File) => `file:${file.name}\0${file.size}\0${file.
  * file, which Rust reads with `Atomics.load` (`crate/src/sources.rs`,
  * `ReadCounter`), and beside the bytes the reads refused: a range that
  * failed or wasn't answered 206, a slice the browser wouldn't read, whichever
- * query asked it. Null without cross-origin isolation (no
- * `SharedArrayBuffer`); Tycho's page is always isolated.
+ * query asked it, with the last one's status (0 where none came: DuckDB's
+ * own words leave it out where a file couldn't be sized). Null without
+ * cross-origin isolation (no `SharedArrayBuffer`); Tycho's page is always
+ * isolated.
  *
  * Posted before the engine's register message, and the worker takes
  * messages in order, so no read goes uncounted.
  */
 export function countReads(at: Attached, key: string): BigInt64Array | null {
   if (typeof SharedArrayBuffer === 'undefined') return null;
-  const counter = new BigInt64Array(new SharedArrayBuffer(16));
+  const counter = new BigInt64Array(new SharedArrayBuffer(24));
   at.worker.postMessage({ [COUNT_MESSAGE]: { key, counter } });
   return counter;
 }
@@ -52,9 +54,11 @@ const add = (key, bytes) => {
   const counter = key && counters.get(key);
   if (counter && bytes > 0) Atomics.add(counter, 0, BigInt(bytes));
 };
-const refused = (key) => {
+const refused = (key, status) => {
   const counter = key && counters.get(key);
-  if (counter) Atomics.add(counter, 1, 1n);
+  if (!counter) return;
+  Atomics.store(counter, 2, BigInt(status));
+  Atomics.add(counter, 1, 1n);
 };
 self.addEventListener('message', (event) => {
   const message = event.data && event.data[${JSON.stringify(COUNT_MESSAGE)}];
@@ -73,10 +77,10 @@ XMLHttpRequest.prototype.send = function (...args) {
   try {
     result = send.apply(this, args);
   } catch (error) {
-    refused(this.__duckdbCountKey);
+    refused(this.__duckdbCountKey, 0);
     throw error;
   }
-  if (this.__duckdbCountKey && this.readyState === 4 && this.status !== 206) refused(this.__duckdbCountKey);
+  if (this.__duckdbCountKey && this.readyState === 4 && this.status !== 206) refused(this.__duckdbCountKey, this.status);
   if (this.__duckdbCountKey && this.readyState === 4 && this.response) add(this.__duckdbCountKey, this.response.byteLength);
   return result;
 };
@@ -93,7 +97,7 @@ FileReaderSync.prototype.readAsArrayBuffer = function (blob) {
   try {
     bytes = read.call(this, blob);
   } catch (error) {
-    if (root instanceof File) refused(fileKey(root));
+    if (root instanceof File) refused(fileKey(root), 0);
     throw error;
   }
   if (root instanceof File) add(fileKey(root), bytes.byteLength);

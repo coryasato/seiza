@@ -12,6 +12,25 @@
 
 use std::fmt;
 
+/// Whether DuckDB's read of a registered file was refused, by its host or
+/// by the browser, rather than its bytes being bad: a range that failed, or
+/// a file it couldn't size as it opened it, which DuckDB tells as no file
+/// of that name, or as one that failed to open.
+pub fn read_refused(error: &seiza_duckdb::EngineError) -> bool {
+    use seiza_duckdb::EngineError;
+    (error.is_read_failure() && !error.is_misread())
+        || matches!(error, EngineError::Engine(message)
+            if ["No files found that match the pattern", "Failed to open file"]
+                .iter()
+                .any(|words| message.contains(words)))
+}
+
+/// The status a read counter keeps of the last read refused, 0 where no
+/// answer came (`web/src/engine/reads.ts`).
+pub fn status_kept(kept: i64) -> Option<u16> {
+    u16::try_from(kept).ok().filter(|status| *status != 0)
+}
+
 /// Why a URL was refused as it was registered, as far as a page can tell
 /// (`web/src/engine/remote.ts`, `RemoteRefusalKind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -284,6 +303,12 @@ mod web {
             i64::try_from(atomics_load(&self.counter, 1)).is_ok_and(|reads| reads > 0)
         }
 
+        /// What the host answered the last read refused; none where no
+        /// answer came, or none was refused.
+        pub fn refused_status(&self) -> Option<u16> {
+            super::status_kept(i64::try_from(atomics_load(&self.counter, 2)).ok()?)
+        }
+
         /// This counter, for a file registered again: it counts on from
         /// what `before` (the last registration's, which stops counting)
         /// read.
@@ -400,6 +425,33 @@ mod web {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_kept_status_is_none_where_no_answer_came() {
+        assert_eq!(status_kept(403), Some(403));
+        assert_eq!(status_kept(0), None);
+        assert_eq!(status_kept(-1), None);
+    }
+
+    /// A refusal is the host's or the browser's; Thrift's words may be the
+    /// file's own bytes, and a query's error is neither.
+    #[test]
+    fn a_read_refused_is_told_from_a_file_misread() {
+        use seiza_duckdb::EngineError;
+        let refused = |words: &str| super::read_refused(&EngineError::Engine(words.into()));
+        assert!(refused(
+            "Error: Range request for http://x failed with error: TimeoutError"
+        ));
+        assert!(refused(
+            "IO Error: No files found that match the pattern \"tycho/url-1-r2.parquet\""
+        ));
+        assert!(refused(
+            "Invalid Error: Opening file 'tycho/url-1.parquet' failed with error: Failed to open file: tycho/url-1.parquet"
+        ));
+        assert!(!refused("Invalid Error: don't know what type: "));
+        assert!(!refused("Binder Error: no column"));
+        assert!(!super::read_refused(&EngineError::Cancelled));
+    }
+
     use super::*;
 
     #[test]

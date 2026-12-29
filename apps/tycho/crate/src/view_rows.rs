@@ -2014,7 +2014,7 @@ impl<R: Runner> Reader<R> {
         let answer = answer.await;
         self.request.sent.set(None);
         answer.map_err(|error| {
-            if error.is_read_failure() && !error.is_misread() {
+            if crate::sources::read_refused(&error) {
                 self.refused.set(true);
             }
             page_error(error)
@@ -2035,7 +2035,7 @@ fn page_error(error: EngineError) -> PageError {
     match error {
         EngineError::Cancelled => PageError::Cancelled,
         error => PageError::Failed {
-            read_failure: error.is_read_failure(),
+            read_failure: error.is_read_failure() || crate::sources::read_refused(&error),
             message: error.to_string(),
         },
     }
@@ -4762,6 +4762,11 @@ mod tests {
         // The file's own bytes, as far as this name says.
         assert_eq!(fails(MISREAD), (true, false));
         assert_eq!(fails("Error: Range request for http://x"), (true, true));
+        // Its size refused as DuckDB opened it.
+        assert_eq!(
+            fails("IO Error: No files found that match the pattern \"tycho/url-1-r2.parquet\""),
+            (true, true)
+        );
         // The refusal's, from then on.
         assert_eq!(fails(MISREAD), (true, true));
         view.named_again();

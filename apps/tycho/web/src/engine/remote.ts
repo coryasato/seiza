@@ -1,8 +1,9 @@
 /**
  * A file from a URL, as Tycho asks its host before the engine registers its
  * address: the probe (`probeRemote`), its refusals, and the fragment that
- * sizes a file in DuckDB's worker where its host answers no ranged `HEAD`
- * (a plugin of the engine's). The engine itself asks a URL's host nothing.
+ * sizes a file in DuckDB's worker where its host answers no ranged `HEAD`,
+ * and ends a read WebKit never answers (a plugin of the engine's). The
+ * engine itself asks a URL's host nothing.
  *
  * **The probe and the fragment ask the same, in the same order,** so what
  * the probe lets through opens in the worker: change the two together, and
@@ -10,6 +11,7 @@
  */
 
 import type { EnginePlugin } from '@seiza/duckdb/bridge';
+import type { Attached } from './worker.ts';
 
 /** What the probe read of a URL's file as it asked its host. */
 export interface RemoteFacts {
@@ -38,6 +40,17 @@ export interface RemoteSource {
 
 /** How long a URL's host may take to answer the probe, by default. */
 export const REMOTE_WAIT_MS = 30_000;
+
+/** How long a URL's host may send DuckDB's worker nothing, in WebKit,
+ *  before the read is given up (`REMOTE_SIZE_SOURCE`): as long as the probe
+ *  waits by default. It doubles for an address each time a read of it is
+ *  given up, to `SILENT_READ_MOST_MS`, so a host slow to begin a large range
+ *  is read at a later try. */
+export const SILENT_READ_MS = 30_000;
+export const SILENT_READ_MOST_MS = 120_000;
+/** How long the reads after one given up on fail at once: enough for its
+ *  query's others, and for the queries already behind it. */
+const GIVEN_UP_MS = 2_000;
 
 /** How many of a URL's first bytes the probe hands back
  *  (`RemoteFacts.head`), and how many of its last (`tail`: a Parquet file's
@@ -176,6 +189,17 @@ export async function probeRemote(url: string, waitMs: number, signal: AbortSign
   }
 }
 
+/** The message `registering` sends the worker; the fragment keeps it from
+ *  DuckDB. */
+const REGISTERING_MESSAGE = '__seizaRegistering';
+
+/** `url` is registered (again) next: its reads are sent, though one before
+ *  was given up on, and its query is kept out of DuckDB's errors. Posted
+ *  before the engine's register message. */
+export function registering(at: Attached, url: string): void {
+  at.worker.postMessage({ [REGISTERING_MESSAGE]: url });
+}
+
 /**
  * The worker's side of a URL's size, run before DuckDB's script, after
  * the read counter's (`reads.ts`, whose wrappers it calls: `plugins.ts`
@@ -191,15 +215,69 @@ export async function probeRemote(url: string, waitMs: number, signal: AbortSign
  * GET's `Last-Modified`. Otherwise the HEAD's own answer stands (or its
  * throw), and the open fails in DuckDB's words. `probeRemote` asks the
  * same of a host before a URL is registered, so one that registers opens.
+ *
+ * **And, in WebKit, the end of a read that goes silent.** On a busy machine
+ * WebKit now and then never tells a worker its synchronous request failed (a
+ * connection its host cut), and the worker is held for good. A `timeout` on
+ * the request ends it, thrown as any failed read is. WebKit counts it from
+ * the last bytes that came, so a slow read that keeps coming is never cut;
+ * a host slow to send the first is, so an address given up on once waits
+ * longer the next time, for the worker's life. **One silence costs one
+ * wait:** once an address is given up on, every read of it for the next
+ * `GIVEN_UP_MS` fails at once (a query's next, a `HEAD`'s `GET`, a query
+ * queued behind), or until it's registered again (`registering`), which a
+ * refused read asks for (Rust: `Workbench::hear_refused`). No longer, so an
+ * open's own later try isn't refused for it. Chromium and Firefox count the whole read, which a slow network would
+ * pass, and neither was seen to lose an answer: they get none. Nor does the
+ * page's own origin (DuckDB's extensions).
+ *
+ * **And an address's query, out of DuckDB's words.** DuckDB names the
+ * address in a failed read's error, and a signed link's query is a secret:
+ * each registered address is written without it in every error the worker
+ * posts, so no error of DuckDB's holds one on the page.
  */
 const REMOTE_SIZE_SOURCE = `{
+const webKit = /AppleWebKit\\//.test(navigator.userAgent) && !/(Chrome|Chromium|Firefox|Edg)\\//.test(navigator.userAgent);
+const elsewhere = (url) => {
+  try {
+    return new URL(url, self.origin).origin !== self.origin;
+  } catch (error) {
+    return false;
+  }
+};
+/** Each address given up on: how long its next read may be silent; and
+ *  till when its reads fail at once. */
+const waits = new Map();
+const givenUp = new Map();
+/** Each registered address with a query, as it is said. */
+const said = new Map();
+const post = self.postMessage;
+self.postMessage = function (message, ...rest) {
+  if (said.size && message && message.type === 'ERROR' && message.data) {
+    // The longest first: one address may begin another.
+    const longest = [...said].sort((a, b) => b[0].length - a[0].length);
+    for (const key of ['message', 'stack'])
+      if (typeof message.data[key] === 'string') for (const [url, shown] of longest) message.data[key] = message.data[key].replaceAll(url, shown);
+  }
+  return post.call(self, message, ...rest);
+};
+self.addEventListener('message', (event) => {
+  const url = event.data && event.data[${JSON.stringify(REGISTERING_MESSAGE)}];
+  if (!url) return;
+  event.stopImmediatePropagation();
+  givenUp.delete(url);
+  if (url.includes('?')) said.set(url, url.slice(0, url.indexOf('?')));
+});
 const open = XMLHttpRequest.prototype.open;
 const setRequestHeader = XMLHttpRequest.prototype.setRequestHeader;
 const send = XMLHttpRequest.prototype.send;
 XMLHttpRequest.prototype.open = function (method, url, ...rest) {
   // Synchronous HEADs alone: DuckDB's.
   this.__seizaHead = String(method).toUpperCase() === 'HEAD' && rest[0] === false ? { url: String(url), ranged: false } : null;
-  return open.call(this, method, url, ...rest);
+  const opened = open.call(this, method, url, ...rest);
+  this.__seizaLimited = webKit && rest[0] === false && elsewhere(String(url)) ? String(url) : null;
+  if (this.__seizaLimited) this.timeout = waits.get(this.__seizaLimited) ?? ${SILENT_READ_MS};
+  return opened;
 };
 XMLHttpRequest.prototype.setRequestHeader = function (name, value) {
   if (this.__seizaHead && String(name).toLowerCase() === 'range') this.__seizaHead.ranged = true;
@@ -207,12 +285,26 @@ XMLHttpRequest.prototype.setRequestHeader = function (name, value) {
 };
 XMLHttpRequest.prototype.send = function (...args) {
   const head = this.__seizaHead;
-  if (!head || !head.ranged) return send.apply(this, args);
+  const sent = () => {
+    const url = this.__seizaLimited;
+    if (url && performance.now() < (givenUp.get(url) ?? 0)) throw new DOMException('This address went silent', 'TimeoutError');
+    try {
+      return send.apply(this, args);
+    } catch (error) {
+      if (url && error.name === 'TimeoutError') {
+        waits.set(url, Math.min(this.timeout * 2, ${SILENT_READ_MOST_MS}));
+        givenUp.set(url, performance.now() + ${GIVEN_UP_MS});
+      }
+      throw error;
+    }
+  };
+  if (!head || !head.ranged) return sent();
   let threw = null;
   try {
-    send.apply(this, args);
+    sent();
     if (this.status === 206 && this.getResponseHeader('Content-Length') !== null) return;
   } catch (error) {
+    if (error.name === 'TimeoutError') throw error;
     threw = error;
   }
   let total = null;

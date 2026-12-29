@@ -27,15 +27,14 @@ None. The core changes next if Tycho's memory session turns the spill on (below)
 
 ## What happens next
 
-The owner's order (2026-12-26; the memory session placed 2026-12-27, the held read 2026-12-28):
+The owner's order (2026-12-26; the memory session placed 2026-12-27):
 
 | | What | Whose |
 |---|---|---|
-| 1 | A read the worker never gets an answer to, in WebKit: a session of its own | Tycho's ("Open questions") |
-| 2 | DuckDB's memory: the budget, the spill, and "Show all rows" | Tycho's |
-| 3 | Excel files, read and exported | Tycho's |
-| 4 | The observatory's one re-measure, over the dependency upgrade, the engine split, and DuckDB together; and Kirkwood's catch-up | theirs |
-| 5 | The first screen, drawn again | Tycho's |
+| 1 | DuckDB's memory: the budget, the spill, and "Show all rows" | Tycho's |
+| 2 | Excel files, read and exported | Tycho's |
+| 3 | The observatory's one re-measure, over the dependency upgrade, the engine split, and DuckDB together; and Kirkwood's catch-up | theirs |
+| 4 | The first screen, drawn again | Tycho's |
 
 **If the memory session turns the spill on,** the core changes with it (`db.open`'s `spill`, for every host or as a value a host gives; the cap; the README's "Limits": a locked query may then write to `js_buffer://tmp`, in the tab's memory). It's before the observatory's re-measure, so that is still run once.
 

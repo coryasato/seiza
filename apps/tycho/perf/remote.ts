@@ -97,6 +97,26 @@
 //   tried again by itself; the file replaced on its host (a new date,
 //   another size) closed in its words with "Open it as it is now"; a host
 //   that gives no date read again and said.
+// - `unanswered`: the host cut as a page is read, back with a new date,
+//   "Try now", closed (`--rounds` times, 2 by default): now and then, on a busy
+//   machine, WebKit never tells DuckDB's worker its request failed, and
+//   the read ends at the worker's own limit (`web/src/engine/remote.ts`,
+//   `SILENT_READ_MS`). A round that took that long is printed; one that
+//   never closes presses "Restart DuckDB" and says whether that freed the
+//   page. The notice while a try is out. To look for the hang:
+//   `--browsers webkit --only unanswered --rounds 12` in three processes
+//   (`--port`), beside `--browsers firefox --only big`.
+// - `silent`, `slowstart`, `letgo`: in WebKit alone, the one browser with
+//   the limit. A read the host never answers ends by itself and the file
+//   closes as changed; one that comes a piece every 5 s is read whole; a
+//   size never answered is given up on once, not twice; a host 40 s slow
+//   to begin is read at the next try; and an open whose footer's read is
+//   given up says the host stopped, never DuckDB's words or a Restart
+//   that isn't needed (`footer.parquet`).
+// - `signed`: a link with a query. One that expires while its footer's
+//   ask waits says what the host answered; a filter's read refused says
+//   DuckDB's words without the query and has the file registered again; and
+//   the filter asked again, the host back, is built.
 // - `damaged`: gcat with its first page header overwritten, dropped and
 //   from the host: the file opens, its rows fail in Thrift's words, and it
 //   is registered again twice and no more; then, from the host, a filter's
@@ -173,7 +193,7 @@
 //   nothing asked, held to the footer's figure.
 //
 // Usage: node apps/tycho/perf/remote.ts [url] [--browsers chromium,firefox,webkit]
-//        [--only switch,paste,…] [--phone] [--port n]
+//        [--only switch,paste,…] [--phone] [--port n] [--rounds n]
 // Against the release build (`just tycho preview`), whose server answers
 // the switch as the Worker does (`worker/src/switch.ts`).
 
@@ -196,6 +216,7 @@ const browsers = (flag('browsers') ?? 'chromium,firefox,webkit').split(',');
 const only = flag('only')?.split(',');
 const phone = process.argv.includes('--phone');
 const PORT = Number(flag('port') ?? 4296);
+const ROUNDS = Number(flag('rounds') ?? 2);
 const HOST = `127.0.0.1:${PORT}`;
 const AT = `http://${HOST}`;
 const TIMEOUT = 60_000;
@@ -234,9 +255,15 @@ const BODIES: Record<string, Buffer> = {
 
 /** What `ok` answers now: up, gone (the connection cut), a status, or the
  *  file replaced (`newdate`: another date; `other`: another size), or
- *  served with no date. */
-type Mode = 'up' | 'down' | '403' | '404' | 'newdate' | 'nodate' | 'other';
+ *  served with no date; `silent` never answers a `GET` of more than 64
+ *  bytes, `drip` sends one in 8 pieces, 5 s apart, `holding` answers
+ *  nothing until the mode is another, `sizeless` answers one `HEAD` (the
+ *  probe's), then no other and no `GET` of the first byte, and `late` sends
+ *  the first two such `GET`s 40 s late. */
+type Mode = 'up' | 'down' | 'silent' | 'drip' | 'holding' | 'sizeless' | 'late' | '403' | '404' | 'newdate' | 'nodate' | 'other';
 let mode: Mode = 'up';
+/** What `sizeless` and `late` have been asked, set to 0 with the mode. */
+let turns = 0;
 const DATE = 'Wed, 10 Dec 2026 08:00:00 GMT';
 const LATER = 'Thu, 11 Dec 2026 09:00:00 GMT';
 
@@ -294,6 +321,7 @@ function answer(request: IncomingMessage, response: ServerResponse): void {
   const host = CASES[name];
   const method = request.method ?? 'GET';
   const range = request.headers.range ?? null;
+  if (name === 'ok' && mode === 'holding') return void setTimeout(() => answer(request, response), 100); // wait: poll
   const entry: Asked = { at: Date.now(), path, method, range, bytes: 0 };
   asked.push(entry);
   const cors: Record<string, string> = host?.noCors ? {} : { 'Access-Control-Allow-Origin': '*' };
@@ -321,6 +349,7 @@ function answer(request: IncomingMessage, response: ServerResponse): void {
   const base: Record<string, string | number> = { ...cors, 'Content-Type': 'application/octet-stream', 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' };
   if (!(name === 'ok' && mode === 'nodate')) base['Last-Modified'] = name === 'ok' && mode === 'newdate' ? LATER : DATE;
   if (method === 'HEAD' && host.head === 403) return end(403, cors);
+  if (name === 'ok' && mode === 'sizeless' && ((method === 'HEAD' && turns++ > 0) || range === 'bytes=0-0')) return; // never answered
   const wanted = /^bytes=(\d*)-(\d*)$/.exec(range ?? '');
   const read = (start: number, stop: number) => (body ? body.subarray(start, stop + 1) : null);
   if (!wanted || host.whole || (method === 'HEAD' && host.head === 200)) {
@@ -340,12 +369,34 @@ function answer(request: IncomingMessage, response: ServerResponse): void {
     const zipped = gzipSync(part);
     return end(206, { ...headers, 'Content-Encoding': 'gzip', 'Content-Length': zipped.byteLength }, zipped);
   }
+  const large = name === 'ok' && method === 'GET' && stop - start + 1 > 64;
+  if (large && mode === 'silent') return; // never answered
+  if (large && mode === 'late' && turns++ < 2) {
+    const body = readFileSync(served!).subarray(start, stop + 1);
+    // wait: fixed, the host's own pace
+    return void setTimeout(() => {
+      response.writeHead(206, { ...headers, 'Content-Length': body.byteLength });
+      response.end(body);
+    }, 40_000);
+  }
   response.writeHead(206, { ...headers, 'Content-Length': stop - start + 1 });
   if (method === 'HEAD') return void response.end();
   entry.bytes = stop - start + 1;
+  if (large && mode === 'drip') return drip(response, readFileSync(served!).subarray(start, stop + 1));
   const part = read(start, stop);
   if (part) return void response.end(part);
   createReadStream(served!, { start, end: stop }).pipe(response);
+}
+/** `body` in 8 pieces, 5 s apart, the first at once. */
+function drip(response: ServerResponse, body: Buffer): void {
+  const piece = Math.ceil(body.byteLength / 8);
+  for (let n = 0; n < 8; n++)
+    // wait: fixed, the host's own pace
+    setTimeout(() => {
+      const part = body.subarray(n * piece, (n + 1) * piece);
+      if (n === 7) response.end(part);
+      else response.write(part);
+    }, n * 5000);
 }
 const server = createServer(answer);
 await new Promise<void>((resolve) => server.listen(PORT, '127.0.0.1', resolve));
@@ -1356,9 +1407,9 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
         mode = next;
         const before = asked.length;
         await page.locator('[data-try-now]').click();
-        // Fails now and then in WebKit under load: the worker held by a read
-        // whose cut WebKit never reported (`PLAN.md`, "Open questions"). The
-        // host then heard the probe's three requests and no more.
+        // Now and then in WebKit, under load, the worker is held by a read
+        // whose cut WebKit never reported, for 30 s (`unanswered`): the
+        // host then hears the probe's three requests and no more till then.
         await wbUntil(page, 'closed', (w) => w.recovery === 'closed').catch((error: Error) => {
           throw new Error(`${error.message}; the host heard since the press: ${JSON.stringify(asked.slice(before))}`);
         });
@@ -1382,6 +1433,196 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await page.locator('[data-try-now]').click();
       w = await wbUntil(page, 'no date said', (w) => /gives no date/.test(w.notice ?? ''));
       say('no date: read again, and said', w.state === 'open' && w.notice === `${HOST} gives no date for x3.parquet, so Tycho couldn't check that it hasn't changed, and read it again as it is.`, w.notice);
+    },
+  },
+
+  unanswered: {
+    async run({ page, say }) {
+      fileOr('x3.parquet');
+      await turnOn(page);
+      const start = async () => {
+        mode = 'up';
+        await go(page, BENCH);
+        await openRemote(page, 'x3.parquet');
+      };
+      const closed = (what: string, timeout: number) => wbUntil(page, what, (w) => w.recovery === 'closed', timeout);
+      for (let round = 1; round <= ROUNDS; round++) {
+        await start();
+        mode = 'down';
+        await command(page, 'jump 900000');
+        await wbUntil(page, 'stopped answering', (w) => /stopped answering/.test(w.notice ?? ''));
+        mode = 'newdate';
+        const pressed = Date.now();
+        await page.locator('[data-try-now]').click();
+        const took = await closed('closed', 90_000).then(() => Date.now() - pressed, () => null);
+        if (took !== null && took > 15_000) console.log(`     round ${round}: held, let go ${(took / 1000).toFixed(1)} s after the press`);
+        say(`round ${round} of ${ROUNDS}: cut, back, "Try now", closed`, took !== null, await notice(page));
+        if (took !== null) continue;
+        await page.getByRole('tab', { name: 'Engine' }).click();
+        await page.click('[data-restart-button]');
+        await page.click('[data-restart-ask] [data-action=restart-engine]');
+        const freed = await wbUntil(page, 'back after Restart', (w) => w.recovery === 'closed' || (w.recovery === 'running' && w.engine === 'ready'), 60_000).then((w) => w.recovery, () => null);
+        console.log(`     round ${round}: Restart DuckDB ${freed ? `freed the page (${freed})` : "didn't free the page"}`);
+      }
+      // The notice while a try is out names no wait.
+      await start();
+      mode = 'down';
+      await command(page, 'jump 900000');
+      await wbUntil(page, 'stopped answering', (w) => /stopped answering/.test(w.notice ?? ''));
+      mode = 'holding';
+      await page.locator('[data-try-now]').click();
+      const trying = await until('the notice of a try out', () => notice(page), (said) => /is trying again now/.test(said ?? ''), 10_000).catch(() => notice(page));
+      say('a try out: "is trying again now", "Try now" off', trying === `${HOST} stopped answering. The rows already read stay; Tycho is trying again now.` && (await page.locator('[data-try-now]').isDisabled()), trying);
+      mode = 'up';
+      const over = await until('the notice gone', () => notice(page), (said) => said === null, 30_000).then(() => true, () => false);
+      say('…answered: the notice gone', over, await notice(page));
+    },
+  },
+
+  silent: {
+    async run({ page, say, browser }) {
+      if (browser !== 'webkit') return;
+      fileOr('x3.parquet');
+      await turnOn(page);
+      const start = async () => {
+        mode = 'up';
+        await go(page, BENCH);
+        await openRemote(page, 'x3.parquet');
+      };
+      const closed = (what: string, timeout: number) => wbUntil(page, what, (w) => w.recovery === 'closed', timeout);
+      const names = () => page.evaluate(() => (globalThis as unknown as CheckGlobal).__checkRegistered!.filter((name) => name.endsWith('.parquet')).length);
+      const table = () => page.evaluate(() => (globalThis as unknown as CheckGlobal).__tychoTable ?? null);
+      await start();
+      mode = 'silent';
+      const from = asked.length;
+      await command(page, 'jump 900000');
+      await until('the read asked', async () => asked.slice(from), (all) => all.some((a) => a.method === 'GET'));
+      const at = Date.now();
+      mode = 'newdate';
+      const ended = await closed('the silent read ended', 50_000).then(() => Date.now() - at, () => null);
+      say('a read never answered: ends by itself after 30 s, the file asked for again', ended !== null && ended > 25_000, { ended, notice: await notice(page) });
+      await start();
+      mode = 'drip';
+      const before = asked.length;
+      await command(page, 'jump 900000');
+      await until('the read asked', async () => asked.slice(before), (all) => all.some((a) => a.method === 'GET'));
+      mode = 'up';
+      await page.waitForTimeout(42_000); // wait: fixed, longer than the drip and the read's limit
+      const slow = await until('the rows in', table, (t) => t?.pending === 0, 20_000).catch(() => null);
+      say('a read that comes slowly, for 40 s: read whole, the file never asked for again', slow?.failed === 0 && (await names()) === 1, { slow, names: await names(), notice: await notice(page) });
+    },
+  },
+
+  slowstart: {
+    async run({ page, say, browser }) {
+      if (browser !== 'webkit') return;
+      fileOr('x3.parquet');
+      await turnOn(page);
+      const start = async () => {
+        mode = 'up';
+        await go(page, BENCH);
+        await openRemote(page, 'x3.parquet');
+      };
+      // The size's HEAD, silent in the worker: no GET after it.
+      await start();
+      mode = 'down';
+      await command(page, 'jump 900000');
+      await wbUntil(page, 'stopped answering', (w) => /stopped answering/.test(w.notice ?? ''));
+      turns = 0;
+      mode = 'sizeless';
+      await page.locator('[data-try-now]').click();
+      await until("the worker's HEAD", async () => turns, (heads) => heads >= 2, 20_000);
+      const at = Date.now();
+      const from = asked.length;
+      mode = 'newdate';
+      const ended = await wbUntil(page, 'closed', (w) => w.recovery === 'closed', 50_000).then(() => Date.now() - at, () => null);
+      const second = asked.slice(from).filter((a) => a.range === 'bytes=0-0').length;
+      const refusals = await page.evaluate(() => (globalThis as unknown as CheckGlobal).__checkRefusals!.slice(-2));
+      say('a size never answered: given up after 30 s, no GET after it, the file asked for again', ended !== null && ended > 25_000 && second === 0, { ended, second, refusals, notice: await notice(page) });
+      // A host slow to begin: given up on once, then waited for.
+      await start();
+      turns = 0;
+      mode = 'late';
+      await command(page, 'jump 900000');
+      const read = await until(
+        'the rows in',
+        () => page.evaluate(() => ({ table: (globalThis as unknown as CheckGlobal).__tychoTable ?? null, names: (globalThis as unknown as CheckGlobal).__checkRegistered!.filter((name) => name.endsWith('.parquet')).length })),
+        ({ table, names }) => names >= 2 && table?.pending === 0 && table.failed === 0,
+        120_000,
+      ).catch((error: Error) => error.message);
+      say('a host that takes 40 s to begin: given up on once, then read', typeof read !== 'string' && read.names <= 3, read);
+    },
+  },
+
+  signed: {
+    async run({ page, say, browser }) {
+      fileOr('footer.parquet');
+      await turnOn(page);
+      const refusals = () => page.evaluate(() => (globalThis as unknown as CheckGlobal).__checkRefusals!);
+      // The link expires while the footer's ask waits on the visitor.
+      await locked(page);
+      await hydrated(page);
+      await typeFirst(page, `${address('footer.parquet')}?token=secret`);
+      await page.waitForSelector('[data-footer-ask]', { timeout: 30_000 });
+      mode = '403';
+      await pressWhenPressable(page, '[data-footer-allow]');
+      await wbUntil(page, 'its end', (w) => w.state === 'failed', 60_000);
+      const said = await firstScreen(page);
+      say("a link that expires before its footer's read: what the host answered", said.includes(`${HOST} won't send that file`) && said.includes('It answered 403') && !said.includes('stopped answering'), said.slice(0, 260));
+      // A step's read and a page's refused: DuckDB's words, no query.
+      mode = 'up';
+      await go(page, BENCH);
+      await locked(page);
+      await hydrated(page);
+      await typeFirst(page, `${address('gcat.parquet')}?token=secret`);
+      await opened(page, 'gcat.parquet');
+      await page.waitForTimeout(800); // wait: to convert (the table's pending at 0, idle)
+      mode = browser === 'webkit' ? 'silent' : 'down';
+      await command(page, 'filter inclination_deg > 90');
+      const cut = await until('the step refused', refusals, (all) => all.some((words) => /Range request/.test(words)), 60_000).catch(() => refusals());
+      say("a step's refused read: DuckDB's words, the link's query not in them", cut.some((words) => words.includes(`Range request for ${address('gcat.parquet')} failed`)) && !cut.some((words) => words.includes('secret')), cut);
+      // Nothing but the step was refused, and the file is asked for again:
+      // under its old name DuckDB would read those bytes wrong for good.
+      if (browser !== 'webkit') say('…the host said to have stopped, with "Try now"', await until('the notice', () => notice(page), (words) => /stopped answering/.test(words ?? ''), 10_000).then(() => true, () => false), await notice(page));
+      mode = 'up';
+      const names = () => page.evaluate(() => (globalThis as unknown as CheckGlobal).__checkRegistered!.filter((name) => name.endsWith('.parquet')));
+      const again = await until('registered again', names, (all) => all.length >= 2, 20_000).then(() => true, () => false);
+      say('…the file asked for again, no page having failed', again, await names());
+      const before = { heard: asked.length, refused: cut.length };
+      await command(page, 'filter inclination_deg > 90');
+      const built = await until('the filter built', () => page.evaluate(() => (globalThis as unknown as CheckGlobal).__tychoTable ?? null), (t) => !!t && t.rows > 0 && t.rows < 60_000 && t.pending === 0 && t.failed === 0, 30_000).then(() => true, () => false);
+      say('…asked again with the host back: it reads, and is built', built && asked.length > before.heard, { built, heard: asked.length - before.heard, refusals: (await refusals()).slice(before.refused), names: await names(), notice: await notice(page), table: await page.evaluate(() => (globalThis as unknown as CheckGlobal).__tychoTable ?? null) });
+    },
+  },
+
+  letgo: {
+    async run({ page, say, browser }) {
+      if (browser !== 'webkit') return;
+      fileOr('footer.parquet');
+      await turnOn(page);
+      await locked(page);
+      await hydrated(page);
+      const restart = page.locator('[data-refused] [data-action=restart-engine]');
+      const SAID = `${HOST} stopped answering while Tycho read the file's footer`;
+      const WAY = 'It may be slow or down. Try again, or download it, then drop it here.';
+      // Past the open's deadline (20 s), then the read given up (30 s).
+      await typeFirst(page, address('gcat.parquet', 'stall-footer'));
+      await until('Restart offered', () => restart.count(), (n) => n === 1, 40_000);
+      const freed = await until('Restart gone', () => restart.count(), (n) => n === 0, 25_000).then(() => true, () => false);
+      const said = await firstScreen(page);
+      say("a stalled footer's read given up: the alert offers no Restart after", freed && said.includes(SAID) && said.includes(WAY), { heard: asked.map((a) => `${((a.at - asked[0]!.at) / 1000).toFixed(1)} s ${a.method} ${a.range}`), said: said.slice(0, 160) });
+      await typeFirst(page, address('gcat.parquet'));
+      say('…and another address opens, DuckDB never restarted', (await opened(page, 'gcat.parquet', 30_000)).state === 'open');
+      // A large footer, whose deadline is minutes: the read ends first.
+      await go(page, BENCH);
+      await locked(page);
+      await hydrated(page);
+      await typeFirst(page, address('footer.parquet', 'stall-footer'));
+      await page.waitForSelector('[data-footer-ask]', { timeout: 30_000 });
+      await pressWhenPressable(page, '[data-footer-allow]');
+      const w = await wbUntil(page, 'its end', (w) => w.state === 'failed', 60_000);
+      const large = await firstScreen(page);
+      say("a large footer never answered: the host's words, not DuckDB's, and no Restart", large.includes(SAID) && large.includes(WAY) && !large.includes('Range request') && !(w.message ?? '').includes(HOST) && (await restart.count()) === 0, { large: large.slice(0, 260), message: w.message });
     },
   },
 

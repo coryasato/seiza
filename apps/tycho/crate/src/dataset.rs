@@ -92,7 +92,6 @@ pub struct Opened {
 }
 
 /// Why [`open`] didn't open the file.
-#[cfg(target_family = "wasm")]
 #[derive(Debug)]
 pub enum Unopened {
     /// The engine's answer: DuckDB couldn't read the file, the engine
@@ -108,6 +107,19 @@ pub enum Unopened {
     /// A URL's footer was asked about, and not allowed: "Not now", or an
     /// open with no press to ask for it (DuckDB's reopen).
     NotNow,
+}
+
+/// Why DuckDB couldn't read a Parquet file's footer: a URL's (`remote`)
+/// host refused the read, with a `status` or no answer; anything else is
+/// DuckDB's own to say.
+pub fn unread(error: seiza_duckdb::EngineError, remote: bool, status: Option<u16>) -> Unopened {
+    if !(remote && crate::sources::read_refused(&error)) {
+        return Unopened::Engine(error);
+    }
+    match status {
+        Some(status) => Unopened::Host(crate::sources::Refusal::Status(status)),
+        None => Unopened::Told(crate::remote::Refused::LetGo),
+    }
 }
 
 /// Registers `source` under the SQL name `name` and reads its summary
@@ -254,7 +266,13 @@ pub async fn open_from(
             &sent,
         )
         .await
-        .map_err(Unopened::Engine)?;
+        .map_err(|error| {
+            let status = info
+                .bytes_read
+                .as_ref()
+                .and_then(crate::sources::ReadCounter::refused_status);
+            unread(error, remote.is_some(), status)
+        })?;
         if let Some(why) = unnamable(&summary.columns) {
             return Err(Unopened::Engine(seiza_duckdb::EngineError::Engine(
                 why.into(),
