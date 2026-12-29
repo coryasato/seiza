@@ -30,6 +30,10 @@
 //!   and the file read again whole with the correction. It holds the
 //!   file's last whole read, if it had one: what a stop of DuckDB
 //!   recovers from.
+//! - **PuttingBack:** the database the views' tables are in ended, the
+//!   engine up ([`Event::Ended`]): it is detached and an empty one attached
+//!   in its place, nothing building meanwhile. It holds whose table ran
+//!   out, and the stop still being recovered from where it was Restoring.
 //! - **Closed:** the file is closed, the first screen saying why.
 //!
 //! Beside the state, whether the engine's start has **gone silent**
@@ -37,6 +41,12 @@
 //! opening, its first query, an extension, the lock) has had no answer
 //! for [`SILENT_START_MS`]. Nothing is stopped for it: the page says so and
 //! offers Retry, which is a stop the visitor makes.
+//!
+//! And whether the views have **a database to keep their tables in**
+//! ([`Recovery::keeps`]): not where the one that ended couldn't be put back,
+//! or ended again with nothing stored in it since. The file's own rows are
+//! read as ever; every build is refused at its admission until the engine
+//! is started again, which the page offers.
 //!
 //! What the page says while it isn't Running is read from the state
 //! ([`Recovery::state`]: what was running, whose stop it was, how long the
@@ -167,6 +177,37 @@
 //!   [`State::Restarting`]): nothing was open, so nothing came back; a
 //!   Restart it started over still says so. Not silent, *Closed* on an
 //!   engine that is down: [`Effect::Retry`]; the file is not opened again.
+//! - **The views' database ended** ([`Event::Ended`]: a checkpoint of it had
+//!   no memory left, and DuckDB gave up every table in it; no stop, and
+//!   never marked in the log). *Running* with a file open or still being
+//!   read, and *Restoring:* every view's tables are forgotten, none named
+//!   again, and the one whose table ran out rests, never built again unasked
+//!   ([`Effect::Empty`]); then the database is put back
+//!   ([`Effect::PutBack`]): PuttingBack. The file is neither read again nor
+//!   closed, however often it happens. Where nothing was stored in it since
+//!   it was last put back (`kept`), an empty one had no room either, and
+//!   another would have none: nothing is put back, and the views have no
+//!   database ([`Effect::Unkept`]), so nothing loops. Where they had none
+//!   already, nothing. *PuttingBack:* nothing, it's the same end heard
+//!   twice. *Every other state,* and Running with no file: nothing; no view
+//!   has a table then, and the next build's admission meets it again.
+//! - **It is put back** ([`Event::PutBack`]). *PuttingBack:*
+//!   [`Effect::Restore`] to every view, then Running, the notice saying
+//!   whose table ran out ([`Effect::Emptied`]); from a recovery,
+//!   Restoring again, whose own end says what happened. Any other state (the
+//!   file replaced, or DuckDB stopped, meanwhile): nothing.
+//! - **It couldn't be put back** ([`Event::NotPutBack`]). *PuttingBack:* the
+//!   views have no database, and are restored all the same, since the
+//!   file's own rows need none; the notice offers "Restart DuckDB"
+//!   ([`Effect::Unkept`]). *Running, Rereading, Closed* on an engine that is
+//!   up (another file, meanwhile): the views have none, and nothing else.
+//!   Any other: nothing.
+//! - **While it is put back** a stop is as one from where it was: from
+//!   Running the same rule by the file, from a recovery the second stop's.
+//!   So is Restart. Another file, or this one closed: Running. A
+//!   correction, and a remote file found changed: nothing (the holder
+//!   refuses the first as it refuses a step, and the next read that fails
+//!   finds the second again).
 //!
 //! **What was running** is the holder's to say with the stop: the task the
 //! queue ran when the stop was heard, else nothing. It is passed through to
@@ -297,6 +338,13 @@ pub enum State {
     /// A correction's read, the engine up. The file's last whole read,
     /// none where it was never read whole.
     Rereading(Option<Opened>),
+    /// The views' database ended and is being put back, the engine up.
+    /// `ran_out`: the task whose table ran out. `recovering`: the stop still
+    /// being recovered from, where its rebuilds were what ended it.
+    PuttingBack {
+        ran_out: Option<TaskId>,
+        recovering: Option<Stop>,
+    },
     Closed(Why),
 }
 
@@ -334,6 +382,20 @@ pub enum Event {
     /// A correction to how the open CSV is read, its bytes checked.
     /// `file`: what is open, as a stop is told with.
     Correct { file: File },
+    /// A checkpoint ended the views' database, every table in it gone, the
+    /// engine up. `ran_out`: the task whose table was being stored; none
+    /// for a dropped table's, or one an admission met. `file`: what is open,
+    /// as a stop is told with. `kept`: a build was let into it since it was
+    /// last put back.
+    Ended {
+        ran_out: Option<TaskId>,
+        file: File,
+        kept: bool,
+    },
+    /// The views' database is back, empty.
+    PutBack,
+    /// It couldn't be detached, or an empty one attached.
+    NotPutBack,
 }
 
 /// What the holder carries out, in order. A closed list.
@@ -375,6 +437,19 @@ pub enum Effect {
         blamed: Option<TaskId>,
         by_visitor: bool,
     },
+    /// The views' database is gone, the engine up: every task that builds in
+    /// it goes, and every view's machine hears `rows::Event::Emptied`, those
+    /// whose table `ran_out` told so. No table of it is named again.
+    Empty { ran_out: Option<TaskId> },
+    /// The database is detached and an empty one attached in its place:
+    /// answered with [`Event::PutBack`] or [`Event::NotPutBack`].
+    PutBack,
+    /// The notice says whose table ran out, and that the other views are
+    /// built again as they're opened.
+    Emptied { ran_out: Option<TaskId> },
+    /// The notice says nothing can be built until DuckDB is restarted, and
+    /// offers it.
+    Unkept,
 }
 
 /// The visitor's press that stopped the engine.
@@ -393,6 +468,9 @@ pub struct Recovery {
     pressed: Option<Press>,
     /// The engine's start has gone silent.
     silent: bool,
+    /// The views have no database: it couldn't be put back, or had no room
+    /// empty.
+    unkept: bool,
 }
 
 impl Default for Recovery {
@@ -407,6 +485,7 @@ impl Recovery {
             state: State::Running,
             pressed: None,
             silent: false,
+            unkept: false,
         }
     }
 
@@ -417,6 +496,7 @@ impl Recovery {
             state,
             pressed: None,
             silent: false,
+            unkept: false,
         }
     }
 
@@ -436,7 +516,14 @@ impl Recovery {
         self.silent
     }
 
-    /// The engine is gone or the file isn't back: a view takes no step.
+    /// The views have a database to keep their tables in: else no build is
+    /// let in until the engine is started again.
+    pub fn keeps(&self) -> bool {
+        !self.unkept
+    }
+
+    /// The engine is gone, or the file or the views' database isn't back: a
+    /// view takes no step.
     pub fn down(&self) -> bool {
         matches!(
             self.state,
@@ -445,6 +532,7 @@ impl Recovery {
                 | State::Opening(_)
                 | State::Restarting { .. }
                 | State::Rereading(_)
+                | State::PuttingBack { .. }
         )
     }
 
@@ -472,6 +560,18 @@ impl Recovery {
         if matches!(event, Event::Unstarted) {
             self.pressed = None;
         }
+        // A new engine attaches the views' database as it starts.
+        if matches!(event, Event::Stopped { .. } | Event::Ready) {
+            self.unkept = false;
+        }
+        // Where it was before the views' database ended: a stop meanwhile is
+        // one from there.
+        let state = match (state, &event) {
+            (State::PuttingBack { recovering, .. }, Event::Stopped { .. }) => {
+                recovering.map_or(State::Running, State::Restoring)
+            }
+            (state, _) => state,
+        };
         self.state = match (state, event) {
             // The engine stopped.
             // The visitor's own restart's stop: never a second stop.
@@ -543,6 +643,63 @@ impl Recovery {
                 State::Running
             }
             (State::Rereading(_), Event::Unopened(why)) => close(Why::Unopened(why), &mut out),
+
+            // The views' database ended, the engine up.
+            (
+                state @ (State::Running | State::Restoring(_)),
+                Event::Ended {
+                    ran_out,
+                    file,
+                    kept,
+                },
+            ) if file != File::None && !self.unkept => {
+                if kept {
+                    out.push(Effect::Empty { ran_out });
+                    out.push(Effect::PutBack);
+                    State::PuttingBack {
+                        ran_out,
+                        recovering: match state {
+                            State::Restoring(stop) => Some(stop),
+                            _ => None,
+                        },
+                    }
+                } else {
+                    self.unkept = true;
+                    out.push(Effect::Unkept);
+                    state
+                }
+            }
+            (
+                State::PuttingBack {
+                    ran_out,
+                    recovering,
+                },
+                Event::PutBack,
+            ) => {
+                out.push(Effect::Restore);
+                match recovering {
+                    // Its own end says what happened.
+                    Some(stop) => State::Restoring(stop),
+                    None => {
+                        out.push(Effect::Emptied { ran_out });
+                        State::Running
+                    }
+                }
+            }
+            (State::PuttingBack { recovering, .. }, Event::NotPutBack) => {
+                self.unkept = true;
+                out.push(Effect::Restore);
+                out.push(Effect::Unkept);
+                recovering.map_or(State::Running, State::Restoring)
+            }
+            (state @ (State::Running | State::Rereading(_)), Event::NotPutBack) => {
+                self.unkept = true;
+                state
+            }
+            (State::Closed(why), Event::NotPutBack) if !why.engine_down() => {
+                self.unkept = true;
+                State::Closed(why)
+            }
 
             // The engine's start, gone silent.
             (
@@ -627,7 +784,8 @@ impl Recovery {
                 | State::Opening(_)
                 | State::Restoring(_)
                 | State::Restarting { .. }
-                | State::Rereading(_),
+                | State::Rereading(_)
+                | State::PuttingBack { .. },
                 Event::Replaced,
             ) => State::Running,
             (State::Closed(why), Event::Replaced) if !why.engine_down() => State::Running,

@@ -126,6 +126,26 @@ struct Stopped {
     mark: Option<u32>,
 }
 
+/// The views' database ended, DuckDB up, as the page says it.
+#[derive(Default)]
+struct Ended {
+    /// The views whose table was being stored, told first.
+    views: Vec<ViewId>,
+    /// It as its line names it (`words::Ended::storing`).
+    storing: Option<String>,
+    memory: bool,
+    /// The exports that went with their view's rows, in words.
+    exports: Option<String>,
+}
+
+/// A build whose own table ended the views' database: its task, the views
+/// that were to read it, and its name.
+pub(super) struct RanOut {
+    pub(super) task: TaskId,
+    pub(super) views: Vec<ViewId>,
+    pub(super) storing: String,
+}
+
 /// A CSV being read again: what stops it, the number its tables are named
 /// with, and how far it is.
 struct Reading {
@@ -213,6 +233,19 @@ pub(super) struct Recovering {
     /// once it does (the engine's `retry` runs only then).
     retry_due: bool,
     stopped: Option<Stopped>,
+    /// The views' database that ended last.
+    ended: Ended,
+    /// Counts the views' databases, a new one at each start of the engine
+    /// and each put back: what a checkpoint says of one is heard only while
+    /// it's the one attached (`Workbench::views_ended`).
+    base: u64,
+    /// A build was let into that database (`recovery::Event::Ended`'s
+    /// `kept`).
+    kept_in: bool,
+    /// It is being put back: no task starts, and an admission waits.
+    putting_back: bool,
+    /// What the views' rows are built again since.
+    since: words::Since,
     reopening: Option<Task<()>>,
     /// A file from a URL being registered again by `reopening`: its way to
     /// give the open up and its name, dropped if the reopen is stopped (the
@@ -286,6 +319,7 @@ impl Recovering {
             State::Restoring(_) => "restoring",
             State::Restarting { .. } => "restarting",
             State::Rereading(_) => "rereading",
+            State::PuttingBack { .. } => "putting-back",
             State::Closed(_) => "closed",
         }
     }
@@ -294,6 +328,7 @@ impl Recovering {
     pub(super) fn refused_words(&self) -> &'static str {
         match self.state() {
             State::Rereading(_) => words::REFUSED_READING,
+            State::PuttingBack { .. } => words::REFUSED_PUTTING_BACK,
             State::Stopped(_) => words::refused(true),
             _ => words::refused(false),
         }
@@ -629,6 +664,11 @@ impl Workbench {
             self.log.settle(mark, crate::log::Reply::Answer(overtaken));
         }
         self.holding = Default::default();
+        // The next engine attaches the views' database itself.
+        self.recovering.base += 1;
+        self.recovering.kept_in = false;
+        self.recovering.putting_back = false;
+        self.clear_notice_about(&[About::Unkept]);
         self.recovering.stopped = Some(Stopped {
             blamed,
             by_visitor: false,
@@ -799,6 +839,22 @@ impl Workbench {
                 crate::targets::gate("recovered");
                 self.say_recovered(blamed, by_visitor);
             }
+            Effect::Empty { ran_out: _ } => {
+                crate::targets::gate("empty");
+                self.empty_views(cx);
+            }
+            Effect::PutBack => {
+                crate::targets::gate("put-back");
+                self.put_back(cx);
+            }
+            Effect::Emptied { ran_out: _ } => {
+                crate::targets::gate("emptied");
+                self.say_ended(|ended| ended.notice(), About::Recovered);
+            }
+            Effect::Unkept => {
+                crate::targets::gate("unkept");
+                self.say_ended(|ended| ended.unkept(), About::Unkept);
+            }
         }
     }
 
@@ -847,6 +903,7 @@ impl Workbench {
                 self.task_view_failed(view, words::BLAMED, cx);
             }
         }
+        self.recovering.since = words::Since::Stopped;
         // Each table forgot its own; none is found again by a later sort.
         self.copies.forget();
         // The haze says what was running, and the log has the step's
@@ -854,6 +911,178 @@ impl Workbench {
         // page's "When DuckDB runs out" 1 and 3). What was said before the
         // stop stays, until the recovery's own.
         self.notice = before.map(Notice::settled);
+    }
+
+    // The views' database.
+
+    /// The views' database attached now, for a checkpoint about to be sent.
+    pub(super) fn views_base(&self) -> u64 {
+        self.recovering.base
+    }
+
+    /// Whether the views' database is being put back.
+    pub(super) fn putting_back(&self) -> bool {
+        self.recovering.putting_back
+    }
+
+    /// Whether the views have a database to keep their tables in.
+    pub(super) fn keeps_views(&self) -> bool {
+        self.recovering.machine.keeps()
+    }
+
+    /// A build that stores a table is let into it.
+    pub(super) fn let_into_views(&mut self) {
+        self.recovering.kept_in = true;
+    }
+
+    /// A checkpoint ended the views' database, or found it ended, in
+    /// DuckDB's words `why`: the recovery hears it, once for each database
+    /// (`base`, [`Workbench::views_base`] as the checkpoint was sent).
+    /// `ran_out`: the build whose table it was storing, out of the queue
+    /// already. Whether it was heard.
+    pub(super) fn views_ended(
+        &mut self,
+        base: u64,
+        ran_out: Option<RanOut>,
+        why: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if base != self.recovering.base
+            || self.recovering.putting_back
+            || !self.keeps_views()
+            || self.engine_went_down(cx)
+        {
+            return false;
+        }
+        let task = ran_out.as_ref().map(|ran_out| ran_out.task);
+        let (views, storing) = ran_out
+            .map(|ran_out| (ran_out.views, ran_out.storing))
+            .unzip();
+        self.recovering.ended = Ended {
+            views: views.unwrap_or_default(),
+            storing,
+            memory: crate::chunked::duckdb_out_of_memory(why),
+            exports: None,
+        };
+        let event = recovery::Event::Ended {
+            ran_out: task,
+            file: self.file_now(),
+            kept: self.recovering.kept_in,
+        };
+        self.recover(event, cx);
+        self.recovering.putting_back || !self.keeps_views()
+    }
+
+    /// What the views' database's end is said with.
+    fn ended_words<T>(&self, say: impl FnOnce(&words::Ended<'_>) -> T) -> T {
+        let ended = &self.recovering.ended;
+        // One that ran out says so itself, and waits for "Try again".
+        let others = self.views().is_some_and(|views| {
+            views.list().iter().any(|view| {
+                !ended.views.contains(&view.id)
+                    && view.payload.machine.rest().is_none()
+                    && !view.payload.machine.is_unmade()
+                    && self.views_kept(view.id).is_some()
+            })
+        });
+        say(&words::Ended {
+            storing: ended.storing.as_deref(),
+            memory: ended.memory,
+            others,
+        })
+    }
+
+    /// Every table the views had is gone, DuckDB up: each task that builds
+    /// or reads one goes, and every view's rows hear it, those whose own
+    /// table was being stored told so. No table of it is named again.
+    fn empty_views(&mut self, cx: &mut Context<Self>) {
+        // From here to the database put back nothing starts.
+        self.recovering.putting_back = true;
+        let before = self.notice.clone();
+        self.cancel_question();
+        self.spread_ask = None;
+        self.summing = None;
+        let lost = self.exports_of_stored();
+        self.empty_tasks();
+        let line = self.ended_words(|ended| ended.line());
+        // An index or a copy waiting for its turn, or being built, ends
+        // before its table's jobs are forgotten.
+        for table in self.tables() {
+            table.read(cx).delegate().cancel_builds();
+        }
+        self.copies.empty();
+        let views: Vec<ViewId> = self
+            .views()
+            .map(|views| views.list().iter().map(|view| view.id).collect())
+            .unwrap_or_default();
+        for view in views {
+            let ran_out = self.recovering.ended.views.contains(&view);
+            let making = self.machine(view).is_some_and(|machine| machine.making());
+            let event = crate::rows::Event::Emptied {
+                ran_out: ran_out.then(|| line.clone()),
+            };
+            self.rows_event(view, event, cx);
+            if ran_out && making {
+                self.task_unstored(view, &line, cx);
+            }
+        }
+        self.rowing.forget_jobs();
+        self.holding = Default::default();
+        self.recovering.since = words::Since::Ended {
+            memory: self.recovering.ended.memory,
+        };
+        // One of the file's own rows goes on.
+        let names = self.exports_rows_lost(&lost, &line, cx);
+        self.recovering.ended.exports = words::exports_lost(&names);
+        // The recovery's own notice says it.
+        self.notice = before.map(Notice::settled);
+    }
+
+    /// The ended database let go of and an empty one attached in its place,
+    /// both taken under the lock. A stop, or a start, meanwhile answers
+    /// nothing: the new engine attached its own.
+    fn put_back(&mut self, cx: &mut Context<Self>) {
+        let engine = cx.global::<Engine>().clone();
+        let base = self.recovering.base;
+        let (_, detached) = engine.query(crate::table::VIEW_DETACH_SQL);
+        cx.spawn(async move |this, cx| {
+            let back = match detached.keep().await {
+                Ok(_) => {
+                    let (_, attached) = engine.query(crate::table::VIEW_ATTACH_SQL);
+                    attached.keep().await.map(drop)
+                }
+                Err(why) => Err(why),
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.recovering.base != base || this.engine_went_down(cx) {
+                    return;
+                }
+                this.recovering.putting_back = false;
+                let event = if back.is_ok() {
+                    this.recovering.base += 1;
+                    this.recovering.kept_in = false;
+                    recovery::Event::PutBack
+                } else {
+                    recovery::Event::NotPutBack
+                };
+                this.recover(event, cx);
+                // What waited in the queue goes on.
+                this.start_tasks(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// The notice of the views' database's end, `say`'s words, with the
+    /// exports that went with it, beside what a load said and what waits on
+    /// the visitor; it replaces only what was said of DuckDB before.
+    fn say_ended(&mut self, say: impl FnOnce(&words::Ended<'_>) -> String, about: About) {
+        let mut text = self.ended_words(say);
+        if let Some(exports) = self.recovering.ended.exports.take() {
+            text = format!("{text} {exports}");
+        }
+        self.clear_notice_about(&[About::Down, About::Recovered, About::Unkept]);
+        self.say_beside(Notice::new(text.into(), false, about));
     }
 
     /// The engine and the file are back: every view's rows hear it, the
@@ -918,10 +1147,16 @@ impl Workbench {
             State::Stopped(stop)
             | State::Starting(stop)
             | State::Opening(stop)
-            | State::Restoring(stop) => stop.by_visitor,
-            State::Running | State::Restarting { .. } | State::Rereading(_) | State::Closed(_) => {
-                stopped.is_some_and(|stopped| stopped.by_visitor)
-            }
+            | State::Restoring(stop)
+            | State::PuttingBack {
+                recovering: Some(stop),
+                ..
+            } => stop.by_visitor,
+            State::Running
+            | State::Restarting { .. }
+            | State::Rereading(_)
+            | State::PuttingBack { .. }
+            | State::Closed(_) => stopped.is_some_and(|stopped| stopped.by_visitor),
         };
         say(&words::Stop {
             file: name,
@@ -1001,8 +1236,9 @@ impl Workbench {
         if let Some(unchecked) = self.recovering.unchecked.take() {
             text = format!("{text} {unchecked}");
         }
-        // Beside what the file's load said as it came back.
-        self.clear_notice_where(|notice| !notice.ending);
+        // Beside what the file's load said as it came back, and that nothing
+        // built can be kept.
+        self.clear_notice_where(|notice| !notice.ending && notice.about != About::Unkept);
         self.say_beside(Notice::new(text.into(), false, About::Recovered));
         self.recovering.stopped = None;
     }
@@ -2075,6 +2311,7 @@ impl Workbench {
             tools.filters.len(),
             tools.sort.is_some(),
             tools.grouped.is_some(),
+            self.recovering.since,
         );
         // Its build long unanswered says so, as any task's line does.
         let shown = self.views()?.current();
@@ -2134,7 +2371,8 @@ impl Workbench {
             slot.machine.waits(),
             slot.machine.making(),
         );
-        if slot.remaking && making && !down {
+        // One whose table ran out waits for "Try again".
+        if slot.remaking && making && !down && slot.machine.rest().is_none() {
             self.remake(shown, cx);
         }
         if !down && !waits {
@@ -2165,9 +2403,11 @@ impl Workbench {
                 EngineView::starting(words::reading_status(&name, self.recovering.read_percent()))
             }
             State::Opening(_) => EngineView::starting(words::STARTING.into()),
-            State::Restoring(_) | State::Running | State::Rereading(_) | State::Closed(_) => {
-                EngineView::of(status).arriving(self.trust.duckdb_bytes())
-            }
+            State::Restoring(_)
+            | State::Running
+            | State::Rereading(_)
+            | State::PuttingBack { .. }
+            | State::Closed(_) => EngineView::of(status).arriving(self.trust.duckdb_bytes()),
         }
     }
 
@@ -2190,9 +2430,13 @@ impl Workbench {
                 let note = words::READING_NOTE.to_owned();
                 ("correcting", words::Said { label, note })
             }
-            State::Running | State::Restoring(_) | State::Restarting { .. } | State::Closed(_) => {
-                return None;
-            }
+            // The views' database takes two statements to put back: the view
+            // whose table ran out says so already, any other a moment later.
+            State::Running
+            | State::Restoring(_)
+            | State::Restarting { .. }
+            | State::PuttingBack { .. }
+            | State::Closed(_) => return None,
         };
         let mut progress = self.recovering.progress();
         // A correction's line says what it reads differently (Read 4).
@@ -2244,6 +2488,8 @@ impl Workbench {
         let said = match rest {
             crate::rows::Rest::Failed(why) => words::rest(&name, Some(why), kept.as_deref()),
             crate::rows::Rest::Stopped => words::rest(&name, None, kept.as_deref()),
+            crate::rows::Rest::RanOut(line) => words::ran_out(line, kept.as_deref()),
+            crate::rows::Rest::Unmade(line) => words::ran_out(line, None),
         };
         Some(crate::frame::RestView {
             label: said.label,

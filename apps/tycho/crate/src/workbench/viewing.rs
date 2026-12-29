@@ -57,6 +57,9 @@ pub(super) struct Slot {
     /// The engine stopped and its task isn't queued again yet: it is once
     /// the view is shown (`Workbench::holds`).
     pub(super) remaking: bool,
+    /// Its opening's entry said its table couldn't be stored: it asks again
+    /// with the task "Try again" queues.
+    pub(super) unstored: bool,
     /// The rows its table drew as the engine stopped, and where it stood
     /// over them: given back once the same rows are in
     /// (`Workbench::place_back`).
@@ -87,6 +90,7 @@ impl Slot {
             #[cfg(target_family = "wasm")]
             remake: None,
             remaking: false,
+            unstored: false,
             place: None,
             totals: None,
             readout: Default::default(),

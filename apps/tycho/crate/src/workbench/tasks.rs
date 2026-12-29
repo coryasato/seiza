@@ -155,7 +155,7 @@ enum Cancel {
     /// may have stored before the cancel lands, dropped after it.
     Query {
         engine: seiza_duckdb::Engine,
-        request: Rc<Cell<Option<seiza_duckdb::RequestId>>>,
+        flight: Flight,
         table: String,
     },
     Filter(crate::view_rows::FilterHandle<crate::view_rows::EngineRunner>),
@@ -227,6 +227,15 @@ impl Work {
     }
 }
 
+/// Where a build this module sends itself ([`store`]) is.
+#[derive(Clone, Default)]
+struct Flight {
+    /// Its query in flight, its id set as each is sent.
+    request: Rc<Cell<Option<seiza_duckdb::RequestId>>>,
+    /// Its checkpoint is out, which nothing cancels.
+    settling: Rc<Cell<bool>>,
+}
+
 impl Running {
     /// The engine it ran on is gone: nothing is sent for it, and its
     /// answer is never heard. A build the engine ran is left to end its
@@ -234,6 +243,17 @@ impl Running {
     fn forget(self) {
         if let (Cancel::Turn, Some(task)) = (&self.cancel, self.task) {
             task.detach();
+        }
+    }
+
+    /// The database it was to store in is gone, the engine up. Sent nothing,
+    /// it sends nothing (its turn, or its handle, ends it); sent, it is
+    /// stopped as any.
+    fn empty(self) {
+        match &self.cancel {
+            Cancel::Query { flight, .. } if flight.request.get().is_none() => {}
+            Cancel::Turn => self.forget(),
+            _ => self.stop(),
         }
     }
 
@@ -250,11 +270,18 @@ impl Running {
         match self.cancel {
             Cancel::Query {
                 engine,
-                request,
+                flight,
                 table,
             } => {
-                if let Some(id) = request.take() {
+                if let Some(id) = flight.request.take() {
                     engine.cancel(id);
+                }
+                // Its checkpoint may end the views' database, which only its
+                // answer says; its task gone, that says nothing else.
+                if flight.settling.get()
+                    && let Some(task) = self.task
+                {
+                    task.detach();
                 }
                 drop(
                     engine
@@ -892,9 +919,14 @@ impl Workbench {
         self.fetches(id, kind, view, &work, cx);
         self.works.pending.push((id, work));
         cx.spawn(async move |this, cx| {
+            // The database it's built in, read as its turn is given: a
+            // build before it may have had that put back.
+            watched.given().await;
+            let base = Self::base_at(&this, cx);
             watched.ended().await;
-            let _ = this.update(cx, |this, cx| {
-                this.task_ended(id, cx);
+            let _ = this.update(cx, |this, cx| match watched.ended_it() {
+                Some(ended) => this.turn_ran_out(id, base, &ended, cx),
+                None => this.task_ended(id, cx),
             });
         })
         .detach();
@@ -1057,7 +1089,8 @@ impl Workbench {
     /// Starts the next task if none is running, the shown view's builds
     /// first, one it is about to queue included.
     pub(super) fn start_tasks(&mut self, cx: &mut Context<Self>) {
-        if self.works.running.is_some() {
+        // Nor while the views' database is put back, which starts the next.
+        if self.works.running.is_some() || self.putting_back() {
             return;
         }
         let shown = self.shown_tasks(cx);
@@ -1127,7 +1160,8 @@ impl Workbench {
             return self.start_export(id, export, granted, cx);
         }
         let engine = cx.global::<seiza_duckdb::Engine>().clone();
-        let request = Rc::new(Cell::new(None));
+        let flight = Flight::default();
+        let request = flight.request.clone();
         // Each starts only once its peak fits beside what's held
         // (`crate::peak`); refused, it fails as a build that couldn't be
         // made does.
@@ -1144,16 +1178,21 @@ impl Workbench {
                 expected,
             } => {
                 let table = self.next_stored();
-                let (sending, sent_by, stored_as) =
-                    (engine.clone(), request.clone(), table.clone());
+                let (sending, sent_by, stored_as) = (engine.clone(), flight.clone(), table.clone());
                 let task = cx.spawn(async move |this, cx| {
+                    let mut ended = None;
                     let outcome = async {
                         let (expected, estimate) = match expected {
                             Some(rows) => (rows, estimate),
                             None => {
                                 let scan = Workbench::scan_at(&this, cx)?;
-                                let rows =
-                                    count_rows(&sending, &sent_by, &grouping, scan, &columns);
+                                let rows = count_rows(
+                                    &sending,
+                                    &sent_by.request,
+                                    &grouping,
+                                    scan,
+                                    &columns,
+                                );
                                 let rows = rows.await?;
                                 let build = group_build(&grouping, &columns, rows);
                                 (rows, Workbench::estimate_again(&this, id, build, cx)?)
@@ -1170,7 +1209,8 @@ impl Workbench {
                                 .map_err(Some)?;
                         }
                         let scan = Workbench::scan_at(&this, cx)?;
-                        let read = read_spread(&sending, &sent_by, grouping, &scan, &columns);
+                        let read =
+                            read_spread(&sending, &sent_by.request, grouping, &scan, &columns);
                         let (grouping, estimate) = match read.await? {
                             (grouping, false) => (grouping, estimate),
                             (grouping, true) => {
@@ -1189,21 +1229,27 @@ impl Workbench {
                             .map_err(Some)?;
                         crate::targets::gate("build");
                         let scan = Workbench::scan_at(&this, cx)?;
-                        store(
+                        let base = Self::base_at(&this, cx);
+                        let (stored, why) = store(
                             &sending, &sent_by, &grouping, scan, &columns, &stored_as, expected,
                         )
-                        .await
+                        .await;
+                        ended = why.map(|why| (base, why));
+                        stored
                     }
                     .await;
                     let _ = this.update(cx, |this, cx| {
-                        this.grouped(id, view, entry, ask, again, outcome, cx);
+                        if let Some(outcome) = this.stored_or_ended(id, view, outcome, &ended, cx) {
+                            this.grouped(id, view, entry, ask, again, outcome, cx);
+                            this.ended_beside(ended, cx);
+                        }
                         this.start_tasks_after(cx);
                     });
                 });
                 (
                     Cancel::Query {
                         engine,
-                        request,
+                        flight,
                         table: table.clone(),
                     },
                     Some(task),
@@ -1220,21 +1266,27 @@ impl Workbench {
                 let task = cx.spawn(async move |this, cx| {
                     // Its checkpoint before its answer: the queue starts
                     // the next build as this one answers.
-                    let outcome =
-                        match Workbench::admit(this.clone(), admitting, id, estimate, cx).await {
-                            Ok(()) => {
-                                crate::targets::gate("build");
-                                job.run().await
-                            }
-                            Err(why) => Err(why),
-                        };
+                    let admitted =
+                        Workbench::admit(this.clone(), admitting, id, estimate, cx).await;
+                    let (outcome, ended) = match admitted {
+                        Ok(()) => {
+                            crate::targets::gate("build");
+                            let base = Self::base_at(&this, cx);
+                            let (built, ended) = job.run().await;
+                            (built, ended.map(|ended| (base, ended.why)))
+                        }
+                        Err(why) => (Err(why), None),
+                    };
                     let _ = this.update(cx, |this, cx| {
                         let outcome = match outcome {
                             Ok(Some(filtered)) => Ok(Outcome::Filtered(filtered)),
                             Ok(None) => Err(None),
                             Err(why) => Err(Some(why)),
                         };
-                        this.all_rows_read(id, view, entry, ask, again, outcome, cx);
+                        if let Some(outcome) = this.stored_or_ended(id, view, outcome, &ended, cx) {
+                            this.all_rows_read(id, view, entry, ask, again, outcome, cx);
+                            this.ended_beside(ended, cx);
+                        }
                         this.start_tasks_after(cx);
                     });
                 });
@@ -1251,16 +1303,21 @@ impl Workbench {
                 expected,
             } => {
                 let table = self.next_stored();
-                let (sending, sent_by, stored_as) =
-                    (engine.clone(), request.clone(), table.clone());
+                let (sending, sent_by, stored_as) = (engine.clone(), flight.clone(), table.clone());
                 let task = cx.spawn(async move |this, cx| {
+                    let mut ended = None;
                     let outcome = async {
                         let (expected, estimate) = match expected {
                             Some(rows) => (rows, estimate),
                             None => {
                                 let scan = Workbench::scan_at(&this, cx)?;
-                                let rows =
-                                    count_rows(&sending, &sent_by, &grouping, scan, &columns);
+                                let rows = count_rows(
+                                    &sending,
+                                    &sent_by.request,
+                                    &grouping,
+                                    scan,
+                                    &columns,
+                                );
                                 let rows = rows.await?;
                                 let build = group_build(&grouping, &columns, rows);
                                 (rows, Workbench::estimate_again(&this, id, build, cx)?)
@@ -1271,21 +1328,27 @@ impl Workbench {
                             .map_err(Some)?;
                         crate::targets::gate("build");
                         let scan = Workbench::scan_at(&this, cx)?;
-                        store(
+                        let base = Self::base_at(&this, cx);
+                        let (stored, why) = store(
                             &sending, &sent_by, &grouping, scan, &columns, &stored_as, expected,
                         )
-                        .await
+                        .await;
+                        ended = why.map(|why| (base, why));
+                        stored
                     }
                     .await;
                     let _ = this.update(cx, |this, cx| {
-                        this.duplicates_found(id, view, entry, ask, again, shown, outcome, cx);
+                        if let Some(outcome) = this.stored_or_ended(id, view, outcome, &ended, cx) {
+                            this.duplicates_found(id, view, entry, ask, again, shown, outcome, cx);
+                            this.ended_beside(ended, cx);
+                        }
                         this.start_tasks_after(cx);
                     });
                 });
                 (
                     Cancel::Query {
                         engine,
-                        request,
+                        flight,
                         table: table.clone(),
                     },
                     Some(task),
@@ -1669,6 +1732,118 @@ impl Workbench {
         self.start_tasks(cx);
         self.publish_views();
         cx.notify();
+    }
+
+    /// The views' database as a build in it is about to be sent
+    /// ([`Workbench::views_base`]).
+    fn base_at(this: &WeakEntity<Self>, cx: &mut AsyncApp) -> u64 {
+        this.update(cx, |this, _| this.views_base()).unwrap_or(0)
+    }
+
+    /// Task `id`'s turn is over, a sort's or a filter's, and its checkpoint
+    /// `ended` the views' database, `base`: its table's readers were given it
+    /// already, and rest. One given up meanwhile has none, and isn't named.
+    fn turn_ran_out(
+        &mut self,
+        id: TaskId,
+        base: u64,
+        ended: &crate::view_rows::Ended,
+        cx: &mut Context<Self>,
+    ) {
+        let task = self.tasks.get(id).filter(|task| !task.stopping).cloned();
+        self.task_left(id);
+        let ran_out = task.map(|task| {
+            let mut views = self.copy_readers(&ended.table, None, cx);
+            for view in self.views().into_iter().flat_map(crate::views::Views::list) {
+                if self
+                    .view_parts(view.id)
+                    .is_some_and(|(table, _)| table.read(cx).delegate().reads_index(&ended.table))
+                {
+                    views.push(view.id);
+                }
+            }
+            super::recovering::RanOut {
+                task: id,
+                views,
+                storing: task.noun,
+            }
+        });
+        self.views_ended(base, ran_out, &ended.why, cx);
+        self.task_ended(id, cx);
+    }
+
+    /// `outcome` of task `id`, which makes view `view`'s rows, for its view
+    /// to read, unless its checkpoint `ended` the views' database (which one,
+    /// and DuckDB's words) with its table in it: then the recovery hears it,
+    /// and its view rests ([`Workbench::task_unstored`]). One that had failed
+    /// or was stopped is answered as ever, dropping what it stored, and only
+    /// then is the end heard ([`Workbench::ended_beside`]).
+    fn stored_or_ended(
+        &mut self,
+        id: TaskId,
+        view: ViewId,
+        outcome: Result<Outcome, Option<String>>,
+        ended: &Option<(u64, String)>,
+        cx: &mut Context<Self>,
+    ) -> Option<Result<Outcome, Option<String>>> {
+        let Some((base, why)) = ended else {
+            return Some(outcome);
+        };
+        let asked = self.tasks.get(id).filter(|task| !task.stopping);
+        let noun = asked.map(|task| task.noun.clone());
+        // Its `CREATE` can be what ended it, as it commits.
+        let stored = match &outcome {
+            Ok(_) => true,
+            Err(why) => why.as_deref().is_some_and(crate::chunked::ended_database),
+        };
+        let storing = noun.filter(|_| stored && !self.engine_went_down(cx));
+        let Some(storing) = storing else {
+            return Some(outcome);
+        };
+        let mut views = vec![view];
+        views.extend(self.sharers(view));
+        let ran_out = super::recovering::RanOut {
+            task: id,
+            views,
+            storing,
+        };
+        self.task_left(id);
+        if self.views_ended(*base, Some(ran_out), why, cx) {
+            return None;
+        }
+        // Not heard (another database is attached since, which no build
+        // spans): its table is gone all the same.
+        crate::targets::unexpected("a table's end wasn't heard");
+        self.task_view_failed(view, crate::recovery::words::UNSTORED, cx);
+        self.rows_event(view, crate::rows::Event::Unmade, cx);
+        None
+    }
+
+    /// The views' database ended beside a build's answer, which names no one
+    /// ([`Workbench::stored_or_ended`]).
+    fn ended_beside(&mut self, ended: Option<(u64, String)>, cx: &mut Context<Self>) {
+        if let Some((base, why)) = ended {
+            self.views_ended(base, None, &why, cx);
+        }
+    }
+
+    /// View `view`'s task's table couldn't be stored, `line` saying so: its
+    /// opening's entry says it, and the bar, where neither had an answer;
+    /// "Try again" has the entry ask again ([`Workbench::remake`]).
+    pub(super) fn task_unstored(&mut self, view: ViewId, line: &str, cx: &mut Context<Self>) {
+        let Some(remake) = self.remake_of(view) else {
+            return;
+        };
+        if let Some((entry, ask)) = remake.entry.filter(|(entry, _)| self.entry_asks(*entry)) {
+            let why = format!("{}: {line}.", remake.what);
+            self.log.settle(entry, Reply::Error(why.clone()));
+            self.say_for(ask, "refused", why, true, cx);
+            if let Load::Open { views, .. } = &mut self.load
+                && let Some(slot) = views.get_mut(view)
+            {
+                slot.payload.unstored = true;
+            }
+        }
     }
 
     /// The next task starts once this update is done, and with it whatever
@@ -2251,6 +2426,23 @@ impl Workbench {
         why: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        // Nowhere to keep it, which DuckDB started again has: the view rests
+        // until then, or "Try again".
+        if let Some(line) = why
+            .as_deref()
+            .filter(|why| why.contains(crate::recovery::words::UNKEPT))
+        {
+            if let Load::Open { views, .. } = &mut self.load
+                && let Some(slot) = views.get_mut(view)
+            {
+                slot.payload.remaking = slot.payload.remake.is_some();
+            }
+            self.task_unstored(view, line, cx);
+            let why = line.to_owned();
+            self.rows_event(view, crate::rows::Event::Unstored { why }, cx);
+            self.publish_views();
+            return;
+        }
         let why = format!(
             "{what}: {}.",
             why.unwrap_or_else(|| "it stopped".into())
@@ -2524,13 +2716,21 @@ impl Workbench {
             }
             _ => return,
         };
+        let mut again = false;
         if let Load::Open { views, .. } = &mut self.load
             && let Some(slot) = views.get_mut(view)
         {
             slot.payload.remaking = false;
+            again = std::mem::take(&mut slot.payload.unstored);
             // What it said of its last rows ("No duplicates") isn't said
             // of the rows it makes now.
             slot.payload.answer = None;
+        }
+        // Its table couldn't be stored, and its entry said so: it asks
+        // again, for this one to answer.
+        if again && let Some((entry, _)) = remake.entry {
+            self.log
+                .settle(entry, Reply::Asking(format!("{}…", remake.label)));
         }
         self.queue_task(
             remake.kind,
@@ -2561,6 +2761,36 @@ impl Workbench {
             work.drop_waiting();
         }
         self.exports_down(cx);
+    }
+
+    /// The views' database ended, DuckDB up: every task but an export goes,
+    /// waiting or running, and none of their answers is heard. One not sent
+    /// yet never is; one sent is canceled, and drops what it may still store.
+    pub(super) fn empty_tasks(&mut self) {
+        let tasks: Vec<TaskId> = self
+            .tasks
+            .list()
+            .iter()
+            .filter(|task| task.kind != Kind::Export)
+            .map(|task| task.id)
+            .collect();
+        for task in tasks {
+            self.tasks.remove(task);
+        }
+        if let Some(running) = self
+            .works
+            .running
+            .take_if(|running| !matches!(running.cancel, Cancel::Export { .. }))
+        {
+            running.empty();
+        }
+        for (id, work) in std::mem::take(&mut self.works.pending) {
+            if matches!(work, Work::Export(_)) {
+                self.works.pending.push((id, work));
+            } else {
+                work.drop_waiting();
+            }
+        }
     }
 
     /// The bar's answer under command `ask`'s number, as a question's
@@ -2866,23 +3096,26 @@ fn read_spread(
 /// answer is `Err(None)`; a failure after the table was made drops it.
 /// Once its `CREATE` has answered, `tycho_view` is checkpointed in the
 /// background lane before the task ends (`crate::view_rows::checkpoint`),
-/// as the engine's builds do, after any drop of its own has answered.
+/// as the engine's builds do, after any drop of its own has answered: DuckDB's
+/// words beside the answer where that ended `tycho_view`, the table with it.
 fn store(
     engine: &seiza_duckdb::Engine,
-    request: &Rc<Cell<Option<seiza_duckdb::RequestId>>>,
+    flight: &Flight,
     grouping: &Grouping,
     scan: crate::profile::Scan,
     columns: &[seiza_duckdb::sql::ColumnInfo],
     table: &str,
     expected: u64,
-) -> impl std::future::Future<Output = Result<Outcome, Option<String>>> + 'static {
+) -> impl std::future::Future<Output = (Result<Outcome, Option<String>>, Option<String>)> + 'static
+{
     let sql = grouping
         .sql(scan, columns)
         .map(|select| format!("CREATE TABLE {table} AS {select}"));
     let counts = grouping.stored_rows_sql(table, columns);
     let folding = grouping.folding();
-    let (engine, request, table) = (engine.clone(), request.clone(), table.to_owned());
+    let (engine, flight, table) = (engine.clone(), flight.clone(), table.to_owned());
     async move {
+        let Flight { request, settling } = flight;
         let sent = Cell::new(false);
         let stored = async {
             let sql = sql.map_err(|why| Some(why.to_string()))?;
@@ -2942,9 +3175,12 @@ fn store(
             })
         }
         .await;
-        if sent.get() {
-            crate::view_rows::checkpoint(&engine, crate::table::VIEW_DATABASE, true).await;
-        }
-        stored
+        let ended = if sent.get() {
+            settling.set(true);
+            crate::view_rows::checkpoint(&engine, crate::table::VIEW_DATABASE, true).await
+        } else {
+            None
+        };
+        (stored, ended)
     }
 }

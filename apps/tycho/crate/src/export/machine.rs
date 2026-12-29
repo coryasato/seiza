@@ -49,6 +49,10 @@
 //!   the page can't follow it further), `Stopped`, `Failed`, `Dropped`.
 //!   Each settles its entry once, says its news once, and, over the file it
 //!   was written from, sets the notice (a Stop sets none).
+//! - **The table its view's rows were in is gone,** DuckDB up
+//!   ([`Exports::rows_lost`]): from `Queued` to `Copying` it's stopped as by a
+//!   throw, and fails with why; one whose rows are the file's own isn't
+//!   told. From `ReadingOut` on, every row is written.
 //! - **A failed answer from DuckDB carries whether DuckDB went down**
 //!   ([`Failure::Down`]): down, it ends nothing, and DuckDB's stop
 //!   ([`Exports::engine_down`]) ends it with every task, so no next task
@@ -239,6 +243,9 @@ pub enum Event {
     ViewClosed,
     FileClosed,
     EngineDown,
+    /// The table its view's rows were in is gone, DuckDB up (the views'
+    /// database ended, `crate::recovery`): why, in words.
+    RowsLost(String),
     /// A page call with no answer of its own threw.
     Threw(String),
 }
@@ -651,7 +658,7 @@ impl Machine {
                 self.end(Ending::Stopped, out);
             }
             Event::EngineDown => self.end(Ending::Down, out),
-            Event::Threw(why) => self.end(Ending::Failed(why), out),
+            Event::Threw(why) | Event::RowsLost(why) => self.end(Ending::Failed(why), out),
             _ => {}
         }
     }
@@ -664,7 +671,11 @@ impl Machine {
                 self.file_open = false;
                 self.stop(Ending::Stopped, out);
             }
-            (_, Event::Threw(why)) => self.stop(Ending::Failed(why), out),
+            // Its rows are all in the file.
+            (Stage::ReadingOut | Stage::Releasing, Event::RowsLost(_)) => {}
+            (_, Event::Threw(why) | Event::RowsLost(why)) => {
+                self.stop(Ending::Failed(why), out);
+            }
             (_, Event::EngineDown) => self.forgotten(out),
             // Down: DuckDB's stop ends it.
             (
@@ -1205,6 +1216,25 @@ impl Exports {
         effects
     }
 
+    /// The tables that exports `lost` were to write from are gone, `why` in
+    /// words, DuckDB up: each that hadn't written them fails. Their files'
+    /// names, in the order they were asked, for the holder's one notice.
+    pub fn rows_lost(&mut self, lost: &[ExportId], why: &str) -> (Vec<String>, Effects) {
+        let loses = |id: &ExportId, machine: &Machine| {
+            machine.stoppable()
+                && !matches!(machine.stage, Stage::ReadingOut | Stage::Releasing)
+                && lost.contains(id)
+        };
+        let (ids, names): (Vec<ExportId>, Vec<String>) = self
+            .machines
+            .iter()
+            .filter(|(id, machine)| loses(id, machine))
+            .map(|(id, machine)| (*id, machine.name.clone()))
+            .unzip();
+        let effects = self.each_of(&ids, Event::RowsLost(why.to_owned()));
+        (names, effects)
+    }
+
     /// Export `id`, while it hasn't ended.
     pub fn get(&self, id: ExportId) -> Option<&Machine> {
         self.machines.get(&id)
@@ -1253,8 +1283,12 @@ impl Exports {
             .filter(|(_, machine)| which(machine))
             .map(|(id, _)| *id)
             .collect();
+        self.each_of(&ids, event)
+    }
+
+    fn each_of(&mut self, ids: &[ExportId], event: Event) -> Effects {
         let mut effects = Vec::new();
-        for id in &ids {
+        for id in ids {
             self.send(*id, event.clone(), &mut effects);
         }
         if let Some(id) = ids.first() {

@@ -75,6 +75,17 @@ impl Rowing {
     }
 }
 
+/// Why a build failed, in the words its step's reply ends with. One whose
+/// `CREATE` ended the views' database says so in Tycho's words, not DuckDB's
+/// of a database: its turn's end tells the recovery.
+fn unstored(why: String) -> String {
+    if crate::chunked::ended_database(&why) {
+        crate::recovery::words::UNSTORED.to_owned()
+    } else {
+        why.trim_end_matches('.').to_owned()
+    }
+}
+
 /// View `id`'s table and controller in `load`, shown or parked.
 pub(super) fn parts(load: &Load, id: ViewId) -> Option<(&Entity<RowTable>, &Controller)> {
     let Load::Open {
@@ -615,7 +626,7 @@ impl Workbench {
             }),
             Err(why) => rows.index_failed(job).then(|| Event::Failed {
                 job,
-                why: why.trim_end_matches('.').to_owned(),
+                why: unstored(why),
             }),
         };
         if let Some(event) = event {
@@ -682,7 +693,7 @@ impl Workbench {
             Ok(()) => Event::CopyIn { job },
             Err(why) => Event::Failed {
                 job,
-                why: why.trim_end_matches('.').to_owned(),
+                why: unstored(why),
             },
         };
         self.rows_event(view, event, cx);

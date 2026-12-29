@@ -1300,6 +1300,14 @@ impl Workbench {
         if rows.making() {
             return Err("the view's rows aren't made yet".to_owned());
         }
+        // Its table draws none, and its source would write the file's: the
+        // rows it had went with their table.
+        let gone = |machine: &crate::rows::Machine| {
+            machine.shows_stored() && (machine.down() || machine.forgot())
+        };
+        if self.machine(view).is_some_and(gone) {
+            return Err("the view's rows aren't built again yet".to_owned());
+        }
         let whole = rows.view().whole_sql().map_err(|why| match why {
             Unreadable::Sorting => "the view's rows aren't ready".to_owned(),
             // An index or a copy built over rows made again since.
@@ -1406,7 +1414,14 @@ impl Workbench {
     /// Sets an export's end as the notice, unless the notice shown is one
     /// it mustn't replace: a "Stop it" question about another export still
     /// running, or one [`super::Notice::outlives_export`] keeps.
+    /// It joins the one that says nothing can be kept, which stays up until
+    /// DuckDB is started again.
     fn notice_export_text(&mut self, text: String, error: bool) {
+        let unkept =
+            (self.notice.as_ref()).is_some_and(|notice| notice.about == super::About::Unkept);
+        if unkept {
+            return self.say_beside(super::Notice::new(text.into(), error, super::About::Export));
+        }
         let keeps = self
             .notice
             .as_ref()
@@ -1524,8 +1539,7 @@ impl Workbench {
         // The question goes with its notice, and once no export is left,
         // its notice with it.
         if !self.exporting() {
-            self.notice
-                .take_if(|notice| notice.about == super::About::StopExport);
+            self.clear_notice_about(&[super::About::StopExport]);
         }
         if self.exports.held.is_some() {
             let why = if !self.exporting() {
@@ -1855,7 +1869,7 @@ impl Workbench {
         let down = cx.global::<seiza_duckdb::Engine>().is_down()
             || !matches!(
                 self.recovering.state(),
-                State::Running | State::Rereading(_)
+                State::Running | State::Rereading(_) | State::PuttingBack { .. }
             );
         down.then(|| machine::RESTARTING.to_owned())
     }
@@ -2004,8 +2018,7 @@ impl Workbench {
         let Some(held) = self.exports.held.take() else {
             return;
         };
-        self.notice
-            .take_if(|notice| notice.about == super::About::StopExport);
+        self.clear_notice_about(&[super::About::StopExport]);
         if stop {
             // A notice carried for it stays with the file it was said of.
             let carried = self.exports.carried.take();
@@ -2098,6 +2111,38 @@ impl Workbench {
             Closing::Correction => self.exports.machines.stop(None),
         };
         self.carry_exports(effects, cx);
+    }
+
+    /// The exports that write from a table in the views' database: of a view
+    /// that draws its rows from one, or asked after a filter or a sort still
+    /// to be built. One of the file's own rows isn't, whatever was asked of
+    /// its view since. Read before the queue is emptied, which holds the
+    /// order they were asked in.
+    pub(super) fn exports_of_stored(&self) -> Vec<ExportId> {
+        (self.exports.machines.list())
+            .filter(|(id, machine)| {
+                let view = machine.view();
+                let task = self.exports.runs.get(id).and_then(|run| run.task);
+                self.machine(view).is_some_and(|rows| rows.shows_stored())
+                    || *machine.stage() == Stage::SortHeld
+                    || self.tasks.follows_build(task, view)
+            })
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    /// The tables exports `lost` were to write from are gone, `why` in
+    /// words, DuckDB up: each that hadn't written them fails, its file's name
+    /// answered for the recovery's notice.
+    pub(super) fn exports_rows_lost(
+        &mut self,
+        lost: &[ExportId],
+        why: &str,
+        cx: &mut Context<Self>,
+    ) -> Vec<String> {
+        let (names, effects) = self.exports.machines.rows_lost(lost, why);
+        self.carry_exports(effects, cx);
+        names
     }
 
     /// DuckDB stopped: every export it fails, one notice for them all

@@ -15,12 +15,13 @@
  * "An export is being written. Stop it?" ("Stop it"; its × drops the step
  * it held: an `undo`, a dropped file), runs a remote file's step asked
  * before it fetches ("Read 318 MB"; its × stops it), or asks a remote
- * file's host that stopped answering again at once ("Try now"). While an
+ * file's host that stopped answering again at once ("Try now"), or opens
+ * the Engine tab on the ask that restarts DuckDB ("Restart DuckDB"). While an
  * address opened over the file is asked of its host, its × gives it up.
  */
 
 import { useState } from 'react';
-import { cancelOpen, dismissLink, exportCalls, fetchAnswer, forgetUnopened, openEngine, showHeld, takeLink, tryNow } from './core.ts';
+import { cancelOpen, dismissLink, exportCalls, fetchAnswer, forgetUnopened, openEngine, openRestart, showHeld, takeLink, tryNow } from './core.ts';
 import { usePressable } from './hold.ts';
 import { Icon } from './icons.tsx';
 import type { FrameState } from './state.ts';
@@ -65,7 +66,8 @@ export function Notice({ state }: { state: FrameState }) {
             // "Stop it" answers the question held before a step that
             // would stop an export; a fetch's runs its step; "Try now"
             // asks the host again; "Forget it" forgets the kept views
-            // this file doesn't fit; any other button opens the Engine tab.
+            // this file doesn't fit; any other button opens the Engine tab,
+            // "Restart DuckDB" on its ask.
             data-action={notice.button === 'Read the whole file' ? 'read-whole' : undefined}
             data-fetch={notice.fetch ? '' : undefined}
             data-try-now={notice.tryNow ? '' : undefined}
@@ -87,7 +89,9 @@ export function Notice({ state }: { state: FrameState }) {
                           ? takeLink
                           : notice.button === STOP_IT
                     ? () => exportCalls.stopAnswer(true)
-                    : openEngine
+                    : notice.restart
+                      ? openRestart
+                      : openEngine
             }
             className="flex h-[26px] shrink-0 cursor-pointer items-center rounded-md border border-border-strong bg-surface px-2.5 max-sm:order-last max-sm:mb-[3px] max-sm:ml-[22px] text-[12.5px] text-foreground outline-none hover:bg-surface-active focus-visible:border-accent disabled:cursor-default disabled:opacity-50 disabled:hover:bg-surface"
           >

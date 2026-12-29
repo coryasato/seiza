@@ -398,6 +398,50 @@ fn a_save_that_throws_fails_and_ends_its_turn() {
     assert!(exports.get(id).is_none());
 }
 
+/// The table its view's rows were in is gone, DuckDB up: waiting it ends at
+/// once, copying it's canceled and lets go of what it made, and with every
+/// row written it goes on. Another isn't told.
+#[test]
+fn an_export_whose_views_table_is_gone_fails_with_why() {
+    const WHY: &str = "DuckDB ran out of memory storing the sort by mass";
+    let lost = |exports: &mut Exports, ids: &[ExportId]| {
+        let (names, effects) = exports.rows_lost(ids, WHY);
+        (names, only(effects))
+    };
+    let mut exports = Exports::new();
+    let (id, _) = press(&mut exports, true, false);
+    queued(&mut exports, id, 7);
+    assert_eq!(
+        lost(&mut exports, &[ExportId(id.0 + 1)]),
+        (Vec::new(), Vec::new())
+    );
+    let (names, failed) = lost(&mut exports, &[id]);
+    assert_eq!(names, [NAME]);
+    assert_eq!(settled(&failed), [failure(WHY.into())]);
+    assert!(failed.contains(&Effect::Dequeue));
+
+    let mut exports = Exports::new();
+    let id = copying(&mut exports);
+    let (names, stopping) = lost(&mut exports, &[id]);
+    assert_eq!(
+        (names.as_slice(), stopping),
+        (&[NAME.to_owned()][..], vec![Effect::Cancel])
+    );
+    // Told twice, it's one failure.
+    assert_eq!(lost(&mut exports, &[id]), (Vec::new(), Vec::new()));
+    let released = on(&mut exports, id, Event::Copied(Err(Failure::Canceled)));
+    assert!(matches!(released[..], [Effect::Release(_)]));
+    let failed = on(&mut exports, id, Event::Released(Ok(())));
+    assert_eq!(settled(&failed), [failure(WHY.into())]);
+    assert!(failed.contains(&Effect::EndTurn));
+
+    let mut exports = Exports::new();
+    let id = copying(&mut exports);
+    on(&mut exports, id, Event::Copied(Ok(())));
+    assert_eq!(lost(&mut exports, &[id]), (Vec::new(), Vec::new()));
+    assert!(sends(&on(&mut exports, id, Event::Released(Ok(())))));
+}
+
 /// A save past DuckDB doesn't hold the queue for the next file: its
 /// file's close ends its turn, and the save goes on to its own end; its
 /// view's close leaves it holding its turn.

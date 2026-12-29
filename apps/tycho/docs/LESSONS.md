@@ -2856,3 +2856,18 @@ Results: no results note (Tycho records no measurements); the tables are in [the
 - **The first grouping meant to spill didn't.** 1.6 million names fit in 384 MiB, and with a median beside them filled the whole cap. The check runs at 128.
 
 Results: no results note (Tycho records no measurements); what was read first is in [the note](../../../docs/research/tycho-memory.md), "Read before the limits were built".
+
+### The second session: a database that ends is put back (2026-12-29)
+
+**Surprises:**
+- **The owner's words named a thing the app doesn't have.** "Storing Grouping 1" was a design board's title; the view is called "by country", and the first run through the page said "ran out of memory storing by country". The words had passed their native test, which was given the board's name too.
+- **One end is heard several times.** The build's checkpoint, the next admission's, and a dropped table's each find the same database ended, some after it was replaced. A count of the databases, read before each build is sent, says which one a late word is about.
+- **A drop is a way to name what's gone.** A build given up drops its table as its answer is heard, and the end was heard first: the `DROP` went out after the `DETACH`. Harmless to DuckDB, and found by reading the diff. Writing its scenario showed more: a grouping stopped right then took its future with it, and no one heard the database had ended until the next build.
+- **Putting back could loop on an empty database.** With no memory left, one with nothing in it ends at its first checkpoint too. The model test asked for the rule: nothing let in since the last time means it isn't tried again.
+- **The words passed every check cut in half.** The haze's text was read from the page whole, "…storing the grouping by country"; a picture showed "storing the gr…", with "Reading groups…" still over it. An alert's label wraps now, and the check asks whether anything drawn is cut.
+- **A failure is easier to land for real than to imitate.** Filling the database under a lowered limit takes 2 to 5 s and gives DuckDB's own error and the state after it, where a made-up answer would have left a database that still worked.
+- **Six heavy pages at once timed out where one passes.** At a load of 46, Firefox missed its first minute and the check looked broken. One process a browser, on the release build, is the most this machine reads right.
+
+- **The code review found what the scenarios stopped short of.** `unkept` pressed "Restart DuckDB" over a sort, which comes back; a grouping there was lost for good, its task refused and called failed. Two more were a notice that stays: "can't keep what a view builds" held back a remote file's question for as long as it was up.
+
+Results: no results note; `just tycho recovery`'s `ended` to `behind` are the evidence.

@@ -624,6 +624,16 @@ impl Tasks {
             .find(|task| task.view == view && task.kind.makes_rows() && !task.stopping)
     }
 
+    /// Whether task `id` runs after a build of view `view`'s filter or sort,
+    /// so it was asked over the rows that build makes. One not in the queue
+    /// comes after any.
+    pub fn follows_build(&self, id: Option<TaskId>, view: ViewId) -> bool {
+        self.list
+            .iter()
+            .take_while(|task| Some(task.id) != id)
+            .any(|task| task.view == view && task.kind.engine_built() && !task.stopping)
+    }
+
     /// Moves whenever the queue does: the frame's copy is compared by it.
     pub fn revision(&self) -> u64 {
         self.revision
@@ -881,6 +891,21 @@ mod tests {
         assert!(tasks.remove(a).is_none());
         assert!(tasks.remove(b).is_some());
         assert_eq!(tasks.start_next(8.0, &[]), None);
+    }
+
+    #[test]
+    fn an_export_follows_only_a_build_of_its_view_asked_before_it() {
+        let mut tasks = Tasks::default();
+        add(&mut tasks, Kind::Sort, 2, "by mass");
+        let (export, _) = add(&mut tasks, Kind::Export, 1, "a.csv");
+        assert!(!tasks.follows_build(Some(export), 1));
+        // Another view's build is ahead of it, its own behind.
+        add(&mut tasks, Kind::Sort, 1, "by name");
+        assert!(!tasks.follows_build(Some(export), 1));
+        let (later, _) = add(&mut tasks, Kind::Export, 1, "b.csv");
+        assert!(tasks.follows_build(Some(later), 1));
+        assert!(tasks.follows_build(None, 1));
+        assert!(!tasks.follows_build(None, 3));
     }
 
     #[test]

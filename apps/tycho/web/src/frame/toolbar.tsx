@@ -120,11 +120,7 @@ function RowCount({ state, phone, note }: { state: FrameState; phone: boolean; n
   // Its rows couldn't be built again since DuckDB stopped, or aren't yet
   // while it's down: no count ("When DuckDB runs out" 7).
   if (state.tools.rest || state.tools.unbuilt)
-    return (
-      <span data-count className="shrink-0 pl-1.5 text-xs whitespace-nowrap text-foreground-subtle">
-        Not rebuilt
-      </span>
-    );
+    return <NotRebuilt />;
   // The filters asked for aren't counted yet: no count beside them that
   // would read as theirs.
   if (state.tools.counting)
@@ -144,6 +140,12 @@ function RowCount({ state, phone, note }: { state: FrameState; phone: boolean; n
   );
 }
 
+const NotRebuilt = () => (
+  <span data-count className="shrink-0 pl-1.5 text-xs whitespace-nowrap text-foreground-subtle">
+    Not rebuilt
+  </span>
+);
+
 /** A view whose own rows or groups failed: its count's place. */
 const Failed = ({ what }: { what: 'Rows' | 'Groups' }) => (
   <span data-count className="shrink-0 pl-1.5 text-xs whitespace-nowrap text-error">
@@ -156,12 +158,14 @@ const Failed = ({ what }: { what: 'Rows' | 'Groups' }) => (
 const SortNote = () => <span data-count-note className="shrink-0 pl-1.5 text-xs whitespace-nowrap text-foreground-subtle">shown as they were until it answers</span>;
 
 /** A grouped view's count: "10 groups", "Reading groups…" while its table
- *  is made, "Counting groups…" while its filters are built, or "Groups
- *  couldn't be made" if its table failed (the list says why); and what it
- *  was made of before it, at a wide page. */
+ *  is made, "Counting groups…" while its filters are built, "Not rebuilt"
+ *  while it waits for "Try again", or "Groups couldn't be made" if its
+ *  table failed (the list says why); and what it was made of before it, at
+ *  a wide page. */
 function GroupCount({ state, grouped, note }: { state: FrameState; grouped: Grouped; note: boolean }) {
   const n = state.tools.shown ?? grouped.groups;
   if (state.tools.failed) return <Failed what="Groups" />;
+  if (state.tools.rest) return <NotRebuilt />;
   return (
     <>
       <span data-count className="shrink-0 pl-1.5 text-xs whitespace-nowrap text-foreground-subtle tabular-nums">

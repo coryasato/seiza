@@ -188,6 +188,29 @@
 //!   over as a view just made, its current entry waiting for its rows as
 //!   its opening did. Heard with
 //!   no `Lost` before it by any other view, it changes nothing.
+//! - **The views' database ended** (`Emptied`; `crate::recovery`'s
+//!   PuttingBack): a `Lost` that blames nothing, on an engine that is up:
+//!   the view is `down`, its tables forgotten and not named again, until
+//!   `Restored`. Two things differ. Rows at rest (below) stay at rest: no
+//!   end of it asks them again, so nothing loops. And the view whose table
+//!   ran out as it was stored (`ran_out`) rests, saying so
+//!   (`Rest::RanOut`), its filters and sort kept: its step had landed, so its reply
+//!   stands. An index still in hand, waiting for its sort's copy, had
+//!   counted its steps: they are answered with that count, and its rows are
+//!   those that rest. A view whose task's own table ran out rests whatever
+//!   is asked of it (`Rest::Unmade`), its rows still to be made
+//!   ([`Machine::making`]): the holder queues the task again only once the
+//!   visitor asks, and a step waiting meanwhile is said not counted. Made
+//!   by a press on another view that reads it, it's this one's too, and the
+//!   rest is over. Rows asked since the table that ran out landed are built
+//!   at `Restored`, as after a stop; if they can't be had, or a Stop falls
+//!   back from them, the ones that ran out rest. Heard while `down`, or by
+//!   a view whose task had failed, it changes nothing.
+//! - **A task's table with nowhere to be kept** (`Unstored`: the views'
+//!   database couldn't be put back, so its admission refused it): the task
+//!   hasn't failed, and DuckDB started again can make it. The view rests as
+//!   where that table ran out (`Rest::Unmade`), until "Try again" or the next
+//!   engine's `Restored`.
 //! - **Rows that can't be built again** (the build of the rows that were
 //!   on screen failed or was refused, or a Stop of the build met it):
 //!   whatever waited is answered as that failure or Stop answers it, and
@@ -538,6 +561,9 @@ pub enum Event {
     /// none, and never will. Its opening's reply is the task's, as
     /// `Made`'s is.
     Unmade,
+    /// The task making the view's rows was refused, in these words, since
+    /// nothing can be kept until DuckDB is started again.
+    Unstored { why: String },
     /// The controller refused the state of the entry the log fell back to
     /// (an [`Effect::Controller`]'s `back_to`), in these words: it took the
     /// rows, the rest of its state stayed.
@@ -557,6 +583,10 @@ pub enum Event {
     /// The file was read again with a correction, its columns' types as
     /// they are now: `dropped` are the filters they can't write.
     Reread { dropped: Vec<Filter> },
+    /// The views' database ended, the engine up: every table is gone.
+    /// `ran_out`: this view's was the one being stored, in the words it
+    /// rests with.
+    Emptied { ran_out: Option<String> },
     /// The engine and the file are back.
     Restored,
     /// "Try again", on rows that couldn't be built again.
@@ -570,6 +600,13 @@ pub enum Rest {
     Failed(String),
     /// It was stopped.
     Stopped,
+    /// They were built, and DuckDB had no memory left to store their table,
+    /// in these words.
+    RanOut(String),
+    /// The same of the table a task makes for the view, which every row of
+    /// it is read from, or it had nowhere to be kept: none is to be had
+    /// until it's made.
+    Unmade(String),
 }
 
 /// What the holder carries out, in order. A closed list.
@@ -896,7 +933,9 @@ impl Machine {
     /// going back under the step that failed with them): if those can't
     /// be had either, these aren't asked again.
     pub fn rest(&self) -> Option<&Rest> {
-        self.rest.as_ref().filter(|_| self.over_again())
+        self.rest
+            .as_ref()
+            .filter(|rest| self.over_again() || (self.making && matches!(rest, Rest::Unmade(_))))
     }
 
     /// A task makes the view's rows, or makes them again since the engine
@@ -953,6 +992,13 @@ impl Machine {
     /// The rows the table draws.
     pub fn shown(&self) -> &Rows {
         &self.shown
+    }
+
+    /// Whether the rows the table draws are read through a table in the
+    /// views' database (a filter's index, a sort's copy, what a task made),
+    /// or were before it went: never what's asked beyond them.
+    pub fn shows_stored(&self) -> bool {
+        self.making || self.task_made || !self.shown.filters.is_empty() || self.shown.sort.is_some()
     }
 
     /// The rows asked: the controller's, after every event.
@@ -1183,7 +1229,7 @@ impl Machine {
     fn heard(&mut self, event: Event) -> Vec<Effect> {
         let mut out = Vec::new();
         self.fell = false;
-        if let Event::Lost { .. } = event {
+        if let Event::Lost { .. } | Event::Emptied { .. } = event {
             self.old = self.jobs;
         }
         // A late answer of the old engine's: nothing, and nothing dropped.
@@ -1201,8 +1247,10 @@ impl Machine {
                     | Event::Back { .. }
                     | Event::Made { .. }
                     | Event::Unmade
+                    | Event::Unstored { .. }
                     | Event::TryAgain
                     | Event::Lost { .. }
+                    | Event::Emptied { .. }
             )
         {
             return out;
@@ -1284,6 +1332,11 @@ impl Machine {
                 // are still to build, their count kept.
                 if std::mem::take(&mut self.making) {
                     self.made = true;
+                    // What it rested for is made, if by a press on another
+                    // view that reads it.
+                    if matches!(self.rest, Some(Rest::Unmade(_))) {
+                        self.rest = None;
+                    }
                     if !self.forgot {
                         self.count = count;
                     }
@@ -1301,6 +1354,12 @@ impl Machine {
                     self.unmade(&mut out);
                 }
             }
+            // Its steps are said not counted, as over a table that ran out.
+            Event::Unstored { why } => {
+                if self.making {
+                    self.rest = Some(Rest::Unmade(why));
+                }
+            }
             Event::BackRefused { why } => self.notice(Notice::Back(why), &mut out),
             Event::Parked => self.parked = true,
             Event::Shown => {
@@ -1314,6 +1373,7 @@ impl Machine {
                 self.close(&mut out);
             }
             Event::Lost { blamed } => self.lost(blamed, &mut out),
+            Event::Emptied { ran_out } => self.emptied(ran_out, &mut out),
             Event::Reread { dropped } => self.reread(&dropped, &mut out),
             Event::Restored => {
                 if std::mem::take(&mut self.down) {
@@ -1660,6 +1720,36 @@ impl Machine {
         }
     }
 
+    /// The views' database ended under every table. `ran_out`: this view's
+    /// was the one being stored.
+    fn emptied(&mut self, ran_out: Option<String>, out: &mut Vec<Effect>) {
+        if self.unmade {
+            return;
+        }
+        let rest = self.rest.take();
+        let own = self.making;
+        // Built, and waiting for its sort's copy: its steps were counted.
+        let counted = (ran_out.is_some() && !self.making && self.in_hand_fits())
+            .then(|| self.in_hand.take())
+            .flatten();
+        self.lost(None, out);
+        self.rest = match ran_out {
+            Some(why) if own => Some(Rest::Unmade(why)),
+            Some(why) => Some(Rest::RanOut(why)),
+            None => rest,
+        };
+        if let Some(held) = counted {
+            self.refusal = None;
+            self.sorts_refused.clear();
+            self.shown = self.asked.clone();
+            self.count = Some(held.count);
+            self.forgot = true;
+            self.unbuilt = true;
+            self.recount = false;
+            self.settle(out);
+        }
+    }
+
     /// The file was read again: the filters its columns can't write now
     /// are gone from the rows, and a view whose task failed is made again.
     fn reread(&mut self, dropped: &[Filter], out: &mut Vec<Effect>) {
@@ -1753,7 +1843,14 @@ impl Machine {
         }
         // The engine is down, or the rows couldn't be built again and the
         // visitor hasn't asked since: nothing is built, nothing lands.
-        if self.down || self.rest().is_some() {
+        if self.down {
+            return;
+        }
+        if self.rest().is_some() {
+            // A Stop, or a step refused, that left them asked: what was
+            // being built instead goes.
+            self.give_up(out);
+            self.drop_in_hand(out);
             return;
         }
         // 1. What's asked is what's shown: nothing is built.
@@ -2663,6 +2760,9 @@ impl Machine {
             && self.chosen()
             && !(self.making && !self.made);
         let on_screen = self.on_screen();
+        // Its task's table ran out, and nothing makes it until the visitor
+        // asks.
+        let unmade = matches!(self.rest(), Some(Rest::Unmade(_)));
         for entry in &mut self.pending {
             if entry.came == Came::Back || entry.quiet {
                 continue;
@@ -2671,6 +2771,8 @@ impl Machine {
                 Said::NotCounted
             } else if settled {
                 on_screen.clone()
+            } else if unmade {
+                Said::Unmade
             } else {
                 Said::Counting
             };

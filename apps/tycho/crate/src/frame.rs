@@ -1130,6 +1130,9 @@ pub struct NoticeView {
     /// Its button's words where there's a way out: "What it holds", which
     /// opens the Engine tab.
     pub button: Option<String>,
+    /// Nothing a view builds can be kept until DuckDB is restarted: its
+    /// button, "Restart DuckDB", opens the Engine tab on that ask.
+    pub restart: bool,
     /// It asks before a remote file's step fetches past the line: its
     /// button is `App.fetch_answer(ask, bytes, true)`, its ×
     /// `fetch_answer(ask, bytes, false)`, `asked` naming the ask.

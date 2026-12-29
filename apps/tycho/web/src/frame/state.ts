@@ -736,6 +736,9 @@ export interface FrameState {
     text: string;
     tone: 'error' | 'accent' | 'plain';
     button: string | null;
+    /** Nothing a view builds can be kept until DuckDB is restarted: its
+     *  button opens the Engine tab on "Restart DuckDB"'s ask. */
+    restart: boolean;
     /** It asks before a remote file's step fetches past the line: its
      *  button is `App.fetch_answer(…, true)`, its × `fetch_answer(…,
      *  false)`, each naming `asked`. */

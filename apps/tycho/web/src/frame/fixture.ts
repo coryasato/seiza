@@ -120,6 +120,7 @@ export const frame = {
     "text": "Not enough memory.",
     "tone": "error",
     "button": "What it holds",
+    "restart": true,
     "fetch": true,
     "asked": {
       "ask": 4,

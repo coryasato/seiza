@@ -31,7 +31,8 @@
 //!   entry each time and says no going back refused twice;
 //! - [`Model::recovered`]: the engine stopped anywhere in it and
 //!   recovered ends where the same events end with no stop, less the
-//!   build that was running.
+//!   build that was running; and the views' database ended there, with no
+//!   table to name, ends where they do.
 //!
 //! `cargo test -p tycho rows::model` runs [`COUNT`] seeds from 1;
 //! `ROWS_MODEL_SEED` and `ROWS_MODEL_COUNT` set the first and how many.
@@ -172,6 +173,13 @@ enum Do {
     Reread,
     /// The correction's read made no rows.
     Unread,
+    /// A checkpoint ends the views' database, the engine up: as the
+    /// view's table was stored, or with none to name.
+    Ended(Option<usize>),
+    /// It is put back, empty.
+    PutBack,
+    /// It can't be.
+    NotPutBack,
     /// "Try again" on a view whose rows couldn't be built again.
     TryAgain(usize),
     /// [`Model::recovered`]'s stop, which it leaves out to compare; and
@@ -237,6 +245,9 @@ impl Do {
             Do::Correct => "correct",
             Do::Reread => "reread",
             Do::Unread => "unread",
+            Do::Ended(..) => "ended",
+            Do::PutBack => "put_back",
+            Do::NotPutBack => "not_put_back",
             Do::TryAgain(..) => "try_again",
             Do::Blamed(..) => "blamed",
             Do::Note => "note",
@@ -265,6 +276,9 @@ impl Do {
                 | Do::Correct
                 | Do::Reread
                 | Do::Unread
+                | Do::Ended(_)
+                | Do::PutBack
+                | Do::NotPutBack
                 | Do::TryAgain(_)
         )
     }
@@ -425,7 +439,7 @@ struct Tally {
     reached: Reached,
 }
 
-const KINDS: [&str; 24] = [
+const KINDS: [&str; 27] = [
     "opened",
     "a step",
     "unsorted",
@@ -450,6 +464,9 @@ const KINDS: [&str; 24] = [
     "try again",
     "reread",
     "spread",
+    "emptied",
+    "emptied, it ran out",
+    "unstored",
 ];
 
 impl Tally {
@@ -517,13 +534,13 @@ impl Tally {
         );
         let _ = writeln!(
             said,
-            "{:<16}{:>13}{:>13}{:>13}{:>13}",
+            "{:<20}{:>13}{:>13}{:>13}{:>13}",
             "", "at rest", "index", "rows' copy", "sort's copy"
         );
         for (kind, cells) in KINDS.iter().zip(&self.cells) {
             let _ = writeln!(
                 said,
-                "{kind:<16}{:>13}{:>13}{:>13}{:>13}",
+                "{kind:<20}{:>13}{:>13}{:>13}{:>13}",
                 cells[0], cells[1], cells[2], cells[3]
             );
         }
@@ -673,12 +690,13 @@ impl Model {
         }
     }
 
-    /// DuckDB runs with the file open, and nothing of a stop is under
-    /// way.
+    /// DuckDB runs with the file open and somewhere to build, and nothing
+    /// of a stop is under way.
     fn steady(&self) -> bool {
         *self.recovery.state() == crate::recovery::State::Running
             && self.engine.takes()
             && self.engine.answers()
+            && self.recovery.keeps()
             && !self.engine.stopping
     }
 
@@ -847,7 +865,7 @@ impl Model {
         self.mended();
         for (at, view) in self.views.iter().enumerate() {
             assert!(
-                view.machine.is_closed() || !view.machine.making,
+                view.machine.is_closed() || !view.machine.making || view.machine.rest().is_some(),
                 "drained: view {at}'s task answered, and its rows still wait for it"
             );
         }
@@ -869,9 +887,11 @@ impl Model {
                 view.machine.stage() == Stage::AtRest || view.machine.rest().is_some(),
                 "drained: view {at} isn't at rest"
             );
-            // A view whose task made no rows draws none, whatever it asks.
+            // A view whose task made no rows, or whose table ran out, draws
+            // none, whatever it asks.
             assert!(
                 view.machine.unmade
+                    || matches!(view.machine.rest(), Some(Rest::Unmade(_)))
                     || view.table == view.should_draw() && *view.machine.shown() == view.controller,
                 "drained: view {at}'s table, rows, and controller differ"
             );
@@ -1049,6 +1069,18 @@ impl Model {
                     && self.engine.answers()
                     && std::mem::take(&mut self.views[view].task)
                 {
+                    // With nowhere to store it, its admission refuses it.
+                    if !self.recovery.keeps() {
+                        self.tally.reached.turned_away += 1;
+                        let why = "nowhere to keep it".to_owned();
+                        self.send(view, Event::Unstored { why });
+                        self.holds();
+                        self.note_landed();
+                        self.check();
+                        self.at += 1;
+                        return;
+                    }
+                    self.engine.kept = true;
                     let count = self.views[view].conditioned.then_some(MADE);
                     // The task's rows are the table's, unless the view
                     // had rows of its own to build over them again.
@@ -1142,6 +1174,9 @@ impl Model {
             Do::Correct => self.correct(),
             Do::Reread => self.reread(true),
             Do::Unread => self.reread(false),
+            Do::Ended(view) => self.ended(view),
+            Do::PutBack => self.put_back(true),
+            Do::NotPutBack => self.put_back(false),
             Do::TryAgain(view) => {
                 // The shown view's own button.
                 if self.open(view) && !self.views[view].machine.parked && !self.refused_down(view) {
@@ -1442,6 +1477,12 @@ impl Model {
         let Some(id) = self.views.get(view).and_then(|view| view.machine.job()) else {
             return;
         };
+        // With nowhere to store it, its admission refuses it.
+        if !self.recovery.keeps() {
+            self.tally.reached.turned_away += 1;
+            return self.fail(view);
+        }
+        self.engine.kept = true;
         let job = self.jobs.get_mut(&id).expect("a job the engine was asked");
         job.ran = Ran::In;
         self.answers.push((self.at, view, job.started));
@@ -1972,6 +2013,9 @@ impl Model {
             Event::TryAgain => 21,
             Event::Reread { .. } => 22,
             Event::Spread { .. } => 23,
+            Event::Emptied { ran_out: None } => 24,
+            Event::Emptied { ran_out: Some(_) } => 25,
+            Event::Unstored { .. } => 26,
         };
         self.tally.events += 1;
         if !machine.is_closed() {
@@ -2011,11 +2055,15 @@ impl Model {
             self.pressed(view);
         }
         let rested = self.views[view].machine.rest().is_some();
-        if matches!(event, Event::Lost { .. }) {
+        if matches!(event, Event::Lost { .. } | Event::Emptied { .. }) {
             self.views[view].lost = true;
         }
-        // Rows at rest are asked again only by the visitor.
-        self.unasked = rested && !asks;
+        // Rows at rest are asked again only by the visitor; those that
+        // rested for a task's table, once a press on another view that
+        // reads it has made it.
+        let made = matches!(event, Event::Made { .. })
+            && matches!(self.views[view].machine.rest(), Some(Rest::Unmade(_)));
+        self.unasked = rested && !asks && !made;
         self.again = self.views[view].machine.forgot();
         let effects = self.views[view].machine.handle(event, &mut self.ids);
         for effect in &effects {
@@ -2142,10 +2190,15 @@ impl Model {
                     "a step that landed is said {said:?}: entry {entry}"
                 );
                 // Nothing counted is said so only of a view whose task
-                // made no rows.
+                // made no rows, or whose table ran out.
+                let machine = &self.views[at].machine;
+                let ran_out = matches!(machine.rest(), Some(Rest::Unmade(_)));
                 assert!(
-                    (*said == Said::Unmade) == self.views[at].machine.unmade
-                        || !matches!(said, Said::Rows(_) | Said::Unmade),
+                    match said {
+                        Said::Unmade => machine.unmade || ran_out,
+                        Said::Rows(_) => !machine.unmade,
+                        _ => true,
+                    },
                     "entry {entry} of view {at} is said {said:?}"
                 );
                 // No count before a task's rows were first in.
@@ -2754,7 +2807,10 @@ impl Rng {
     /// Something of the engine's stopping or its recovery, any at all.
     fn engine(&mut self) -> Do {
         let view = self.view();
-        match self.below(39) {
+        match self.below(45) {
+            39..=41 => Do::Ended((!self.one_in(4)).then_some(view)),
+            42..=43 => Do::PutBack,
+            44 => Do::NotPutBack,
             36..=37 => Do::Silent,
             38 => Do::Answered,
             32..=34 => Do::Correct,
@@ -2851,6 +2907,8 @@ impl Rng {
                 2..=3 => Do::Silent,
                 4..=9 if model.recovery.silent() => Do::Retry,
                 10..=11 if model.recovery.silent() => Do::Answered,
+                // Its first start, or one with nothing open: seldom met.
+                12..=14 if *state == State::Running => Do::Silent,
                 _ => Do::Ready,
             })
         } else if engine.opening {
@@ -2865,6 +2923,12 @@ impl Rng {
                 0 => Do::Unread,
                 1 => Do::Correct,
                 _ => Do::Reread,
+            })
+        } else if engine.putting {
+            Some(if self.one_in(8) {
+                Do::NotPutBack
+            } else {
+                Do::PutBack
             })
         } else if engine.up == Up::Down {
             Some(Do::Retry)
@@ -2901,6 +2965,28 @@ impl Rng {
                 5..=6 => Do::Restart,
                 _ => Do::Wedge,
             };
+        }
+        // A checkpoint ends the views' database: as a table was stored
+        // more often than not, in a recovery's rebuilds too. With none
+        // left, DuckDB is started again.
+        if !model.recovery.keeps() && self.one_in(3) {
+            return Do::Restart;
+        }
+        let often = if mending { 8 } else { 40 };
+        if self.one_in(if engine.kept { often } else { 10 * often }) {
+            let stored: Vec<usize> = open
+                .iter()
+                .copied()
+                .filter(|&view| {
+                    let at = &model.views[view];
+                    at.task
+                        || at.table_index.is_some()
+                        || at.table_copy.is_some()
+                        || at.machine.in_hand().is_some()
+                })
+                .collect();
+            let named = !stored.is_empty() && !self.one_in(4);
+            return Do::Ended(named.then(|| self.pick(&stored)));
         }
         let resting: Vec<usize> = open
             .iter()
@@ -2958,13 +3044,14 @@ impl Rng {
             return match self.below(10) {
                 0..=1 => Do::Close(view),
                 2..=4 => Do::Unmade(view),
+                5 => Do::Ended(Some(view)),
                 _ => Do::Made(view),
             };
         }
         if model.views[view].family.is_some()
             && !model.views[view].task
             && !machine.making
-            && self.one_in(6)
+            && self.one_in(3)
         {
             return Do::Share(view);
         }
@@ -3479,6 +3566,25 @@ fn found_gone_back_to_as_its_view_cant_be_made_again() {
         Do::Reopened,
         Do::Back(1, 1),
         Do::Unmade(1),
+    ]);
+}
+
+/// A grouping's table that ran out, made again by a press on its
+/// duplicate: the grouping's own filter, asked before, is built over it
+/// (seed 64088).
+#[test]
+fn found_shared_table_ran_out_try_again_on_its_duplicate() {
+    Model::always(&[
+        Do::Open(false, true, None, None),
+        Do::Made(1),
+        Do::Share(1),
+        Do::Show(2),
+        Do::Ended(None),
+        Do::PutBack,
+        Do::Filter(1, "Z"),
+        Do::Ended(Some(2)),
+        Do::PutBack,
+        Do::TryAgain(2),
     ]);
 }
 

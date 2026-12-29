@@ -83,6 +83,8 @@ enum Do {
     /// DuckDB stops: `true`, an answer in flight fails first, down.
     EngineStops(bool),
     EngineUp,
+    /// The table a view's rows were in is gone, DuckDB up.
+    RowsLost(ViewId),
     /// A view's sort held before it's queued, or its hold ended.
     Sort(ViewId, bool),
     /// Another task queued.
@@ -110,6 +112,7 @@ impl Do {
             Do::CloseFile => "close_file",
             Do::EngineStops(_) => "down",
             Do::EngineUp => "up",
+            Do::RowsLost(_) => "rows_lost",
             Do::Sort(..) => "sort",
             Do::Other => "other",
             Do::OtherEnds => "other_ends",
@@ -403,6 +406,28 @@ impl Model {
             Do::EngineUp => {
                 self.up = true;
                 self.start_tasks();
+            }
+            Do::RowsLost(view) => {
+                let view = view % VIEWS;
+                if !self.up {
+                    return;
+                }
+                let unwritten = |machine: &Machine| {
+                    machine.view() == view
+                        && !matches!(machine.stage(), Stage::ReadingOut | Stage::Releasing)
+                };
+                let failing = (self.exports.list())
+                    .filter(|(_, machine)| unwritten(machine) && machine.stoppable())
+                    .count();
+                self.mark_stopped(unwritten, None);
+                self.drop_waiting(|seen| seen.view == view);
+                let lost: Vec<ExportId> = (self.exports.list())
+                    .filter(|(_, machine)| machine.view() == view)
+                    .map(|(id, _)| id)
+                    .collect();
+                let (names, effects) = self.exports.rows_lost(&lost, "it ran out");
+                assert_eq!(names.len(), failing, "names every export it fails");
+                self.carry(effects);
             }
             Do::Sort(view, held) => {
                 let view = view % VIEWS;
@@ -1065,7 +1090,7 @@ impl Rng {
             78..82 => Do::Other,
             82..86 => Do::OtherEnds,
             86..87 => Do::Throw(self.at()),
-            87..88 => Do::Wrote(self.at()),
+            87..88 => Do::RowsLost(view),
             88..93 => Do::Ask(self.below(3) as u8),
             93..98 => Do::Land(self.below(3) as u8, self.below(4) as u8),
             _ => Do::Unread,
@@ -1172,6 +1197,8 @@ struct Tally {
     dropped: u64,
     /// A Stop, a close, or DuckDB's stop met an export saving.
     saving_at_a_stop: u64,
+    /// Failed or stopping as its view's table went.
+    rows_lost: u64,
 }
 
 #[test]
@@ -1212,7 +1239,16 @@ fn random_sequences_hold_what_must_always_hold() {
                 .iter()
                 .map(|(id, seen)| (*id, seen.answers))
                 .collect();
+            let unwritten = |model: &Model| {
+                (model.exports.list())
+                    .filter(|(_, machine)| machine.stoppable())
+                    .count()
+            };
+            let before = unwritten(&model);
             model.event(*event);
+            if matches!(event, Do::RowsLost(_)) && unwritten(&model) < before {
+                tally.rows_lost += 1;
+            }
             if matches!(
                 event,
                 Do::Stop(_) | Do::StopAll | Do::CloseView(_) | Do::CloseFile | Do::EngineStops(_)
@@ -1241,7 +1277,8 @@ fn random_sequences_hold_what_must_always_hold() {
             && tally.failed > count / 2
             && tally.down > count / 3
             && tally.dropped > count
-            && tally.saving_at_a_stop > count / 30,
+            && tally.saving_at_a_stop > count / 30
+            && tally.rows_lost > count / 15,
         "the generator reaches too little: {tally:?}"
     );
 }

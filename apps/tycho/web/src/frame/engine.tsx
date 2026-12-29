@@ -20,17 +20,19 @@
  * - **Freeing memory:** what frees it, and "Restart DuckDB" (the Frame
  *   page's "When DuckDB runs out" 11 to 13): it asks once in place, saying
  *   what starts over and, for a file slow to open, what reading it again
- *   costs; while DuckDB starts again it says so beside the button, which
- *   still restarts (a load can hang too); and a running task long
- *   unanswered is said over it, since a wedge sends no error.
+ *   costs, and the notice's "Restart DuckDB" (nothing built can be kept
+ *   until then) opens the tab on that ask; while DuckDB starts again it
+ *   says so beside the button, which still restarts (a load can hang too);
+ *   and a running task long unanswered is said over it, since a wedge
+ *   sends no error.
  *
  * Nothing reads DuckDB on a timer: the app reads it when what's built
  * changes, and the tab asks once as it's shown (`readHolds`).
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Connections } from './connections.tsx';
-import { canvasKeys, readHolds, viewCalls } from './core.ts';
+import { canvasKeys, getRestartAsks, readHolds, subscribeRestart, takeRestartAsk, viewCalls } from './core.ts';
 import { Icon, kindIcon } from './icons.tsx';
 import type { FrameState, Restart } from './state.ts';
 import { CLOSING_STOPS, STOP_IT, useWritingViews } from './stop-ask.ts';
@@ -118,8 +120,14 @@ function BuiltRow({ view, writing }: { view: FrameState['holds']['built'][number
 }
 
 /** "Restart DuckDB", asked once in its own place. */
-function RestartDuckDB({ restart }: { restart: Restart }) {
+function RestartDuckDB({ restart, shown }: { restart: Restart; shown: boolean }) {
   const [asking, setAsking] = useState(false);
+  // The notice's press opened the tab on it: the ask, its Restart focused,
+  // which scrolls it into view.
+  const asks = useSyncExternalStore(subscribeRestart, getRestartAsks, () => 0);
+  useEffect(() => {
+    if (shown && takeRestartAsk()) setAsking(true);
+  }, [asks, shown]);
   // Where focus goes as the ask is answered: the button again after
   // Cancel, the table after Restart.
   const [answered, setAnswered] = useState<'cancel' | 'restart' | null>(null);
@@ -257,7 +265,7 @@ export function EngineTab({ state, shown }: { state: FrameState; shown: boolean 
           {holds.freeing}
           {holds.freeingRestart && ` ${holds.freeingRestart}`}
         </p>
-        {state.restart && <RestartDuckDB restart={state.restart} />}
+        {state.restart && <RestartDuckDB restart={state.restart} shown={shown} />}
       </section>
     </div>
   );

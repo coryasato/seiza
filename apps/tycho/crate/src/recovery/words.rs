@@ -5,7 +5,9 @@
 //!
 //! The words never claim a cause: a step "was running" when DuckDB
 //! stopped, and its build "stopped while it was built"; nothing says it
-//! stopped DuckDB.
+//! stopped DuckDB. The one exception is the views' database ended
+//! ([`Ended`]): DuckDB is up and said why, so its cause is said, and only
+//! where it said it ([`Ended::memory`]).
 
 use super::Why;
 use crate::chunked::Early;
@@ -27,6 +29,22 @@ pub const REFUSED_OFFERED: &str =
 /// file's rows aren't back.
 pub const REFUSED_READING: &str =
     "The file is being read again. Try that when this view's rows are back.";
+
+/// The same while the views' database is put back: DuckDB is up, and so is
+/// the file.
+pub const REFUSED_PUTTING_BACK: &str =
+    "The views are being set up again. Try that when this view's rows are back.";
+
+/// What a build is refused with while the views have no database to keep
+/// its table in: "Couldn't sort: DuckDB can't keep what a view builds until
+/// it's restarted." The notice that says it offers the restart.
+pub const UNKEPT: &str = "DuckDB can't keep what a view builds until it's restarted";
+
+/// The button beside it, which opens the restart's ask in the Engine tab.
+pub const RESTART: &str = "Restart DuckDB";
+
+/// What a build whose own `CREATE` ended the views' database fails with.
+pub const UNSTORED: &str = "DuckDB couldn't store it";
 
 /// What the haze says under a correction's read, over Stop (Read 4).
 pub const READING_NOTE: &str = "The rows come back when it ends. Stop keeps the rows read so far.";
@@ -90,11 +108,32 @@ pub fn not_rebuilt(kept: Option<&str>) -> String {
     }
 }
 
-/// The haze over a view shown for the first time since DuckDB stopped,
-/// while its rows are built again, with its Stop.
-pub fn rebuilding(view: &str, filters: usize, sorted: bool, grouped: bool) -> Said {
+/// What the views' rows are built again since.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Since {
+    #[default]
+    Stopped,
+    /// The views' database ended, for want of memory where DuckDB said so.
+    Ended { memory: bool },
+}
+
+impl Since {
+    fn words(self) -> &'static str {
+        match self {
+            Since::Stopped => "DuckDB stopped",
+            Since::Ended { memory: true } => "DuckDB ran out of memory",
+            Since::Ended { memory: false } => "DuckDB lost the views' tables",
+        }
+    }
+}
+
+/// The haze over a view shown for the first time since DuckDB stopped, or
+/// since the views' database ended, while its rows are built again, with its
+/// Stop.
+pub fn rebuilding(view: &str, filters: usize, sorted: bool, grouped: bool, since: Since) -> Said {
+    let since = since.words();
     let what = if grouped {
-        "Its groups, as they were before DuckDB stopped.".to_owned()
+        format!("Its groups, as they were before {since}.")
     } else {
         let filters = match filters {
             0 => None,
@@ -103,11 +142,11 @@ pub fn rebuilding(view: &str, filters: usize, sorted: bool, grouped: bool) -> Sa
         };
         match (filters, sorted) {
             (Some(filters), true) => {
-                format!("{filters} and its sort, as they were before DuckDB stopped.")
+                format!("{filters} and its sort, as they were before {since}.")
             }
-            (Some(filters), false) => format!("{filters}, as they were before DuckDB stopped."),
-            (None, true) => "Its sort, as it was before DuckDB stopped.".into(),
-            (None, false) => "Its rows, as they were before DuckDB stopped.".into(),
+            (Some(filters), false) => format!("{filters}, as they were before {since}."),
+            (None, true) => format!("Its sort, as it was before {since}."),
+            (None, false) => format!("Its rows, as they were before {since}."),
         }
     };
     Said {
@@ -444,6 +483,79 @@ pub fn rest(view: &str, why: Option<&str>, kept: Option<&str>) -> Said {
     }
 }
 
+/// The views' database ended, DuckDB up: what it's said with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ended<'a> {
+    /// Whose table was being stored, as its task names it ("the grouping by
+    /// country", "the sort by rating"). None for a dropped table's, or one an admission met.
+    pub storing: Option<&'a str>,
+    /// DuckDB said its memory ran out; else only that it couldn't store.
+    pub memory: bool,
+    /// Another view has rows to build again.
+    pub others: bool,
+}
+
+impl Ended<'_> {
+    /// "DuckDB ran out of memory storing the grouping by country": the haze's line over
+    /// the view whose table it was, and the notice's first words.
+    pub fn line(&self) -> String {
+        let how = if self.memory {
+            "ran out of memory storing"
+        } else {
+            "couldn't store"
+        };
+        format!(
+            "DuckDB {how} {}",
+            self.storing.unwrap_or("the views' tables")
+        )
+    }
+
+    /// The notice once the database is put back.
+    pub fn notice(&self) -> String {
+        let which = match (self.others, self.storing) {
+            (false, _) => "",
+            (true, Some(_)) => " The other views are built again when you open them.",
+            (true, None) => " The views are built again when you open them.",
+        };
+        format!("{}.{which}", self.line())
+    }
+
+    /// The notice where it couldn't be put back, over "Restart DuckDB".
+    pub fn unkept(&self) -> String {
+        format!("{}. {UNKEPT}.", self.line())
+    }
+}
+
+/// The haze over a view whose table DuckDB couldn't store, `line` saying so
+/// ([`Ended::line`]), over "Try again". `kept` is what it keeps ([`kept`]),
+/// none for a view whose rows a task makes.
+pub fn ran_out(line: &str, kept: Option<&str>) -> Said {
+    let kept = kept
+        .map(|kept| format!("{}. ", capitalized(kept)))
+        .unwrap_or_default();
+    // With nowhere to keep it, room is no help: its line says what is.
+    let room = if line.contains(UNKEPT) {
+        ""
+    } else {
+        " Closing a view may make room for this one."
+    };
+    Said {
+        label: line.to_owned(),
+        note: format!("{kept}The file is still open, with every row.{room}"),
+    }
+}
+
+/// Beside either notice, the exports that went with the tables they were to
+/// write, `names` in the order they were asked.
+pub fn exports_lost(names: &[String]) -> Option<String> {
+    let (first, rest) = names.split_first()?;
+    let more = match rest.len() {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    Some(format!("Couldn't write {first}{more}. Nothing was saved."))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -472,6 +584,86 @@ mod tests {
             STOP.reading().note,
             "DuckDB stopped while the sort by rating was running, and was started again. This \
              view's rows come back when the file is read."
+        );
+    }
+
+    #[test]
+    fn the_views_database_ended_says_whose_table_and_what_comes_back() {
+        let ended = Ended {
+            storing: Some("the grouping by country"),
+            memory: true,
+            others: true,
+        };
+        assert_eq!(
+            ended.notice(),
+            "DuckDB ran out of memory storing the grouping by country. The other views are built \
+             again when you open them."
+        );
+        let alone = Ended {
+            others: false,
+            ..ended
+        };
+        assert_eq!(
+            alone.notice(),
+            "DuckDB ran out of memory storing the grouping by country."
+        );
+        let unnamed = Ended {
+            storing: None,
+            ..ended
+        };
+        assert_eq!(
+            unnamed.notice(),
+            "DuckDB ran out of memory storing the views' tables. The views are built again when \
+             you open them."
+        );
+        assert_eq!(
+            ended.unkept(),
+            "DuckDB ran out of memory storing the grouping by country. DuckDB can't keep \
+             what a view builds until it's restarted."
+        );
+        // DuckDB named no cause: none is claimed.
+        let other = Ended {
+            memory: false,
+            ..alone
+        };
+        assert_eq!(
+            other.notice(),
+            "DuckDB couldn't store the grouping by country."
+        );
+    }
+
+    #[test]
+    fn a_view_whose_table_ran_out_says_what_is_left() {
+        let line = "DuckDB ran out of memory storing the sort by rating";
+        let said = ran_out(line, kept(1, true, false).as_deref());
+        assert_eq!(said.label, line);
+        assert_eq!(
+            said.note,
+            "Its filter and its sort are kept. The file is still open, with every row. Closing a \
+             view may make room for this one."
+        );
+        assert!(ran_out(line, None).note.starts_with("The file is still"));
+        assert_eq!(
+            ran_out(UNKEPT, None).note,
+            "The file is still open, with every row."
+        );
+        assert_eq!(exports_lost(&[]), None);
+        assert_eq!(
+            exports_lost(&["a.csv".into(), "b.csv".into()]).as_deref(),
+            Some("Couldn't write a.csv and 1 more. Nothing was saved.")
+        );
+    }
+
+    #[test]
+    fn rows_built_again_say_since_when() {
+        let note = |since| rebuilding("by rating", 0, true, false, since).note;
+        assert_eq!(
+            note(Since::Ended { memory: true }),
+            "Its sort, as it was before DuckDB ran out of memory."
+        );
+        assert_eq!(
+            note(Since::Ended { memory: false }),
+            "Its sort, as it was before DuckDB lost the views' tables."
         );
     }
 
@@ -599,7 +791,7 @@ mod tests {
             not_rebuilt(kept(1, true, false).as_deref()),
             "Not rebuilt · its filter and its sort are kept"
         );
-        let said = rebuilding("long replies", 1, true, false);
+        let said = rebuilding("long replies", 1, true, false, Since::Stopped);
         assert_eq!(said.label, "Building long replies again");
         assert_eq!(
             said.note,

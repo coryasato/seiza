@@ -198,13 +198,14 @@ const HAZE_NOTE = 'text-xs leading-[17px] text-pretty text-foreground-muted tabu
 
 /** A line on the haze: an icon (a ring for work under way, an info sign
  *  for what stopped), its label, a button on its row, a bar where how far
- *  it is is known, its note, and buttons under it. */
+ *  it is is known, its note, and buttons under it. An alert's label wraps:
+ *  it says what went wrong, and of which build, so it's never cut. */
 function HazeLine({ icon, label, button, progress, note, below, live = 'status' }: { icon: 'ring' | 'stopped'; label: string; button?: ReactNode; progress?: { share: number; read: string } | null; note?: string; below?: ReactNode; live?: 'status' | 'alert' }) {
   return (
     <div role={live} data-haze-line className="flex min-w-0 flex-col gap-3">
       <div className="flex min-w-0 items-center gap-2 text-[13.5px] font-medium text-foreground">
         {icon === 'ring' ? <Ring size={15} /> : <Icon name="info" className="shrink-0 text-error" />}
-        <span className="min-w-0 flex-1 truncate">{label}</span>
+        <span className={`min-w-0 flex-1 ${live === 'alert' ? 'text-pretty break-words' : 'truncate'}`}>{label}</span>
         {button}
       </div>
       {progress && (

@@ -35,6 +35,14 @@
 //!   ([`Do::Fail`]), a task ([`Do::Unmade`]).
 //! - **Answers late** ([`Do::Late`]): an old generation's answer, in or
 //!   failed, after the stop and after the restart.
+//! - **Loses the views' database at a checkpoint** ([`Do::Ended`]), itself
+//!   still up: as a view's table was stored (the last it built, a sort's
+//!   copy every view's that reads it, a task's own table), or with no
+//!   table to name; every index, copy, and stored table goes, and what it
+//!   was building. It is put back ([`Do::PutBack`]) or not
+//!   ([`Do::NotPutBack`]), and one that ended with nothing stored in it
+//!   since has no room for another. With none, every build is refused
+//!   ([`Model::land`], [`Do::Made`]) until it is started again.
 //! - **Doesn't answer** ([`Do::Wedge`]), until it is stopped.
 //! - **Names its tables by its jobs' ids,** never given twice, each job
 //!   its generation's: one named in another generation is seen.
@@ -92,12 +100,21 @@
 //!     is ever said to be silent.
 //! 15. **A press while a correction's read is recovered keeps the
 //!     correction.**
+//! 16. **The views' database ending closes nothing and fails no step:** the
+//!     file and every view stay open, the views whose table ran out rest,
+//!     and with none named each view ends where it would have
+//!     ([`Model::recovered`]). It is said, once: whose table ran out, or
+//!     that there's nowhere to build ([`Recovery::keeps`]).
+//! 17. **Nothing is built while it is put back,** and what ran out is
+//!     built again only by a press ([`Model::start`]).
 
 use super::*;
 use crate::recovery::{self, File, Opened, SLOW_OPEN_MS, Shape, State, Why};
 
 /// What a blamed build fails with.
 pub(super) const STOPPED: &str = "DuckDB stopped while it was built";
+/// What rows whose table ran out rest with.
+const RAN_OUT: &str = "DuckDB ran out of memory storing it";
 /// The owner of a log entry no view owns: a stop's mark.
 pub(super) const NO_VIEW: usize = usize::MAX;
 
@@ -134,7 +151,14 @@ pub(super) struct Engine {
     pub(super) opening: bool,
     /// A correction's read of the file is under way.
     pub(super) rereading: bool,
-    /// Jobs with an id under this were an engine's that's gone.
+    /// The views' database ended and is being put back.
+    pub(super) putting: bool,
+    /// Something was stored in it since it was last put back.
+    pub(super) kept: bool,
+    /// The views whose table ran out as it ended.
+    ran_out: Vec<usize>,
+    /// Jobs with an id under this were an engine's that's gone, or its
+    /// views' database's.
     pub(super) old: u64,
 }
 
@@ -148,13 +172,17 @@ impl Engine {
             file_in: Some(0),
             opening: false,
             rereading: false,
+            putting: false,
+            kept: false,
+            ran_out: Vec::new(),
             old: 0,
         }
     }
 
-    /// It can be given a build: ready, the file open in it.
+    /// It can be given a build: ready, the file open in it, and the views'
+    /// database not being put back.
     pub(super) fn takes(&self) -> bool {
-        self.up == Up::Ready && self.file_in == Some(self.generation)
+        self.up == Up::Ready && self.file_in == Some(self.generation) && !self.putting
     }
 
     /// It answers what it was given.
@@ -172,7 +200,7 @@ pub(super) struct Blamed {
     asked_again: bool,
 }
 
-const EVENTS: [&str; 14] = [
+const EVENTS: [&str; 17] = [
     "stopped",
     "restart",
     "read again",
@@ -187,9 +215,12 @@ const EVENTS: [&str; 14] = [
     "correct",
     "silent",
     "answered",
+    "ended",
+    "put back",
+    "not put back",
 ];
 
-const STATES: [&str; 8] = [
+const STATES: [&str; 9] = [
     "running",
     "stopped",
     "starting",
@@ -198,6 +229,7 @@ const STATES: [&str; 8] = [
     "restarting",
     "closed",
     "rereading",
+    "putting",
 ];
 
 const WHYS: [&str; 7] = [
@@ -220,6 +252,7 @@ fn state_index(state: &State) -> usize {
         State::Restarting { .. } => 5,
         State::Closed(_) => 6,
         State::Rereading(_) => 7,
+        State::PuttingBack { .. } => 8,
     }
 }
 
@@ -227,7 +260,7 @@ fn state_index(state: &State) -> usize {
 #[derive(Debug, Default, Clone)]
 pub(super) struct Reached {
     /// The recovery's events ([`EVENTS`]) by the state they met.
-    cells: [[u64; 8]; 14],
+    cells: [[u64; 9]; 17],
     stops: u64,
     blamed: u64,
     /// A stop while it mended, not the visitor's own.
@@ -255,6 +288,14 @@ pub(super) struct Reached {
     /// An old engine's answer brought to a machine.
     pub(super) late: u64,
     pub(super) wedges: u64,
+    /// The views' database ended, by whose table ran out: none's, an
+    /// index's, a copy's that views share, a task's.
+    emptied: [u64; 4],
+    /// The notice said there's nowhere to build: it couldn't be put back,
+    /// or ended with nothing stored in it.
+    unkept: [u64; 2],
+    /// A build refused for want of it.
+    pub(super) turned_away: u64,
     /// [`Model::recovered`] compared, and with a build blamed.
     pub(super) compared: u64,
     pub(super) compared_blamed: u64,
@@ -270,6 +311,13 @@ impl Reached {
         for (mine, theirs) in self.closed.iter_mut().zip(&other.closed) {
             *mine += theirs;
         }
+        for (mine, theirs) in self.emptied.iter_mut().zip(&other.emptied) {
+            *mine += theirs;
+        }
+        for (mine, theirs) in self.unkept.iter_mut().zip(&other.unkept) {
+            *mine += theirs;
+        }
+        self.turned_away += other.turned_away;
         self.stops += other.stops;
         self.blamed += other.blamed;
         self.second += other.second;
@@ -316,6 +364,19 @@ impl Reached {
             self.late,
             self.compared,
             self.compared_blamed,
+        );
+        let _ = writeln!(
+            said,
+            "the views' database ended {} times with no table to name, {} as an index was \
+             stored, {} a copy views share, {} a task's table; not put back {}, with no room \
+             empty {}, builds refused for want of it {}",
+            self.emptied[0],
+            self.emptied[1],
+            self.emptied[2],
+            self.emptied[3],
+            self.unkept[0],
+            self.unkept[1],
+            self.turned_away,
         );
         let _ = write!(said, "the file closed:");
         for (why, count) in WHYS.iter().zip(&self.closed) {
@@ -390,6 +451,13 @@ impl Reached {
                 && self.late > 0,
             "something a view meets after a stop never came"
         );
+        assert!(
+            self.emptied.iter().chain(&self.unkept).all(|&met| met > 0) && self.turned_away > 0,
+            "a way the views' database ends, or isn't put back, never came: {:?}, {:?}, {}",
+            self.emptied,
+            self.unkept,
+            self.turned_away
+        );
     }
 }
 
@@ -441,6 +509,8 @@ impl Model {
         self.engine.wedged = false;
         self.engine.opening = false;
         self.engine.rereading = false;
+        self.engine.putting = false;
+        self.engine.kept = false;
         self.engine.file_in = None;
         self.engine.old = self.ids.job;
         for (id, job) in &mut self.jobs {
@@ -487,6 +557,9 @@ impl Model {
             recovery::Event::Correct { .. } => 11,
             recovery::Event::Silent => 12,
             recovery::Event::Answered => 13,
+            recovery::Event::Ended { .. } => 14,
+            recovery::Event::PutBack => 15,
+            recovery::Event::NotPutBack => 16,
         };
         self.tally.reached.cells[kind][state_index(&before)] += 1;
         let effects = self.recovery.handle(event.clone());
@@ -512,7 +585,14 @@ impl Model {
         }
         let mending = matches!(
             before,
-            State::Starting(_) | State::Opening(_) | State::Restoring(_) | State::Restarting { .. }
+            State::Starting(_)
+                | State::Opening(_)
+                | State::Restoring(_)
+                | State::Restarting { .. }
+                | State::PuttingBack {
+                    recovering: Some(_),
+                    ..
+                }
         );
         let second = mending && !restarts && matches!(event, recovery::Event::Stopped { .. });
         self.tally.reached.second += u64::from(second);
@@ -553,18 +633,27 @@ impl Model {
                     }
                     let blamed = (*blamed == Some(view as u32)).then(|| STOPPED.to_owned());
                     let blames = blamed.is_some();
+                    // A stop asks rows at rest again: a step waiting on a
+                    // task's that ran out counts again.
+                    let rested = self.views[view].machine.rest().is_some();
                     let effects = self.send(view, Event::Lost { blamed });
                     // The steps waiting wait on, their replies unchanged.
                     assert!(
-                        blames || effects.iter().all(|effect| *effect == Effect::Forgotten),
+                        blames
+                            || rested
+                            || effects.iter().all(|effect| *effect == Effect::Forgotten),
                         "a stop that blames nothing of view {view} did more than forget its \
                          tables: {effects:?}"
                     );
                 }
             }
             recovery::Effect::Restore => {
+                // (One still in its first read has no view here.)
                 assert!(
-                    self.engine.takes() && self.file == FileIs::Open,
+                    self.engine.takes()
+                        || (self.file == FileIs::Reading
+                            && self.engine.up == Up::Ready
+                            && !self.engine.putting),
                     "the views are restored before the file is open again"
                 );
                 for view in 0..self.views.len() {
@@ -630,7 +719,139 @@ impl Model {
                 self.file_closes(FileIs::None);
             }
             recovery::Effect::Recovered { .. } => self.tally.reached.said_after += 1,
+            recovery::Effect::Empty { .. } => {
+                assert!(
+                    self.engine.up == Up::Ready && !self.engine.putting,
+                    "the views' tables are forgotten as the engine's with none up"
+                );
+                self.engine.old = self.ids.job;
+                for (id, job) in &mut self.jobs {
+                    if job.ran == Ran::Running {
+                        job.ran = Ran::Lost;
+                        self.views[job.view].late.push(*id);
+                    }
+                }
+                self.indexes.clear();
+                self.copies.clear();
+                let ran_out = std::mem::take(&mut self.engine.ran_out);
+                for view in 0..self.views.len() {
+                    self.views[view].task = false;
+                    if !self.open(view) {
+                        continue;
+                    }
+                    let out = ran_out.contains(&view);
+                    let event = Event::Emptied {
+                        ran_out: out.then(|| RAN_OUT.to_owned()),
+                    };
+                    let effects = self.send(view, event);
+                    let quiet = effects.iter().all(|effect| {
+                        *effect == Effect::Forgotten
+                            || (out && matches!(effect, Effect::Says { .. }))
+                    });
+                    assert!(
+                        quiet,
+                        "the views' database ending did more to view {view} than forget its \
+                         tables: {effects:?}"
+                    );
+                }
+            }
+            recovery::Effect::PutBack => {
+                assert!(
+                    self.engine.up == Up::Ready && !self.engine.putting,
+                    "the views' database is put back with no engine up, or twice at once"
+                );
+                self.engine.putting = true;
+            }
+            recovery::Effect::Emptied { .. } => {}
+            recovery::Effect::Unkept => {
+                assert!(
+                    !self.recovery.keeps(),
+                    "nowhere to build is said, and builds are let in"
+                );
+            }
         }
+    }
+
+    /// A checkpoint ends the views' database: as the table `view` last
+    /// built was stored, its task's own first, or with none to name.
+    pub(super) fn ended(&mut self, view: Option<usize>) {
+        if !self.engine.answers() || self.engine.putting {
+            return;
+        }
+        let ran_out = view.filter(|&view| self.open(view));
+        let (kind, out) = match ran_out {
+            Some(view) if self.views[view].task => {
+                // Every view it's made for: the duplicates of one lost.
+                let family = self.views[view].family;
+                let readers = (0..self.views.len()).filter(|&other| {
+                    other == view
+                        || (family.is_some()
+                            && self.open(other)
+                            && self.views[other].family == family
+                            && self.views[other].machine.making)
+                });
+                (3, readers.collect())
+            }
+            Some(view) if self.views[view].machine.in_hand().is_some() => (1, vec![view]),
+            Some(view) if self.views[view].table_copy.is_some() => {
+                let reads = |at: usize| self.drawn(at).2;
+                let readers = self
+                    .copies
+                    .iter()
+                    .find(|copy| reads(view).is_some_and(|job| copy.holders.contains(&job)));
+                let readers = readers.map(|copy| copy.holders.clone()).unwrap_or_default();
+                let out = (0..self.views.len())
+                    .filter(|&at| reads(at).is_some_and(|job| readers.contains(&job)))
+                    .collect();
+                (2, out)
+            }
+            Some(view) if self.views[view].table_index.is_some() => (1, vec![view]),
+            _ => (0, Vec::new()),
+        };
+        // A table that ran out was one let in.
+        let kept = self.engine.kept || !out.is_empty();
+        let before = self.recovery.state().clone();
+        let kept_before = self.recovery.keeps();
+        self.engine.ran_out = out;
+        let event = recovery::Event::Ended {
+            ran_out: self.engine.ran_out.first().map(|&view| view as u32),
+            file: self.file_now(),
+            kept,
+        };
+        self.recover(event, false);
+        self.engine.ran_out.clear();
+        let hears = matches!(before, State::Running | State::Restoring(_))
+            && self.file != FileIs::None
+            && kept_before;
+        assert!(
+            hears == (self.engine.putting || !self.recovery.keeps()) || !kept_before,
+            "the views' database ended and nothing was done about it: in {before:?}"
+        );
+        if self.engine.putting {
+            self.tally.reached.emptied[kind] += 1;
+        } else if hears {
+            self.tally.reached.unkept[1] += 1;
+        }
+    }
+
+    /// The views' database is detached and an empty one attached, or one
+    /// of the two is refused.
+    pub(super) fn put_back(&mut self, back: bool) {
+        if !self.engine.putting || !self.engine.answers() {
+            return;
+        }
+        self.engine.putting = false;
+        self.engine.kept = false;
+        if back {
+            return self.recover(recovery::Event::PutBack, false);
+        }
+        self.tally.reached.unkept[0] += 1;
+        self.recover(recovery::Event::NotPutBack, false);
+        assert!(
+            !self.recovery.keeps(),
+            "the views have no database, and builds are let in: {:?}",
+            self.recovery.state()
+        );
     }
 
     /// A stop's mark in the log: an entry of no view, with no way back.
@@ -854,6 +1075,7 @@ impl Model {
             let again = !machine.is_closed()
                 && machine.making
                 && !machine.down()
+                && machine.rest().is_none()
                 && !machine.parked
                 && !view.task
                 && !shared;
@@ -890,7 +1112,14 @@ impl Model {
             .count();
         let mending = matches!(
             before,
-            State::Starting(_) | State::Opening(_) | State::Restoring(_) | State::Restarting { .. }
+            State::Starting(_)
+                | State::Opening(_)
+                | State::Restoring(_)
+                | State::Restarting { .. }
+                | State::PuttingBack {
+                    recovering: Some(_),
+                    ..
+                }
         );
         let views_open = (0..self.views.len()).any(|view| self.open(view));
         match event {
@@ -995,6 +1224,29 @@ impl Model {
                 .any(|effect| matches!(effect, recovery::Effect::Recovered { .. }));
             assert!(said, "DuckDB is back and nothing says so: from {before:?}");
         }
+        // The views' database ending closes nothing, and is said once it's
+        // put back or can't be.
+        if matches!(
+            event,
+            recovery::Event::Ended { .. } | recovery::Event::PutBack | recovery::Event::NotPutBack
+        ) {
+            assert!(
+                (closed == matches!(before, State::Closed(_)))
+                    && open == (self.file == FileIs::Open),
+                "the views' database ending closed the file: from {before:?} to {after:?}"
+            );
+            let says = effects.iter().any(|effect| {
+                matches!(
+                    effect,
+                    recovery::Effect::Emptied { .. } | recovery::Effect::Unkept
+                )
+            });
+            let over = matches!(before, State::PuttingBack { .. }) && *after == State::Running;
+            assert!(
+                !over || says,
+                "the views' tables are gone and nothing says so: {event:?}"
+            );
+        }
         if matches!(after, State::Stopped(_)) && !matches!(before, State::Stopped(_)) {
             assert!(self.slow, "a quick file's recovery is offered, not begun");
         }
@@ -1021,6 +1273,10 @@ impl Model {
         assert!(
             !self.recovery.silent() || (self.engine.up == Up::Loading && !self.engine.stopping),
             "a start is said to be silent with none under way: {state:?}"
+        );
+        assert!(
+            !matches!(state, State::PuttingBack { .. }) || self.engine.putting,
+            "the views' database is said to be put back, and nothing puts it back"
         );
         for (at, view) in self.views.iter().enumerate() {
             let machine = &view.machine;
@@ -1133,6 +1389,8 @@ impl Model {
             Do::Reopened
         } else if self.engine.rereading {
             Do::Reread
+        } else if self.engine.putting {
+            Do::PutBack
         } else {
             return false;
         };
@@ -1249,7 +1507,8 @@ impl Model {
     /// ends where they end drained with no stop: the blamed build failed
     /// in the stop's words in its place, and a mark in the log. Held where
     /// the file is open and DuckDB running at the stop, and no view's
-    /// rows rest (a stop asks those again); and not of a blamed sort no
+    /// rows rest, or would if what's asked since failed (a stop asks those
+    /// again); and not of a blamed sort no
     /// step asked, which a failure lands without and a stop can't.
     /// Whether it was compared, and with a build blamed.
     pub(super) fn recovered(events: &[Do]) -> (bool, bool) {
@@ -1264,15 +1523,12 @@ impl Model {
         };
         let mut with = Self::new();
         with.play(&events[..at]);
-        let steady = with.file == FileIs::Open
-            && *with.recovery.state() == State::Running
-            && with.engine.takes()
-            && with.engine.answers()
-            && !with.engine.stopping;
+        let steady =
+            with.file == FileIs::Open && *with.recovery.state() == State::Running && with.steady();
         let rests = with
             .views
             .iter()
-            .any(|view| !view.machine.is_closed() && view.machine.rest().is_some());
+            .any(|view| !view.machine.is_closed() && view.machine.rest.is_some());
         if !steady || rests {
             return (false, false);
         }
@@ -1292,22 +1548,39 @@ impl Model {
         without.drain();
         with.apply(Do::Stop(blame));
         with.drain();
+        Self::same_outcome("stopped and recovered", &with, &without);
+        // The views' database ended there instead, no table to name: the
+        // same end with nothing in the log for it.
+        let mut without = Self::new();
+        without.play(&events[..at]);
+        without.drain();
+        let mut with = Self::new();
+        with.play(&events[..at]);
+        with.engine.kept = true;
+        with.apply(Do::Ended(None));
+        with.drain();
+        Self::same_outcome("its views' database ended", &with, &without);
+        (true, blame.is_some())
+    }
+
+    /// `with` ends where `without` does, or it panics with the lines that
+    /// differ. `what` happened to `with` alone.
+    fn same_outcome(what: &str, with: &Self, without: &Self) {
         let (with, without) = (with.outcome(), without.outcome());
         if with != without {
             // Only the lines that differ: a machine's is long.
             let mut differ = String::new();
             for (with, without) in with.lines().zip(without.lines()) {
                 if with != without {
-                    let _ = writeln!(differ, "with the stop\n{with}\nwithout\n{without}");
+                    let _ = writeln!(differ, "with it\n{with}\nwithout\n{without}");
                 }
             }
             let (with, without) = (with.lines().count(), without.lines().count());
             panic!(
-                "stopped and recovered, a view ends elsewhere: {with} lines with the stop, \
-                 {without} without\n{differ}"
+                "{what}, a view ends elsewhere: {with} lines with it, {without} \
+                 without\n{differ}"
             );
         }
-        (true, blame.is_some())
     }
 }
 

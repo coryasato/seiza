@@ -990,6 +990,30 @@ export function openEngine(): void {
   setLogOpen(true);
 }
 
+/** The Engine tab opened on "Restart DuckDB"'s ask: the notice's press
+ *  where nothing built can be kept until then. The ask says what a restart
+ *  costs, which differs by the file, so the press never restarts by itself.
+ *  It waits until the tab draws it (`engine.tsx`), which takes it once. */
+let restartAsked = false;
+let restartAsks = 0;
+const restartListeners = new Set<() => void>();
+export const getRestartAsks = (): number => restartAsks;
+export function subscribeRestart(listener: () => void): () => void {
+  restartListeners.add(listener);
+  return () => restartListeners.delete(listener);
+}
+export function takeRestartAsk(): boolean {
+  const asked = restartAsked;
+  restartAsked = false;
+  return asked;
+}
+export function openRestart(): void {
+  restartAsked = true;
+  restartAsks++;
+  for (const listener of restartListeners) listener();
+  openEngine();
+}
+
 /** The Engine tab opened at its Connections section: the status bar's
  *  "Local only" and the phone's file head (Trust 1, 8, and 9). The ask
  *  waits until the section is drawn in a shown tab, which takes it once

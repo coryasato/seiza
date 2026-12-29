@@ -61,12 +61,32 @@
 //    with the correction asked; a stop at rest after it reads the file as
 //    corrected; and a stop after a read the visitor stopped part way
 //    closes the file, which was never read whole that way).
+// 5. The views' database ended by a checkpoint, DuckDB up: `ended` (a
+//    grouping whose table it was rests, the others are built again when
+//    shown, Try again, then a sort's, then a grouping's again), `admitted`
+//    (an admission's checkpoint, which names no build and lets its build go
+//    on), `exported` (an export waiting behind the build that ends it), `givenup` (a build stopped as
+//    its checkpoint ends it),
+//    `rebuilds` (a view shown again since, and one built again after a
+//    stop, each resting alone, the file open), `whole` and `limit` (a CSV
+//    read whole, and one stopped at its limit: never read again, every row
+//    there after), `unkept` (the detach refused, then the attach: the
+//    notice's "Restart DuckDB", its ask, and the views back after it),
+//    `regrouped` (a grouping with nowhere to be kept rests, and that restart
+//    makes it with no press on it), and `behind` (an export of the file's
+//    own rows, a sort asked after it, written though the end comes between).
+//    **How one is ended:** for real. DuckDB's own limit is lowered ahead of
+//    the lock, its spill off, and the bridge, armed, fills `tycho_view` at
+//    the app's next checkpoint until one fails, whose own error the app is
+//    given. The load's limit is reached by the answer of its reading of
+//    DuckDB's memory; a refused detach or attach is the bridge's.
+//    Every statement is kept: none names a table that went.
 //
 // `--time file,…` times instead, in Chromium: each file's first open and
 // how long it is back after a stop (from the offer's press where it asks),
 // for the line between quick and slow. Printed, never judged.
 //
-// Usage: node apps/tycho/perf/recovery.ts [url] [--only rest,build,stands,starting,opening,restoring,drawn,slow,close,rests,restart,restarted,wedge,rewedge,refused,typing,pivot,silence,firstread,changed,reading] [--browsers chromium,firefox,webkit] [--time file,…]
+// Usage: node apps/tycho/perf/recovery.ts [url] [--only rest,build,stands,starting,opening,restoring,drawn,slow,close,rests,restart,restarted,wedge,rewedge,refused,typing,pivot,silence,firstread,changed,reading,ended,admitted,exported,givenup,rebuilds,whole,limit,unkept,regrouped,behind] [--browsers chromium,firefox,webkit] [--time file,…]
 
 import { copyFileSync, existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -81,7 +101,7 @@ const DATA = join(import.meta.dirname, '../data');
  *  that needs it slow opens it with `openSlow`. Gitignored: `just tycho
  *  drop-files fixtures/asteroids.csv` builds it. */
 const SLOW_CSV = join(DATA, 'fixtures/asteroids.csv');
-const NEEDS_SLOW_CSV = ['slow', 'close', 'rests', 'silence', 'firstread', 'reading'];
+const NEEDS_SLOW_CSV = ['slow', 'close', 'rests', 'silence', 'firstread', 'reading', 'whole', 'limit'];
 
 const url = new URL(process.argv.find((arg) => /^https?:/.test(arg)) ?? 'http://localhost:5173/');
 url.searchParams.set('bench', '');
@@ -158,8 +178,29 @@ type CheckGlobal = {
    *  check last cleared it: a task that comes and goes between two polls
    *  is still caught. */
   __checkTaskKinds?: string[];
-  __tychoBridge?: { registerFile: (name: string, source: File | string) => Promise<unknown> };
+  __tychoBridge?: { registerFile: (name: string, source: File | string) => Promise<unknown>; query: Query };
+  /** Every statement the app sent, in order. */
+  __checkSent?: string[];
+  /** Set, DuckDB's limit is lowered ahead of the lock (`LIMIT_MIB`). */
+  __checkLimit?: number;
+  /** Which of the app's checkpoints ends the views' database, once: the
+   *  next one (an admission's), or the next after a build's `CREATE`. */
+  __checkEndAt?: 'any' | 'build' | null;
+  /** The end is held back until this is false. */
+  __checkHoldEnd?: boolean;
+  /** Where in `__checkSent` each end landed, and DuckDB's words for it. */
+  __checkEnds?: { at: number; why: string; ms: number; back?: number }[];
+  /** A statement refused once, by how it starts. */
+  __checkRefuse?: string | null;
+  /** The load's reading of DuckDB's memory answers its limit once this
+   *  many chunks are in. */
+  __checkFullAfter?: number | null;
 };
+type Query = (sql: string, id: number, options?: unknown) => Promise<Uint8Array>;
+
+/** DuckDB's limit where a scenario ends the views' database, its spill
+ *  off: some 2 s to fill, and over what the CSV fixture's load holds. */
+const LIMIT_MIB = 1024;
 
 /** Before the page's scripts: keeps each `Worker`, and sets the gate. */
 function instrument() {
@@ -167,6 +208,8 @@ function instrument() {
   g.__checkWorkers = [];
   g.__checkSteps = [];
   g.__checkStopAt = null;
+  g.__checkSent = [];
+  g.__checkEnds = [];
   const Base = globalThis.Worker;
   globalThis.Worker = class extends Base {
     constructor(...args: ConstructorParameters<typeof Worker>) {
@@ -192,6 +235,64 @@ function instrument() {
         }
         return registerFile.call(given, name, source);
       };
+      const query: Query = given.query.bind(given);
+      let id = 870_000;
+      let created = false;
+      let chunks = 0;
+      /** `tycho_view` filled with tables no compression shrinks, each
+       *  checkpointed as the app's are, until a checkpoint ends it. */
+      const end = async (): Promise<unknown> => {
+        // wait: poll
+        while (g.__checkHoldEnd) await new Promise((resolve) => setTimeout(resolve, 50));
+        let rows = 8 << 20;
+        for (let made = 0; made < 200; made++) {
+          const refused = await query(`CREATE TABLE tycho_view.check_fill${made} AS SELECT hash(i + ${made * rows}) AS h FROM range(${rows}) r(i)`, id++).then(() => null, (error: unknown) => error);
+          // Refused whole, it ends nothing: a smaller one.
+          if (refused && !/has been invalidated/.test(String(refused))) rows = Math.max(rows >> 1, 1 << 14);
+          const ended = await query('CHECKPOINT tycho_view', id++).then(() => null, (error: unknown) => error);
+          if (ended && /has been invalidated/.test(String(ended))) return ended;
+        }
+        return null;
+      };
+      given.query = async (sql, ...rest) => {
+        if (g.__checkLimit && /^SET allowed_directories/.test(sql)) {
+          await query(`SET GLOBAL memory_limit = '${g.__checkLimit}MiB'`, id++);
+          await query("SET GLOBAL temp_directory = ''", id++);
+        }
+        const at = g.__checkSent!.push(sql) - 1;
+        if (g.__checkRefuse && sql.startsWith(g.__checkRefuse)) {
+          g.__checkRefuse = null;
+          throw new Error(`Binder Error: refused by the check: ${sql}`);
+        }
+        if (/^CREATE TABLE tycho_csv\./.test(sql)) chunks++;
+        if (g.__checkFullAfter && chunks >= g.__checkFullAfter && /FROM duckdb_memory\(\)/.test(sql) && /tycho_csv|EXTERNAL_FILE_CACHE/.test(sql)) return query('SELECT 2147483648::BIGINT AS bytes', rest[0]);
+        if (/^CREATE TABLE tycho_view\./.test(sql)) created = true;
+        if (sql === 'CHECKPOINT tycho_view' && g.__checkEndAt && (g.__checkEndAt === 'any' || created)) {
+          g.__checkEndAt = null;
+          const from = performance.now();
+          const ended = await end();
+          if (!ended) throw new Error('the check could not end tycho_view');
+          g.__checkEnds!.push({ at, why: String(ended), ms: performance.now() - from });
+          throw ended;
+        }
+        const ended = g.__checkEnds!.at(-1);
+        if (ended && /^(DETACH|ATTACH)/.test(sql)) {
+          // How long the two statements take, the detach's start to the attach's end.
+          const from = performance.now() - (ended.back ?? 0);
+          return query(sql, ...rest).finally(() => (ended.back = performance.now() - from));
+        }
+        return query(sql, ...rest);
+      };
+      // Armed, a `CREATE` before it no longer counts.
+      let endAt: CheckGlobal['__checkEndAt'] = null;
+      Object.defineProperty(g, '__checkEndAt', {
+        configurable: true,
+        get: () => endAt,
+        set(when: CheckGlobal['__checkEndAt']) {
+          created = false;
+          endAt = when;
+        },
+      });
       bridge = given;
     },
   });
@@ -1015,6 +1116,351 @@ async function reading(page: Page, check: Check): Promise<void> {
   check('a stop of DuckDB then closes the file, saying why', line === "DuckDB stopped, and asteroids.csv closed with it. Its last read was stopped part way, so it can't be read again as it was. Retry starts DuckDB again.", line);
 }
 
+// The views' database ended by a checkpoint, DuckDB up.
+
+/** The app's next checkpoint, or the next after a build's `CREATE`, ends
+ *  the views' database. */
+const endAt = (page: Page, when: 'any' | 'build') =>
+  page.evaluate((when) => {
+    (globalThis as CheckGlobal).__checkEndAt = when;
+  }, when);
+
+/** The `count`th end landed, the views told what came of it (the gate's
+ *  `restore:sent` after its `empty`), and the shown view's rows back or
+ *  resting. */
+async function put(page: Page, count = 1): Promise<void> {
+  await page.waitForFunction(
+    (count) => {
+      const steps = (globalThis as CheckGlobal).__checkSteps!;
+      return steps.filter((step) => step === 'empty').length >= count && steps.lastIndexOf('restore:sent') > steps.lastIndexOf('empty');
+    },
+    count,
+    { timeout: TIMEOUT },
+  );
+  await waitProbe(page, "w.recovery === 'running'");
+  await page.waitForFunction(
+    () => {
+      const views = (globalThis as CheckGlobal).__tychoViews!;
+      return !!document.querySelector('[data-task-haze=rest]') || !views.views.find((view) => view.id === views.current)?.waiting;
+    },
+    null,
+    { timeout: TIMEOUT },
+  );
+  await idle(page);
+}
+
+/** Try again pressed, and the shown view's rows back: its index and its
+ *  copy are two tasks, with a moment between them that holds none. */
+async function tryAgain(page: Page): Promise<void> {
+  await page.click('[data-action=try-again]');
+  await page.waitForFunction(() => {
+    const views = (globalThis as CheckGlobal).__tychoViews!;
+    return !views.views.find((view) => view.id === views.current)?.waiting;
+  }, null, { timeout: TIMEOUT }).catch(() => null);
+  await idle(page);
+}
+
+const notice = async (page: Page) => (await probe(page))?.notice ?? null;
+const waits = (page: Page) => page.evaluate(() => (globalThis as CheckGlobal).__tychoViews!.views.filter((view) => view.waiting).map((view) => view.name));
+const shownRows = (page: Page) => page.evaluate(() => (globalThis as CheckGlobal).__tychoTable!.rows);
+
+/** What holds of every end: DuckDB up, never stopped, the file open and
+ *  never opened or read again; and nothing sent since names a table that
+ *  went with the database. */
+async function stayed(page: Page, check: Check): Promise<void> {
+  const w = await probe(page);
+  check('DuckDB is up and the file open', w?.engine === 'ready' && w.state === 'open' && w.recovery === 'running', `${w?.engine}, ${w?.state}, ${w?.recovery}`);
+  const { again, named, tables, ends } = await page.evaluate(() => {
+    const g = globalThis as CheckGlobal;
+    const [sent, ends] = [g.__checkSent!, g.__checkEnds!];
+    const named: string[] = [];
+    let tables = 0;
+    for (const { at } of ends) {
+      const gone = new Set(sent.slice(0, at).flatMap((sql) => /^CREATE TABLE (tycho_view\.[\w".]+)/.exec(sql)?.[1] ?? []));
+      tables = Math.max(tables, gone.size);
+      // From the detach on: what was on its way before it is DuckDB's to refuse.
+      const from = sent.findIndex((sql, i) => i > at && sql.startsWith('DETACH'));
+      for (const sql of from < 0 ? [] : sent.slice(from)) for (const table of gone) if (new RegExp(`${table.replaceAll('.', '\\.')}(?![\\w])`).test(sql)) named.push(sql.slice(0, 120));
+    }
+    const first = ends[0]?.at ?? sent.length;
+    return { again: sent.slice(first).filter((sql) => /^CREATE (TABLE|SCHEMA) tycho_csv\./.test(sql)).length + g.__checkSteps!.filter((step) => /open-file|lose/.test(step)).length, named, tables, ends: ends.map(({ ms, back }) => `${(ms / 1000).toFixed(1)} s to end, ${back?.toFixed(0) ?? '–'} ms to put back`) };
+  });
+  check('the file is neither opened nor read again', again === 0, `${again} time(s); ${ends.join(', ')}`);
+  check('nothing names a table that went', named.length === 0 && tables > 0, named.slice(0, 3).join(' | ') || `${tables} table(s) went`);
+}
+
+const KEEPS = 'The file is still open, with every row\\. Closing a view may make room for this one\\.';
+
+async function ended(page: Page, check: Check): Promise<void> {
+  const before = await openFiltered(page);
+  await twoViews(page, 'sort launch_date desc');
+  await standAt(page, 5000);
+  const stood = await place(page);
+  await endAt(page, 'build');
+  await command(page, 'group country');
+  await put(page);
+  const rests = await haze(page);
+  check('the view whose table ran out rests, saying so, with Try again', rests?.kind === 'rest' && rests.role === 'alert' && new RegExp(`^DuckDB ran out of memory storing the grouping by country Try again ${KEEPS}$`).test(rests.text), JSON.stringify(rests));
+  const cut = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>('[data-haze-line] span')].filter((at) => at.scrollWidth > at.clientWidth + 1 && getComputedStyle(at).overflow === 'hidden').map((at) => at.textContent));
+  const counts = await page.locator('#toolbar [data-count]').innerText();
+  check('none of its words are cut, and the count says "Not rebuilt"', cut.length === 0 && counts === 'Not rebuilt', `${cut.join(', ') || 'none cut'}; "${counts}"`);
+  check('the notice says whose, and what becomes of the others', (await notice(page)) === 'DuckDB ran out of memory storing the grouping by country. The other views are built again when you open them.', String(await notice(page)));
+  const others = await waits(page);
+  check('the other views wait, none built unasked', others.length === 3, others.join(', '));
+  const said = (await entries(page)).filter((entry) => /group country/.test(entry));
+  check("its entry says it, in the same words", said.length === 1 && /DuckDB ran out of memory storing the grouping by country\./.test(said[0]!), said.join(' | '));
+  await stayed(page, check);
+  await showView(page, 0);
+  await idle(page);
+  const back = await place(page);
+  check('a view shown is built again, as many rows, where it stood', (await shownRows(page)) === before.rows && samePlace(back, stood) && (await haze(page)) === null, `${await shownRows(page)} of ${before.rows} rows, ${JSON.stringify(stood)} → ${JSON.stringify(back)}`);
+  await showView(page, 2);
+  await idle(page);
+  check('the one that ran out still waits for its press', (await haze(page))?.kind === 'rest', JSON.stringify(await haze(page)));
+  await tryAgain(page);
+  check('Try again makes it', (await haze(page)) === null && (await shownRows(page)) > 10, `${await shownRows(page)} groups`);
+  const after = (await entries(page)).filter((entry) => /group country/.test(entry));
+  check('and its entry has its answer', after.length === 1 && !/ran out/.test(after[0]!), after.join(' | '));
+  // A sort's copy: given to its view, then its checkpoint ends it.
+  await showView(page, 0);
+  await idle(page);
+  await endAt(page, 'build');
+  await command(page, 'sort mass_kg desc');
+  await put(page, 2);
+  const sorted = await haze(page);
+  check("a sort's view rests with its filter and its sort", sorted?.kind === 'rest' && new RegExp(`^DuckDB ran out of memory storing the sort by mass_kg Try again Its filter and its sort are kept\\. ${KEEPS}$`).test(sorted.text), JSON.stringify(sorted));
+  await tryAgain(page);
+  const view = await page.evaluate(() => (globalThis as CheckGlobal).__tychoView ?? null);
+  check('Try again builds it, sorted', (await haze(page)) === null && !!view?.sort && (await shownRows(page)) === before.rows, `${await shownRows(page)} rows, ${JSON.stringify(view?.sort ?? null)}`);
+  await stayed(page, check);
+}
+
+async function admitted(page: Page, check: Check): Promise<void> {
+  const before = await openFiltered(page);
+  await endAt(page, 'any');
+  await command(page, 'group country');
+  await put(page);
+  check("the build waiting goes on, its own table stored", (await haze(page)) === null && (await shownRows(page)) > 10, `${await shownRows(page)} groups, ${JSON.stringify(await haze(page))}`);
+  check('the notice names no build', (await notice(page)) === "DuckDB ran out of memory storing the views' tables. The views are built again when you open them.", String(await notice(page)));
+  await stayed(page, check);
+  await panel(page, 'columns', true);
+  await showView(page, 0);
+  await idle(page);
+  check('the view before it is built again as it is shown', (await shownRows(page)) === before.rows && (await haze(page)) === null, `${await shownRows(page)} of ${before.rows} rows`);
+}
+
+/** An export waiting its turn behind the build that ends the database: of
+ *  a view whose rows went with it, it fails and the notice says so. */
+async function exported(page: Page, check: Check): Promise<void> {
+  await openFiltered(page);
+  await panel(page, 'columns', true);
+  await endAt(page, 'build');
+  await page.evaluate(() => ((globalThis as CheckGlobal).__checkHoldEnd = true));
+  await command(page, 'group country');
+  await showView(page, 0);
+  // No save dialog, which a headless browser cancels: a download.
+  await page.evaluate(() => void Object.defineProperty(globalThis, 'showSaveFilePicker', { configurable: true, get: () => undefined }));
+  await command(page, 'export csv');
+  const queued = await page
+    .waitForFunction(() => (globalThis as CheckGlobal).__tychoViews!.tasks.length === 2, null, { timeout: STEP })
+    .then(() => true)
+    .catch(() => false);
+  await page.evaluate(() => ((globalThis as CheckGlobal).__checkHoldEnd = false));
+  await put(page);
+  const said = await notice(page);
+  check('an export of rows that went fails, the notice saying so', queued && /^DuckDB ran out of memory storing the grouping by country\. .*Couldn't write .+\.csv\. Nothing was saved\.$/.test(said ?? ''), `${queued ? 'queued' : 'never queued'}; ${said}`);
+  const entry = (await entries(page)).filter((entry) => /^export csv/.test(entry));
+  check('its entry says why', entry.length === 1 && /ran out of memory/.test(entry[0]!), entry.join(' | '));
+  await stayed(page, check);
+  // Once its rows are built again, it writes.
+  const view = await waits(page);
+  check('the shown view is built again at once', !view.includes('All rows') && (await haze(page)) === null, view.join(', ') || 'none waits');
+}
+
+/** A build stopped as its checkpoint is out, which then ends the database:
+ *  heard all the same, naming no build, and nothing it stored is named
+ *  after. A grouping's Stop closes its view; a sort's leaves the rows. */
+async function givenUp(page: Page, check: Check): Promise<void> {
+  const before = await openFiltered(page);
+  for (const [round, line] of ['group country', 'sort mass_kg desc'].entries()) {
+    await endAt(page, 'build');
+    await page.evaluate(() => ((globalThis as CheckGlobal).__checkHoldEnd = true));
+    await command(page, line);
+    // Held: the end is under way once its arm is taken.
+    await page.waitForFunction(() => !(globalThis as CheckGlobal).__checkEndAt, null, { timeout: STEP });
+    await page.click('header [data-tasks]');
+    await page.locator('#tasks [data-task-stop]').first().click();
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => ((globalThis as CheckGlobal).__checkHoldEnd = false));
+    await put(page, round + 1);
+    const said = await notice(page);
+    check(`"${line}" stopped as it ends: heard, and it isn't named`, !!said && /^DuckDB ran out of memory storing the views' tables\./.test(said), String(said));
+    check('the view shown has its rows back', (await shownRows(page)) === before.rows && (await haze(page)) === null, `${await shownRows(page)} of ${before.rows} rows, ${JSON.stringify(await haze(page))}`);
+    await stayed(page, check);
+  }
+}
+
+async function rebuilds(page: Page, check: Check): Promise<void> {
+  const before = await openFiltered(page);
+  await twoViews(page, 'sort launch_date desc');
+  await endAt(page, 'build');
+  await command(page, 'sort mass_kg desc');
+  await put(page);
+  // The second view's rows, built again as it is shown, end it too.
+  await endAt(page, 'build');
+  await showView(page, 1);
+  await put(page, 2);
+  const second = await haze(page);
+  check('a rebuild that ends it rests its view alone', second?.kind === 'rest' && /^DuckDB ran out of memory storing .+ Try again /.test(second.text), JSON.stringify(second));
+  await stayed(page, check);
+  await tryAgain(page);
+  check('Try again builds it', (await haze(page)) === null && (await shownRows(page)) === before.rows, `${await shownRows(page)} of ${before.rows} rows`);
+  // A stop of DuckDB, and the shown view's rebuild ends the new database.
+  await endAt(page, 'build');
+  await stopWorker(page);
+  await put(page, 3);
+  const stopped = await haze(page);
+  const w = await probe(page);
+  check("a recovery's rebuild that ends it closes nothing", w?.state === 'open' && w.engine === 'ready' && stopped?.kind === 'rest', `${w?.state}, ${w?.engine}, ${JSON.stringify(stopped)}`);
+  await tryAgain(page);
+  check('and Try again builds it', (await haze(page)) === null && (await shownRows(page)) === before.rows, `${await shownRows(page)} of ${before.rows} rows`);
+}
+
+/** The CSV fixture, read `whole` or stopped at its limit: its rows are
+ *  DuckDB's own tables, beside the database that ended. */
+const loaded = (whole: boolean) => async (page: Page, check: Check) => {
+  if (!whole) await page.evaluate(() => ((globalThis as CheckGlobal).__checkFullAfter = 6));
+  await openFile(page, SLOW_CSV);
+  const all = await shownRows(page);
+  const ingest = (await page.evaluate(() => (globalThis as CheckGlobal).__tychoWorkbench as unknown as { ingest: string })).ingest;
+  check(whole ? 'the CSV is read whole' : 'the CSV is stopped at its limit', whole ? all === 1_567_531 : all > 0 && all < 1_567_531, `${ingest}, ${all} rows`);
+  await page.evaluate(() => ((globalThis as CheckGlobal).__checkFullAfter = null));
+  await command(page, 'filter diameter > 10');
+  await idle(page);
+  const kept = await shownRows(page);
+  await endAt(page, 'build');
+  await command(page, 'group class');
+  await put(page);
+  const rests = await haze(page);
+  check('the grouping rests, every row still there', rests?.kind === 'rest' && new RegExp(`${KEEPS}$`).test(rests.text), JSON.stringify(rests));
+  await stayed(page, check);
+  await panel(page, 'columns', true);
+  await showView(page, 0);
+  await idle(page);
+  check('the filtered view is built again', (await shownRows(page)) === kept && (await haze(page)) === null, `${await shownRows(page)} of ${kept} rows`);
+  await command(page, 'clear filters');
+  await idle(page);
+  const table = await page.evaluate(() => (globalThis as CheckGlobal).__tychoTable!);
+  check('every row is there after', table.rows === all && table.loaded > 0 && table.failed === 0, `${table.rows} of ${all} rows, ${table.failed} failed`);
+};
+
+async function unkept(page: Page, check: Check): Promise<void> {
+  const before = await openFiltered(page);
+  for (const [round, refuse] of ['DETACH tycho_view', 'ATTACH'].entries()) {
+    await page.evaluate((refuse) => ((globalThis as CheckGlobal).__checkRefuse = refuse), refuse);
+    await endAt(page, 'build');
+    await command(page, 'sort mass_kg desc');
+    await put(page, round + 1);
+    const said = await notice(page);
+    check(`the ${refuse.split(' ')[0]} refused, the notice says so`, said === "DuckDB ran out of memory storing the sort by mass_kg. DuckDB can't keep what a view builds until it's restarted.", String(said));
+    const w = await probe(page);
+    check('the file stays open', w?.state === 'open' && w.engine === 'ready', `${w?.state}, ${w?.engine}`);
+    await page.click('[data-action=try-again]');
+    await idle(page);
+    const again = await haze(page);
+    check('Try again is refused, saying why', again?.kind === 'rest' && /until it's restarted/.test(again.text), JSON.stringify(again));
+    const button = page.locator('[data-notice-button]');
+    check('the notice offers the restart', (await button.innerText()) === 'Restart DuckDB', await button.innerText());
+    await button.click();
+    const ask = page.locator('[data-restart-ask]');
+    await ask.waitFor({ timeout: STEP });
+    // wait: to convert (the ask's focus landed)
+    await page.waitForTimeout(100);
+    check('its press opens the ask in the Engine tab, on Restart', (await ask.isVisible()) && (await focus(page)) === 'restart-engine', await focus(page));
+    await ask.locator('[data-action=restart-engine]').click();
+    await waitProbe(page, "w.recovery !== 'running'", STEP);
+    await recovered(page);
+    const view = await page.evaluate(() => (globalThis as CheckGlobal).__tychoView ?? null);
+    check('and the restart builds the view, sorted', (await haze(page)) === null && !!view?.sort && (await shownRows(page)) === before.rows, `${await shownRows(page)} of ${before.rows} rows, ${JSON.stringify(view?.sort ?? null)}`);
+    check('the notice goes', !/can't keep/.test((await notice(page)) ?? ''), String(await notice(page)));
+    await command(page, 'clear sort');
+    await idle(page);
+  }
+}
+
+/** A grouping made before the database ended with nowhere to put it back:
+ *  its task is refused, it rests, and the restart makes it, shown, with no
+ *  press on the view. */
+async function regrouped(page: Page, check: Check): Promise<void> {
+  await openFiltered(page);
+  await command(page, 'group country');
+  await idle(page);
+  const groups = await shownRows(page);
+  await panel(page, 'columns', true);
+  await showView(page, 0);
+  await page.evaluate(() => ((globalThis as CheckGlobal).__checkRefuse = 'ATTACH'));
+  await endAt(page, 'build');
+  await command(page, 'sort mass_kg desc');
+  await put(page);
+  await showView(page, 1);
+  await page.waitForSelector('[data-task-haze=rest]', { timeout: STEP }).catch(() => null);
+  const rests = await haze(page);
+  check('the grouping rests, saying what is needed', rests?.kind === 'rest' && /until it's restarted Try again The file is still open, with every row\.$/.test(rests.text), JSON.stringify(rests));
+  // Its table went, so an assistant is told no count, never an empty view.
+  await page.evaluate(() => {
+    const kept = globalThis as unknown as { __checkClip?: string };
+    const writeText = (text: string) => ((kept.__checkClip = text), Promise.resolve());
+    if (navigator.clipboard) navigator.clipboard.writeText = writeText;
+    else Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+  });
+  await page.click('[data-share-open]');
+  await page.click('#share [data-share=context]');
+  await page.waitForFunction(() => !!(globalThis as unknown as { __checkClip?: string }).__checkClip, null, { timeout: STEP }).catch(() => null);
+  const context = await page.evaluate(() => (globalThis as unknown as { __checkClip?: string }).__checkClip ?? '');
+  const counted = /"rows": *(null|\d+)/g;
+  check('Copy context gives it no count', /"rows": *null/.test(context) && !/"rows": *0\b/.test(context), [...context.matchAll(counted)].map((at) => at[0]).join(', ') || 'none copied');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#share', { state: 'detached', timeout: STEP });
+  await tryAgain(page);
+  check('Try again rests it again', (await haze(page))?.kind === 'rest', JSON.stringify(await haze(page)));
+  await page.locator('[data-notice-button]').click();
+  await page.locator('[data-restart-ask] [data-action=restart-engine]').click();
+  await waitProbe(page, "w.recovery !== 'running'", STEP);
+  await recovered(page);
+  await page.waitForFunction(() => !document.querySelector('[data-task-haze]'), null, { timeout: TIMEOUT }).catch(() => null);
+  await idle(page);
+  check('the restart makes it, with no press on it', groups > 10 && (await haze(page)) === null && (await shownRows(page)) === groups, `${await shownRows(page)} of ${groups} groups, ${JSON.stringify(await haze(page))}`);
+}
+
+/** An export of the file's own rows at its admission, whose checkpoint ends
+ *  the database, a sort of its view asked after it: the export needs no
+ *  table, so it's written, and the sort is built after. */
+async function behind(page: Page, check: Check): Promise<void> {
+  await openFiltered(page);
+  await command(page, 'clear filters');
+  await idle(page);
+  const all = await shownRows(page);
+  await page.evaluate(() => void Object.defineProperty(globalThis, 'showSaveFilePicker', { configurable: true, get: () => undefined }));
+  await page.evaluate(() => ((globalThis as CheckGlobal).__checkHoldEnd = true));
+  await endAt(page, 'any');
+  const download = page.waitForEvent('download', { timeout: TIMEOUT }).then(() => true, () => false);
+  await command(page, 'export csv');
+  // Held: the end is under way once its arm is taken.
+  await page.waitForFunction(() => !(globalThis as CheckGlobal).__checkEndAt, null, { timeout: STEP });
+  await command(page, 'sort mass_kg desc');
+  await page.evaluate(() => ((globalThis as CheckGlobal).__checkHoldEnd = false));
+  await put(page);
+  const saved = await download;
+  const entry = (await entries(page)).filter((entry) => /^export csv/.test(entry));
+  check('the export is written', saved && entry.length === 1 && !/Couldn't|ran out/.test(entry[0]!), `${saved ? 'downloaded' : 'no download'}; ${entry.join(' | ')}`);
+  check('and nothing says it was lost', !/Couldn't write/.test((await notice(page)) ?? ''), String(await notice(page)));
+  await page.waitForFunction(() => !!(globalThis as CheckGlobal).__tychoView?.sort, null, { timeout: TIMEOUT }).catch(() => null);
+  await idle(page);
+  const view = await page.evaluate(() => (globalThis as CheckGlobal).__tychoView ?? null);
+  check('the sort asked after it is built', !!view?.sort && (await haze(page)) === null && (await shownRows(page)) === all, `${await shownRows(page)} of ${all} rows, ${JSON.stringify(view?.sort ?? null)}`);
+  await stayed(page, check);
+}
+
 /** The line between quick and slow, measured: each file's first open and
  *  its reload after a stop, the offer pressed where it asks. Printed,
  *  never judged (`--time file,…`). */
@@ -1032,9 +1478,10 @@ async function timeReloads(page: Page, file: string): Promise<string> {
   return `${file.split('/').at(-1)}: first open ${(first / 1000).toFixed(1)} s, back after the stop${asked ? ' (asked, from the press)' : ''} ${(back / 1000).toFixed(1)} s`;
 }
 
-/** Each scenario, and what its page's URL adds (one load: a second, while
+/** Each scenario, whether DuckDB's limit is lowered for it, and what its
+ *  page's URL adds (one load: a second, while
  *  the first page's engine loads, logs its aborted fetches in WebKit). */
-const SCENARIOS: { name: string; run: (page: Page, check: Check) => Promise<void>; params?: Record<string, string> }[] = [
+const SCENARIOS: { name: string; run: (page: Page, check: Check) => Promise<void>; params?: Record<string, string>; limited?: boolean }[] = [
   { name: 'rest', run: rest },
   { name: 'build', run: build },
   { name: 'stands', run: stands },
@@ -1056,6 +1503,16 @@ const SCENARIOS: { name: string; run: (page: Page, check: Check) => Promise<void
   { name: 'firstread', run: firstRead },
   { name: 'changed', run: changed },
   { name: 'reading', run: reading },
+  { name: 'ended', run: ended, limited: true },
+  { name: 'admitted', run: admitted, limited: true },
+  { name: 'exported', run: exported, limited: true },
+  { name: 'givenup', run: givenUp, limited: true },
+  { name: 'rebuilds', run: rebuilds, limited: true },
+  { name: 'whole', run: loaded(true), limited: true },
+  { name: 'limit', run: loaded(false), limited: true },
+  { name: 'unkept', run: unkept, limited: true },
+  { name: 'regrouped', run: regrouped, limited: true },
+  { name: 'behind', run: behind, limited: true },
 ];
 const unknown = (only ?? []).filter((name) => !SCENARIOS.some((scenario) => scenario.name === name));
 if (unknown.length) {
@@ -1103,6 +1560,7 @@ for (const name of browsers) {
           if (message.type() === 'error') errors.push(said(message));
         });
         await context.addInitScript(instrument);
+        if (scenario.limited) await context.addInitScript((mib) => void ((globalThis as CheckGlobal).__checkLimit = mib), LIMIT_MIB);
         const at = new URL(url.href);
         for (const [key, value] of Object.entries(scenario.params ?? {})) at.searchParams.set(key, value);
         await page.goto(at.href);

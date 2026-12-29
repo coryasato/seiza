@@ -985,6 +985,8 @@ impl Notice {
 
     /// Said beside what `shown` says that must not be lost to it: what a
     /// load's end said, one that waits on the visitor, and the recovery's.
+    /// "Stop it" stays beside the end of the views' database alone, which
+    /// leaves the export it asks about running.
     /// The rest of `shown` it replaces, and one of its own kind.
     #[cfg(any(target_family = "wasm", test))]
     fn beside(self, shown: Option<Self>) -> Self {
@@ -994,6 +996,8 @@ impl Notice {
         };
         let stays = |part: &Self| {
             part.ending
+                || (part.about == About::StopExport
+                    && matches!(self.about, About::Recovered | About::Unkept))
                 || matches!(
                     part.about,
                     About::Link(_)
@@ -1001,6 +1005,7 @@ impl Notice {
                         | About::Kept(_)
                         | About::Down
                         | About::Recovered
+                        | About::Unkept
                 )
         };
         let mut parts = shown
@@ -1059,13 +1064,17 @@ impl Notice {
     fn view(&self) -> crate::frame::NoticeView {
         // A build's peak that doesn't fit.
         let full = self.text.contains(crate::peak::WHILE_IT_BUILDS);
+        // Nothing built can be kept until DuckDB is restarted: said, or what
+        // a build was refused with.
+        let restart =
+            self.about == About::Unkept || self.text.contains(crate::recovery::words::UNKEPT);
         crate::frame::NoticeView {
             id: self.id,
             text: self.text.to_string(),
             tone: if self.error && !self.parts.is_empty() {
                 "error"
             } else if self.text.as_ref() == crate::views::FULL
-                || matches!(self.about, About::Down | About::Recovered)
+                || matches!(self.about, About::Down | About::Recovered | About::Unkept)
             {
                 "accent"
             } else if self.error {
@@ -1087,9 +1096,12 @@ impl Notice {
                 Some(crate::written::keep::SHOW_THAT_VERSION.into())
             } else if self.about == About::Link(true) {
                 Some(crate::written::link::OPEN_THE_VIEW.into())
+            } else if restart {
+                Some(crate::recovery::words::RESTART.into())
             } else {
                 full.then(|| "What it holds".into())
             },
+            restart,
             fetch: self.fetch.is_some(),
             asked: self.fetch.as_ref().map(crate::task::Asks::named),
             try_now: self.about == About::Unanswered,
@@ -1149,9 +1161,13 @@ enum About {
     /// A step refused while DuckDB is down: cleared when the shown view's
     /// rows are back.
     Down,
-    /// DuckDB stopped and was started again: cleared by the visitor's next
-    /// action on the rows.
+    /// DuckDB stopped and was started again, or the views' database ended and
+    /// was put back: cleared by the visitor's next action on the rows.
     Recovered,
+    /// The views' database ended and couldn't be put back, with "Restart
+    /// DuckDB": cleared as DuckDB stops, and replaced by a fetch's ask or a
+    /// host's answer, since a build refused says it again.
+    Unkept,
     /// A read of the file again the visitor stopped, with "Read the whole
     /// file": cleared by that press, or the next read.
     ReadStopped,
@@ -4549,7 +4565,9 @@ impl Workbench {
 
     /// Says a remote file's host's answer in the notice, unless one waits
     /// on the visitor there (an export's question, a fetch's ask, the
-    /// recovery's): returns whether it was said. "Stopped answering" said
+    /// recovery's; one that says nothing can be kept stays up until DuckDB
+    /// is started again, and is said again by the next build refused, so it
+    /// gives way): returns whether it was said. "Stopped answering" said
     /// again keeps its number, so one dismissed stays so.
     #[cfg(target_family = "wasm")]
     fn say_host(&mut self, text: String, error: bool, about: About) -> bool {
@@ -7423,6 +7441,28 @@ mod line_tests {
             assert_eq!(both.text.as_ref(), "Cut. Back.");
             assert!(both.outlives_export());
         }
+
+        // The end of the views' database leaves what waits on the visitor
+        // its button, the export's question among it.
+        for about in [About::Recovered, About::Unkept] {
+            let ended = said("Ran out.", about).beside(Some(said("Stop it?", About::StopExport)));
+            assert_eq!(ended.text.as_ref(), "Stop it? Ran out.");
+            assert!(ended.about == About::StopExport);
+            assert_eq!(ended.view().button.as_deref(), Some(super::STOP_EXPORT));
+            let answered = ended.without(|part| part.about == About::StopExport);
+            assert!(answered.unwrap().about == about);
+            let offered = said("Ran out.", about).beside(Some(said("Open?", About::Link(true))));
+            assert!(offered.view().link);
+        }
+        let end = said("Cut.", About::Ended).ending();
+        let end = end.beside(Some(said("Stop it?", About::StopExport)));
+        assert_eq!(end.text.as_ref(), "Cut.");
+        // An export's end leaves "Restart DuckDB" up, one end at a time.
+        let unkept = said("No room.", About::Unkept);
+        let saved = said("Saved a.", About::Export).beside(Some(unkept));
+        let saved = said("Saved b.", About::Export).beside(Some(saved));
+        assert_eq!(saved.text.as_ref(), "No room. Saved b.");
+        assert!(saved.about == About::Unkept && saved.view().restart);
 
         // An ordinary refusal, or an end said long since, is replaced.
         for old in [

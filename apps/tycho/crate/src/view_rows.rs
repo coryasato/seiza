@@ -339,6 +339,18 @@ struct TurnState {
     wakers: Vec<Waker>,
     /// Why the host refused it ([`Turn::refuse`]).
     refused: Option<String>,
+    /// Its build's checkpoint ended the database ([`Turn::ended_it`]).
+    ended: Option<Ended>,
+}
+
+/// A build whose [`checkpoint`] ended the database its table is in, and
+/// every other table there with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ended {
+    /// The build's own table, by name.
+    pub table: String,
+    /// DuckDB's words.
+    pub why: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -382,6 +394,17 @@ impl Turn {
     /// Why the host refused it, if it did.
     pub fn refusal(&self) -> Option<String> {
         self.0.borrow().refused.clone()
+    }
+
+    /// Its build's checkpoint ended the database: kept for whoever waits
+    /// for its end ([`Turn::ended_it`]), so said before it.
+    fn says_ended(&self, ended: Ended) {
+        self.0.borrow_mut().ended = Some(ended);
+    }
+
+    /// Whether its build's checkpoint ended the database, once it's over.
+    pub fn ended_it(&self) -> Option<Ended> {
+        self.0.borrow().ended.clone()
     }
 
     pub fn is_waiting(&self) -> bool {
@@ -641,6 +664,19 @@ impl<R: Runner> Copies<R> {
                 copy.forget();
             }
         }
+    }
+
+    /// The database that held every copy ended, the engine up: a build out
+    /// is canceled, since the database is let go of only once it answers;
+    /// then all is forgotten as by [`Copies::forget`]. Before any view
+    /// forgets its own, which would lose the build's id.
+    pub fn empty(&self) {
+        for copy in self.0.borrow().iter().filter_map(Weak::upgrade) {
+            if let Some(id) = copy.building.take() {
+                copy.runner.cancel(id);
+            }
+        }
+        self.forget();
     }
 }
 
@@ -1672,8 +1708,9 @@ const CHECKPOINT_TRIES: usize = 3;
 /// for a write in flight (another view's `DROP`) is sent again behind it; a
 /// build waits for its own drops first ([`drop_and_wait`]). Any other
 /// answer is the last: the next build's checkpoint writes what this one
-/// couldn't.
-pub async fn checkpoint<R: Runner>(runner: &R, database: &str, background: bool) {
+/// couldn't, but where this one ended the database, or found it ended:
+/// every table in it is gone, and DuckDB's words for it are the answer.
+pub async fn checkpoint<R: Runner>(runner: &R, database: &str, background: bool) -> Option<String> {
     let sql = format!("CHECKPOINT {database}");
     for _ in 0..CHECKPOINT_TRIES {
         let (_, answer) = if background {
@@ -1685,9 +1722,13 @@ pub async fn checkpoint<R: Runner>(runner: &R, database: &str, background: bool)
         // database compressed.
         match answer.keep().await {
             Err(EngineError::Engine(message)) if message.contains("other write transactions") => {}
-            _ => return,
+            Err(EngineError::Engine(message)) if crate::chunked::ended_database(&message) => {
+                return Some(message);
+            }
+            _ => return None,
         }
     }
+    None
 }
 
 /// Drops `table` and waits for its answer: a build's own drop, before its
@@ -1801,11 +1842,11 @@ impl<R: Runner> FilterJob<R> {
     }
 
     /// Builds it: the index, or `None` if cancelled, or why not; then its
-    /// [`Settle`], before it answers.
-    pub async fn run(self) -> Result<Option<Filtered>, String> {
+    /// [`Settle`], before it answers, with what that ended.
+    pub async fn run(self) -> (Result<Option<Filtered>, String>, Option<Ended>) {
         let (built, settle) = self.answer().await;
-        settle.finish().await;
-        built
+        let ended = settle.finish().await;
+        (built, ended)
     }
 
     /// Builds it, and answers as soon as its `CREATE` has: the index, or
@@ -1815,6 +1856,7 @@ impl<R: Runner> FilterJob<R> {
         let mut settle = Settle {
             runner: self.runner.clone(),
             database: self.database.clone(),
+            table: self.table.clone(),
             background: self.background,
             sent: false,
             ending: self.ending.take(),
@@ -1870,17 +1912,28 @@ impl<R: Runner> FilterJob<R> {
 pub struct Settle<R: Runner> {
     runner: R,
     database: String,
+    table: String,
     background: bool,
     sent: bool,
     ending: Option<Ending>,
 }
 
 impl<R: Runner> Settle<R> {
-    pub async fn finish(self) {
-        if self.sent {
-            checkpoint(&self.runner, &self.database, self.background).await;
+    /// Whether the checkpoint ended the database, which its turn, if it has
+    /// one, says too.
+    pub async fn finish(self) -> Option<Ended> {
+        let why = if self.sent {
+            checkpoint(&self.runner, &self.database, self.background).await
+        } else {
+            None
+        };
+        let table = self.table;
+        let ended = why.map(|why| Ended { table, why });
+        if let (Some(ended), Some(ending)) = (&ended, &self.ending) {
+            ending.0.says_ended(ended.clone());
         }
         drop(self.ending);
+        ended
     }
 }
 
@@ -2362,8 +2415,11 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
             }
             // Its rows are read meanwhile; its turn ends after, so the
             // next build meets it stored compressed, whatever it answered.
-            if sent.get() && !forgotten.get() {
-                checkpoint(&runner, &database, false).await;
+            if sent.get()
+                && !forgotten.get()
+                && let Some(why) = checkpoint(&runner, &database, false).await
+            {
+                turn.says_ended(Ended { table, why });
             }
             drop(ending);
         })
@@ -2826,6 +2882,7 @@ mod tests {
     fn filtered(fake: &Fake, view: &ViewRows<Source, Fake>, rows: i64) -> Filtered {
         fake.answer("CREATE TABLE", count(rows));
         block_on(view.filter_job("mass > 1".into()).unwrap().run())
+            .0
             .unwrap()
             .unwrap()
     }
@@ -2913,6 +2970,7 @@ mod tests {
         let view = view(&fake);
         fake.answer("CREATE TABLE", count(0));
         let none = block_on(view.filter_job("TRUE".into()).unwrap().run())
+            .0
             .unwrap()
             .unwrap();
         assert_eq!(none.rows(), 0);
@@ -2942,7 +3000,7 @@ mod tests {
         // Runs to the CREATE, which waits.
         assert!(futures::FutureExt::now_or_never(&mut run).is_none());
         handle.cancel();
-        assert_eq!(block_on(run), Ok(None));
+        assert_eq!(block_on(run).0, Ok(None));
         assert_eq!(fake.cancelled.borrow().len(), 1);
         assert!(
             fake.sent()
@@ -3960,6 +4018,64 @@ mod tests {
         assert_eq!(fake.sent().len(), sent + 1);
     }
 
+    #[gpui_kit::test]
+    fn a_checkpoint_that_ends_the_database_says_so_with_its_turn(cx: &mut TestAppContext) {
+        use seiza_tall_table::{Sort, SortDirection};
+
+        const RAN_OUT: &str = "IO Error: Checkpoint failed for database \"view\". The database \
+             has been invalidated. Original error: could not allocate block of size 256.0 KiB";
+        const SINCE: &str = "IO Error: Database \"view\" has been invalidated because \
+             checkpointing failed. Restart to recover.";
+        let fake = Fake::default();
+        fake.hold.borrow_mut().push("CREATE TABLE");
+        fake.hold.borrow_mut().push("CHECKPOINT");
+        let mut view = view(&fake);
+        let asked = Rc::new(RefCell::new(Vec::<super::SortAsked>::new()));
+        let asking = asked.clone();
+        view.on_turn(move |sort, _: &mut App| asking.borrow_mut().push(sort));
+        // A sort's copy: its rows are in, then the database ends under them.
+        cx.update(|cx| view.sort(&[Sort::new(1, SortDirection::Ascending)], cx))
+            .unwrap();
+        cx.run_until_parked();
+        let turn = asked.borrow()[0].turn.clone();
+        turn.give();
+        cx.run_until_parked();
+        fake.release("CREATE TABLE", count(100));
+        cx.run_until_parked();
+        assert_eq!(turn.ended_it(), None);
+        fake.release("CHECKPOINT", Err(EngineError::Engine(RAN_OUT.into())));
+        cx.run_until_parked();
+        assert!(turn.is_ended());
+        let ended = |table: &str, why: &str| {
+            Some(super::Ended {
+                table: table.into(),
+                why: why.into(),
+            })
+        };
+        assert_eq!(turn.ended_it(), ended("view.v0", RAN_OUT));
+        // An index's, with a turn and without one; found ended already.
+        fake.hold.borrow_mut().clear();
+        fake.answer("CREATE TABLE", count(40));
+        fake.answer("CHECKPOINT", Err(EngineError::Engine(SINCE.into())));
+        let turn = super::Turn::new();
+        let job = view
+            .filter_job("mass > 1".into())
+            .unwrap()
+            .after(turn.clone());
+        turn.give();
+        let (built, settle) = block_on(job.answer());
+        let table = built.unwrap().unwrap().table().to_owned();
+        assert_eq!(turn.ended_it(), None);
+        assert_eq!(block_on(settle.finish()), ended(&table, SINCE));
+        assert_eq!(turn.ended_it(), ended(&table, SINCE));
+        // Any other failure ends nothing.
+        fake.answer("CREATE TABLE", count(40));
+        fake.answer("CHECKPOINT", Err(EngineError::Engine("other".into())));
+        let (built, ended) = block_on(view.filter_job("mass > 2".into()).unwrap().run());
+        assert!(built.unwrap().is_some());
+        assert_eq!(ended, None);
+    }
+
     #[test]
     fn a_filter_job_waits_for_its_turn_and_ends_it() {
         let fake = Fake::default();
@@ -3974,7 +4090,7 @@ mod tests {
         assert!(fake.sent().is_empty(), "nothing sent before its turn");
         fake.answer("CREATE TABLE", count(40));
         turn.give();
-        let built = block_on(run).unwrap().unwrap();
+        let built = block_on(run).0.unwrap().unwrap();
         assert_eq!(built.rows(), 40);
         assert!(turn.is_ended());
         // Cancelled while it waits: its turn ends, nothing sent.
@@ -3987,7 +4103,7 @@ mod tests {
         let handle = job.handle();
         handle.cancel();
         assert!(turn.is_ended());
-        assert_eq!(block_on(job.run()), Ok(None));
+        assert_eq!(block_on(job.run()), (Ok(None), None));
         assert_eq!(fake.sent().len(), sent);
         // Dropped before it ever ran: its turn ends all the same.
         let turn = super::Turn::new();
@@ -4016,7 +4132,7 @@ mod tests {
             .after(turn.clone());
         turn.refuse("it needs more than is free");
         assert_eq!(
-            block_on(job.run()),
+            block_on(job.run()).0,
             Err("it needs more than is free".into())
         );
         assert_eq!(fake.sent().len(), sent);
@@ -4048,7 +4164,7 @@ mod tests {
         for (job, turn) in [(job, turn), (reading, over)] {
             fake.answer("CREATE TABLE", count(40));
             turn.give();
-            block_on(job.run()).unwrap().unwrap();
+            block_on(job.run()).0.unwrap().unwrap();
         }
         let creates: Vec<String> = fake
             .sent()
@@ -4212,6 +4328,7 @@ mod tests {
             .unwrap()
             .run(),
         )
+        .0
         .unwrap()
         .unwrap();
         view.set_filter(Some(built));
@@ -4404,7 +4521,7 @@ mod tests {
         cx.run_until_parked();
         view.query_mut().busy = true;
         turn.give();
-        assert_eq!(block_on(job.run()), Err("still loading".into()));
+        assert_eq!(block_on(job.run()).0, Err("still loading".into()));
         assert!(turn.is_ended());
         asked.borrow()[0].turn.give();
         cx.run_until_parked();
@@ -4624,6 +4741,40 @@ mod tests {
                 .iter()
                 .all(|sql| !sql.starts_with("DROP") && !sql.contains("view.v1"))
         );
+    }
+
+    #[gpui_kit::test]
+    fn a_copy_building_as_its_database_ends_is_canceled_and_nothing_else_sent(
+        cx: &mut TestAppContext,
+    ) {
+        use seiza_tall_table::{Sort, SortDirection};
+
+        let fake = Fake::default();
+        let copies = super::Copies::default();
+        let (mut built, mut building) = (view(&fake), view(&fake));
+        building.settings.prefix = "w1_".into();
+        for view in [&mut built, &mut building] {
+            view.share_copies(copies.clone());
+        }
+        fake.answer("CREATE TABLE", count(100));
+        cx.update(|cx| built.sort(&[Sort::new(1, SortDirection::Descending)], cx))
+            .unwrap();
+        cx.run_until_parked();
+        fake.hold.borrow_mut().push("CREATE TABLE");
+        cx.update(|cx| building.sort(&[Sort::new(0, SortDirection::Ascending)], cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(fake.held.borrow().len(), 1);
+        let before = fake.sent().len();
+        copies.empty();
+        built.forget();
+        building.forget();
+        // The one building alone, once.
+        assert_eq!(fake.cancelled.borrow().len(), 1);
+        cx.run_until_parked();
+        // Neither table is named again: no `DROP`, and no `CHECKPOINT`.
+        assert_eq!(fake.sent()[before..], [] as [String; 0]);
+        assert_eq!(fake.cancelled.borrow().len(), 1);
     }
 
     #[gpui_kit::test]

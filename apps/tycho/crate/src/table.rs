@@ -318,6 +318,11 @@ pub const VIEW_DATABASE: &str = "tycho_view";
 /// Attaches [`VIEW_DATABASE`]: compressed, as the CSV's tables are.
 pub const VIEW_ATTACH_SQL: &str = "ATTACH IF NOT EXISTS ':memory:' AS tycho_view (COMPRESS)";
 
+/// Lets go of a [`VIEW_DATABASE`] a checkpoint ended, every table in it gone
+/// already, so an empty one can be attached under its name. Taken under the
+/// lock, as the attach is.
+pub const VIEW_DETACH_SQL: &str = "DETACH tycho_view";
+
 impl Source {
     /// Its own bytes a row, which stand for what a row's texts hold past
     /// their headers in a build's estimate (`crate::peak::row_bytes`): a
@@ -775,6 +780,17 @@ impl<R: Runner> Rows<R> {
         }
     }
 
+    /// The views' database ended, the engine up: each index building is
+    /// canceled, one waiting for its turn never sent. A copy's ends by its
+    /// [`crate::view_rows::Copies::empty`].
+    pub fn cancel_builds(&self) {
+        for held in self.held.borrow().values() {
+            if let Held::Building(handle) = held {
+                handle.cancel();
+            }
+        }
+    }
+
     /// Every job forgotten: the view, or its file, is closing.
     pub fn forget_all(&self) {
         let jobs: Vec<JobId> = self.held.borrow().keys().copied().collect();
@@ -806,6 +822,12 @@ impl<R: Runner> Rows<R> {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Whether the view reads index `table`, or holds it for a sort's copy.
+    pub fn reads_index(&self, table: &str) -> bool {
+        self.query.built().index == Some(table)
+            || self.held_indexes().iter().any(|held| held == table)
     }
 
     /// The table of the copy a job waits on, while it builds.
@@ -2376,6 +2398,7 @@ mod tests {
             let index = cx
                 .foreground_executor()
                 .block_on(built.run())
+                .0
                 .unwrap()
                 .unwrap();
             let name = index.table().to_owned();
@@ -3026,6 +3049,7 @@ mod tests {
         let late = cx
             .foreground_executor()
             .block_on(built.run())
+            .0
             .unwrap()
             .unwrap();
         let dropped = bench.fake.dropped();

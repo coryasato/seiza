@@ -48,9 +48,12 @@ impl Workbench {
         let known = self.profiling.known(of_file);
         let machine = &shown.payload.machine;
         let making = self.tasks.making(views.current()).is_some();
-        // Rows forgotten when DuckDB stopped, or a task that made none: the
-        // table's count isn't theirs.
-        let gone = machine.unbuilt_down() || machine.is_unmade() || shown.payload.failed.is_some();
+        // Rows forgotten when DuckDB stopped, ones at rest until "Try again",
+        // or a task that made none: the table's count isn't theirs.
+        let gone = machine.unbuilt_down()
+            || machine.rest().is_some()
+            || machine.is_unmade()
+            || shown.payload.failed.is_some();
         // The toolbar's count, or an unfiltered view's own rows; none while
         // they're counted or made, or gone.
         let view_rows = (!making && !gone && !machine.counting()).then(|| {

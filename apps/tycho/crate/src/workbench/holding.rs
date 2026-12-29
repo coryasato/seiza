@@ -30,6 +30,14 @@ const UNDER_WAY: u64 = 32 << 20;
 /// How many times DuckDB is read again for it, [`POLL`] apart.
 const SETTLE_TRIES: usize = 4;
 
+/// How often an admission looks whether the views' database is back, which
+/// takes two statements.
+const PUT_BACK_POLL: Duration = Duration::from_millis(20);
+
+/// How many times an admission's checkpoint may find it ended: once for the
+/// tables that went, once for an empty one with no room.
+const PUT_BACK_TRIES: usize = 3;
+
 /// One reading's figures, from [`crate::holds::READ_SQL`]'s answer.
 fn reading_of(result: &seiza_duckdb::arrow::QueryResult) -> Option<Reading> {
     let bytes = |column: usize| {
@@ -242,7 +250,7 @@ impl Workbench {
             if !running(&this, cx) {
                 return Ok(());
             }
-            crate::view_rows::checkpoint(&engine, crate::table::VIEW_DATABASE, false).await;
+            Self::settle_views(&this, &engine, id, cx).await?;
             let (_, answer) = engine.query(crate::holds::READ_SQL);
             let Some(reading) = answer.await.ok().as_ref().and_then(reading_of) else {
                 // A task stopped meanwhile is refused nothing.
@@ -269,6 +277,9 @@ impl Workbench {
             match crate::peak::refusal_under(crate::peak::line(), held, estimate, holding) {
                 None => {
                     let _ = this.update(cx, |this, cx| {
+                        if this.stores(id) {
+                            this.let_into_views();
+                        }
                         this.poll_build(engine, id, reading, cx);
                     });
                     return Ok(());
@@ -287,6 +298,58 @@ impl Workbench {
             }
         }
         unreachable!("the loop returns")
+    }
+
+    /// The checkpoint before task `id`'s reading. One that finds the views'
+    /// database ended (a dropped table's memory was the last there was) says
+    /// so, and waits while it is put back: the task's own build goes with
+    /// its view's rows, built again as they are, and an export goes on.
+    /// Refused where the views have no database to store its table in.
+    async fn settle_views(
+        this: &WeakEntity<Self>,
+        engine: &seiza_duckdb::Engine,
+        id: TaskId,
+        cx: &mut AsyncApp,
+    ) -> Result<(), String> {
+        for _ in 0..PUT_BACK_TRIES {
+            while this
+                .update(cx, |this, _| this.putting_back())
+                .unwrap_or(false)
+            {
+                cx.background_executor().timer(PUT_BACK_POLL).await;
+            }
+            // Gone with its view's rows, or its view or its file closed.
+            let Ok(Some((base, keeps, stores))) = this.update(cx, |this, _| {
+                this.running_task(id)
+                    .then(|| (this.views_base(), this.keeps_views(), this.stores(id)))
+            }) else {
+                return Ok(());
+            };
+            if !keeps {
+                return if stores {
+                    Err(crate::recovery::words::UNKEPT.to_owned())
+                } else {
+                    Ok(())
+                };
+            }
+            let database = crate::table::VIEW_DATABASE;
+            let Some(why) = crate::view_rows::checkpoint(engine, database, false).await else {
+                return Ok(());
+            };
+            let _ = this.update(cx, |this, cx| this.views_ended(base, None, &why, cx));
+        }
+        // Ended each time, and none heard of it: nothing is stored there.
+        let stores = this.update(cx, |this, _| this.stores(id)).unwrap_or(false);
+        if stores {
+            Err(crate::recovery::words::UNKEPT.to_owned())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Whether task `id` stores a table in the views' database.
+    fn stores(&self, id: TaskId) -> bool {
+        self.tasks.get(id).is_some_and(|task| task.kind.stores())
     }
 
     /// Whether task `id` is the one running.
@@ -313,7 +376,7 @@ impl Workbench {
         }
         // One that keeps nothing (the totals', an export) has no "so far" to
         // say, and may spill as any other.
-        let stores = self.tasks.get(id).is_some_and(|task| task.kind.stores());
+        let stores = self.stores(id);
         self.holding.poll = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(POLL).await;

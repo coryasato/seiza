@@ -704,7 +704,7 @@ fn reason(message: &str) -> &str {
 }
 
 /// Whether `why` says DuckDB's own memory ran out, not the browser's.
-fn duckdb_out_of_memory(why: &str) -> bool {
+pub(crate) fn duckdb_out_of_memory(why: &str) -> bool {
     const INSIDE: [&str; 2] = ["FATAL Error: ", "TransactionContext Error: "];
     const SAID: [&str; 6] = [
         "could not allocate block",
@@ -723,7 +723,7 @@ fn duckdb_out_of_memory(why: &str) -> bool {
 /// Whether `why`, DuckDB's error, says a database is gone, and every table
 /// in it, the engine still answering: a checkpoint's own that failed, or any
 /// statement's over that database since.
-fn ended_database(why: &str) -> bool {
+pub(crate) fn ended_database(why: &str) -> bool {
     why.starts_with("IO Error: Checkpoint failed for database ")
         && why.contains("The database has been invalidated")
         || why.starts_with("IO Error: Database ")

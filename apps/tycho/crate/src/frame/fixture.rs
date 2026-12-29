@@ -311,6 +311,7 @@ fn frame() -> FrameView {
             text: "Not enough memory.".into(),
             tone: "error",
             button: Some("What it holds".into()),
+            restart: true,
             fetch: true,
             asked: Some(ask_ref()),
             try_now: true,
