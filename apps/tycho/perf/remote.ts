@@ -106,13 +106,15 @@
 //   page. The notice while a try is out. To look for the hang:
 //   `--browsers webkit --only unanswered --rounds 12` in three processes
 //   (`--port`), beside `--browsers firefox --only big`.
-// - `silent`, `slowstart`, `letgo`: in WebKit alone, the one browser with
+// - `silent`, `slowstart`, `letgo`, `unsized`: in WebKit alone, the one browser with
 //   the limit. A read the host never answers ends by itself and the file
 //   closes as changed; one that comes a piece every 5 s is read whole; a
 //   size never answered is given up on once, not twice; a host 40 s slow
 //   to begin is read at the next try; and an open whose footer's read is
 //   given up says the host stopped, never DuckDB's words or a Restart
-//   that isn't needed (`footer.parquet`).
+//   that isn't needed (`footer.parquet`); and a file
+//   registered again whose size is then never answered, a filter waiting on
+//   it and no page having failed, is asked for once more.
 // - `signed`: a link with a query. One that expires while its footer's
 //   ask waits says what the host answered; a filter's read refused says
 //   DuckDB's words without the query and has the file registered again; and
@@ -1551,6 +1553,48 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
         120_000,
       ).catch((error: Error) => error.message);
       say('a host that takes 40 s to begin: given up on once, then read', typeof read !== 'string' && read.names <= 3, read);
+    },
+  },
+
+  unsized: {
+    async run({ page, say, browser }) {
+      if (browser !== 'webkit') return;
+      await turnOn(page);
+      await go(page, BENCH);
+      await openRemote(page, 'gcat.parquet');
+      const names = () => page.evaluate(() => (globalThis as unknown as CheckGlobal).__checkRegistered!.filter((name) => name.endsWith('.parquet')).length);
+      const refusals = () => page.evaluate(() => (globalThis as unknown as CheckGlobal).__checkRefusals!);
+      const table = () => page.evaluate(() => (globalThis as unknown as CheckGlobal).__tychoTable ?? null);
+      await until('the rows in', table, (t) => !!t && t.rows > 0 && t.pending === 0);
+      await until('the page idle', () => idle(page), (v) => v);
+      // A step's read cut, then "Try now": registered again, its pages held.
+      mode = 'down';
+      await command(page, 'filter inclination_deg > 90');
+      await wbUntil(page, 'stopped answering', (w) => /stopped answering/.test(w.notice ?? ''));
+      // The probe's HEAD answered, and no size from there on.
+      turns = 0;
+      mode = 'sizeless';
+      await page.locator('[data-try-now]').click();
+      const first = await until('registered again', names, (n) => n >= 2, 30_000);
+      // DuckDB sizes the new name at once; the filter waits behind it.
+      await until("the worker's HEAD", async () => turns, (heads) => heads >= 2, 20_000);
+      const said = (await refusals()).length;
+      await command(page, 'filter inclination_deg > 90');
+      const at = Date.now();
+      const words = await until('the step refused', refusals, (all) => all.length > said, 50_000).then((all) => all.slice(said), () => []);
+      const ended = Date.now() - at;
+      const shown = await table();
+      const heard = await until('the host asked again', async () => asked.filter((a) => a.at > at), (all) => all.length > 0, 10_000).catch(() => []);
+      say("a filter's size never answered, no page having failed: the host asked again by itself", words.length > 0 && ended > 25_000 && shown?.failed === 0 && heard.length > 0, { ended, words, failed: shown?.failed, heard, notice: await notice(page) });
+      // That try's size goes unanswered too.
+      const stopped = await until('the notice', () => notice(page), (words) => /stopped answering/.test(words ?? ''), 40_000).then(() => true, () => false);
+      say('…and once that goes unanswered, the host said to have stopped, with "Try now"', stopped && (await page.locator('[data-try-now]').count()) === 1, await notice(page));
+      mode = 'up';
+      await page.locator('[data-try-now]').click();
+      await until('registered once more', names, (n) => n > first, 20_000);
+      await command(page, 'filter inclination_deg > 90');
+      const built = await until('the filter built', table, (t) => !!t && t.rows > 0 && t.rows < 60_000 && t.pending === 0 && t.failed === 0, 30_000).then(() => true, () => false);
+      say('…asked again with the host back: built', built, { table: await table(), notice: await notice(page) });
     },
   },
 

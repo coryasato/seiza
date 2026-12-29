@@ -257,7 +257,7 @@ self.postMessage = function (message, ...rest) {
     // The longest first: one address may begin another.
     const longest = [...said].sort((a, b) => b[0].length - a[0].length);
     for (const key of ['message', 'stack'])
-      if (typeof message.data[key] === 'string') for (const [url, shown] of longest) message.data[key] = message.data[key].replaceAll(url, shown);
+      if (typeof message.data[key] === 'string') for (const [url, shown] of longest) message.data[key] = message.data[key].replaceAll(url, () => shown); // a function, since a path may hold $&
   }
   return post.call(self, message, ...rest);
 };

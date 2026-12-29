@@ -31,6 +31,18 @@
 // Each run is printed as it ends and appended to a JSON Lines file in the
 // gitignored `perf/results/raw/` (`--out` names another).
 //
+// A run can be given another limit: `--limit 2048` sets DuckDB's own
+// (`memory_limit`, MiB; its default without it), `--spill 2048` turns the
+// spill on with that cap (MiB; off without it), both before the lock
+// (`limits-side.ts`). Printed beside each peak: `heap`, DuckDB's worker's wasm heap
+// after; `spill`, the most its buffers held; `both`, the most the two held
+// at once; `tab`, the most macOS counted for the page's process. After a
+// grouping is stored `tycho_view` is checkpointed, as the app's builds are,
+// a checkpoint that fails being the run's `error`. `--check` holds the stored
+// table to native DuckDB's of the same SQL: every column but an average
+// by a hash, the averages by their sum, `wrong` where they differ and
+// `unchecked` where the check itself failed; either exits 1.
+//
 // The cases: `--pass 1` (groups × summaries, the BIGINT key, nothing held),
 // `--pass 2` (the other keys at `count` and `median`, nothing held), or
 // any of `--groups 1,2,…`, `--keys int,t16,…`, `--summaries count,…`, and
@@ -41,11 +53,16 @@
 // URL for the release build.
 // Usage: just tycho groupings [url] [--pass 1|2] [--groups …] [--keys …]
 //        [--summaries …] [--held …] [--runs n] [--every ms] [--out file]
+//        [--limit MiB] [--spill MiB] [--check] [--native]
+// `--native` runs no page: it works out what `--check` needs of the cases
+// chosen (up to a minute each), so the runs don't wait on it.
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { chromium, type Browser, type Page } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
+import { ANSWER_MS, heldIn, sendBeforeLock, settled, statements, tabFootprint, watchWorker, within, type Settings } from './limits-side.ts';
 
 const url = new URL(process.argv.find((arg) => /^https?:/.test(arg)) ?? 'http://localhost:5173/');
 url.searchParams.set('bench', '');
@@ -64,6 +81,12 @@ const MIB = 1 << 20;
 const HELD_STEP_ROWS = (64 * MIB) / 8;
 const every = Number(flag('every') ?? 250);
 const runs = Number(flag('runs') ?? 1);
+const settings: Settings = { limit: flag('limit') === undefined ? null : Number(flag('limit')), spill: Number(flag('spill') ?? 0) };
+const check = process.argv.includes('--check');
+if ((settings.limit !== null && !(settings.limit > 0)) || !(settings.spill >= 0)) {
+  console.error('--limit and --spill take MiB');
+  process.exit(2);
+}
 // A reading sent with no pause would hold the grouping's background lane
 // back (it runs only while no foreground query is in DuckDB).
 if (!Number.isInteger(every) || every < 50 || !Number.isInteger(runs) || runs < 1) {
@@ -135,17 +158,76 @@ if (cases.length === 0 || held.some((mib) => !(mib >= 0))) {
   process.exit(2);
 }
 
+/** The case's stored columns but an average, whose last digits follow the
+ *  order it's added in. */
+const hashed = (test: Printed) => {
+  const listed = test.create.split(' FROM (SELECT c0')[0]!;
+  return [...listed.matchAll(/ AS ("[^"]+")/g)].map(([, name]) => name!).filter((name) => !name.startsWith('"avg('));
+};
+const averaged = (test: Printed) => /avg|each/.test(test.summaries);
+/** What `relation` holds of the case, as one line: its rows, a hash of every
+ *  column of [`hashed`], and the averages' sum. */
+const digest = (test: Printed, relation: string) =>
+  `(SELECT count(*) || ' ' || sum(hash(${hashed(test).join(', ')}))${averaged(test) ? ` || ' ' || sum("avg(x)")` : ''} FROM ${relation})`;
+const NATIVE = join(import.meta.dirname, 'results/raw/groupings-native.json');
+/** The keys a native reference is worked out in so many parts of, and the
+ *  disk it may take. Whole, 20 M groups with a median spilled past 110 GB. */
+const PARTS = 16;
+const NATIVE_DISK = '20GB';
+/** [`digest`] of the case on native DuckDB, kept beside the raw results by
+ *  the file's hash and the case's SQL. A digest is made of sums, so a part of
+ *  the keys at a time adds up to the whole's. */
+async function nativeDigest(test: Printed): Promise<string> {
+  const kept = existsSync(NATIVE) ? (JSON.parse(readFileSync(NATIVE, 'utf8')) as Record<string, string>) : {};
+  const key = `${(manifest as unknown as { sha256: string }).sha256} ${test.create}`;
+  if (kept[key]) return kept[key];
+  const { DuckDBInstance } = createRequire(join(import.meta.dirname, '../data/package.json'))('@duckdb/node-api') as typeof import('../data/node_modules/@duckdb/node-api');
+  const instance = await DuckDBInstance.create(':memory:', { memory_limit: '4GB', threads: process.argv.includes('--native') ? '8' : '4', temp_directory: process.env.TMPDIR ?? '', max_temp_directory_size: NATIVE_DISK });
+  try {
+    const answer = await nativeAnswer(await instance.connect(), test);
+    mkdirSync(join(import.meta.dirname, 'results/raw'), { recursive: true });
+    writeFileSync(NATIVE, JSON.stringify({ ...kept, [key]: answer }, null, 1));
+    return answer;
+  } finally {
+    instance.closeSync();
+  }
+}
+type Connection = Awaited<ReturnType<Awaited<ReturnType<(typeof import('../data/node_modules/@duckdb/node-api'))['DuckDBInstance']['create']>>['connect']>>;
+async function nativeAnswer(connection: Connection, test: Printed): Promise<string> {
+  // The groups streamed, never stored: with no order, and the share's window
+  // over every group written as what it adds up to.
+  const select = test.create.replace(/^CREATE TABLE \S+ AS /, '').replace(/ ORDER BY "count" DESC, .*$/, '').replace('sum(count(*)) OVER ()', `${ROWS}::HUGEINT`).replace(NAME, PATH);
+  if (/ORDER BY|OVER \(\)/.test(select)) throw new Error("the native reference couldn't read the case's SQL");
+  const source = `read_parquet('${PATH}'))`;
+  if (select.split(source).length !== 2) throw new Error("the native reference couldn't find where the case reads its rows");
+  let [rows, hash, average] = [0n, 0n, 0];
+  for (let part = 0; part < PARTS; part++) {
+    const some = select.replace(source, `${source} WHERE hash(c0) % ${PARTS} = ${part}`);
+    const [n, h, a] = String((await connection.runAndReadAll(`SELECT ${digest(test, `(${some})`)}`)).getRows()[0]![0]).split(' ');
+    [rows, hash, average] = [rows + BigInt(n!), hash + BigInt(h!), average + Number(a ?? 0)];
+  }
+  connection.closeSync();
+  return `${rows} ${hash}${averaged(test) ? ` ${average}` : ''}`;
+}
+/** Two digests alike: the averages' sums within a billionth. */
+const alike = (a: string, b: string) => {
+  const [rowsA, hashA, averageA] = a.split(' ');
+  const [rowsB, hashB, averageB] = b.split(' ');
+  return rowsA === rowsB && hashA === hashB && Math.abs(Number(averageA ?? 0) - Number(averageB ?? 0)) <= Math.abs(Number(averageB ?? 0)) * 1e-9;
+};
+
 let nextId = 980_000;
-/** `sql`'s rejection's name and message, or null when it answers. */
-const send = (page: Page, sql: string, background = false): Promise<{ name: string; message: string } | null> =>
-  page.evaluate(
+/** `sql`'s rejection's name and message, or null when it answers; thrown
+ *  where it does neither in `ms`. */
+const send = (page: Page, sql: string, background = false, ms = ANSWER_MS): Promise<{ name: string; message: string } | null> =>
+  within(ms, 'DuckDB', page.evaluate(
     ([sql, id, background]) =>
       (globalThis as CheckGlobal).__tychoBridge!.query(sql as string, id as number, { background: background as boolean }).then(
         () => null,
         (error: unknown) => (error instanceof Error ? { name: error.name, message: error.message } : { name: 'Error', message: String(error) }),
       ),
     [sql, nextId++, background] as const,
-  );
+  ));
 /** The one value `sql` selects, as text, split at spaces: read out of an
  *  `error()` DuckDB raises with it (nothing here decodes Arrow). */
 async function read(page: Page, sql: string): Promise<string[]> {
@@ -162,7 +244,7 @@ interface Run {
   summaries: string;
   held: number;
   run: number;
-  outcome: 'stored' | 'short' | 'oom' | 'stopped' | 'hung' | 'error';
+  outcome: 'stored' | 'short' | 'wrong' | 'unchecked' | 'oom' | 'stopped' | 'hung' | 'error';
   /** The rejection's first line, or a short store's counts. */
   detail: string | null;
   /** DuckDB's counted memory in MiB: before the grouping (with what's
@@ -174,14 +256,26 @@ interface Run {
   heldCounted: number;
   readings: number;
   seconds: number;
+  /** DuckDB's worker's, in MiB: its heap after, the most the spill's
+   *  buffers held, the most the two held at once, and the tab's most as the
+   *  system counts it. */
+  heap: number;
+  spill: number;
+  both: number;
+  tab: number | null;
 }
 
 async function runCase(browser: Browser, test: Printed, heldMib: number, run: number): Promise<Run> {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await context.addInitScript(sendBeforeLock, statements(settings));
   const page = await context.newPage();
+  let polling = false;
   try {
     await page.goto(url.href);
     await waitMark(page, 'tycho:engine-locked', 0, LONG);
+    await settled(page);
+    const worker = await watchWorker(page);
+    const footprint = tabFootprint(browser);
     // The file from disk, as a visitor's: a `File` the page reads in place.
     await page.evaluate(() => {
       const input = document.createElement('input');
@@ -207,7 +301,7 @@ async function runCase(browser: Browser, test: Printed, heldMib: number, run: nu
     }
     const before = await counted(page);
     const readings: number[] = [];
-    let polling = true;
+    polling = true;
     const poller = (async () => {
       while (polling) {
         const sent = Date.now();
@@ -218,11 +312,20 @@ async function runCase(browser: Browser, test: Printed, heldMib: number, run: nu
         if (wait > 0) await new Promise((done) => setTimeout(done, wait));
       }
     })();
+    let tab: number | null = null;
+    const sizer = (async () => {
+      while (polling) {
+        const size = await footprint().catch(() => null);
+        if (size !== null) tab = Math.max(tab ?? 0, size);
+        // wait: poll
+        await new Promise((done) => setTimeout(done, every));
+      }
+    })();
     const start = Date.now();
     const HUNG = Symbol('hung');
     let deadline: ReturnType<typeof setTimeout> | undefined;
     const failed = await Promise.race([
-      send(page, test.create, true),
+      send(page, test.create, true, 2 * LONG),
       // wait: deadline
       new Promise<typeof HUNG>((done) => (deadline = setTimeout(() => done(HUNG), LONG))),
     ]);
@@ -232,6 +335,7 @@ async function runCase(browser: Browser, test: Printed, heldMib: number, run: nu
     // A wedged worker answers no reading either: the context's close ends
     // the one in flight, and the loop with it.
     if (failed !== HUNG) await poller;
+    await sizer;
     let outcome: Run['outcome'];
     let detail: string | null = null;
     if (failed === HUNG) {
@@ -242,6 +346,23 @@ async function runCase(browser: Browser, test: Printed, heldMib: number, run: nu
       const whole = stored === test.groups * 1_000_000 && n === ROWS;
       outcome = whole ? 'stored' : 'short';
       if (!whole) detail = `${stored} groups of ${test.groups * 1_000_000}, ${n} rows of ${ROWS}`;
+      // As the app ends a build.
+      const checkpointed = await send(page, 'CHECKPOINT tycho_view');
+      if (checkpointed) {
+        outcome = 'error';
+        detail = `its checkpoint: ${checkpointed.message.split('\n')[0]!.slice(0, 200)}`;
+      } else if (whole && check) {
+        try {
+          const [here, native] = [(await read(page, digest(test, 'tycho_view.grouping'))).join(' '), await nativeDigest(test)];
+          if (!alike(here, native)) {
+            outcome = 'wrong';
+            detail = `${here}, native ${native}`;
+          }
+        } catch (error) {
+          outcome = 'unchecked';
+          detail = `stored, its check failed: ${(error instanceof Error ? error.message : String(error)).split('\n')[0]!.slice(0, 200)}`;
+        }
+      }
     } else {
       detail = failed.message.split('\n')[0]!.slice(0, 200);
       outcome = failed.name === 'EngineStopped' ? 'stopped' : /Out of Memory Error/.test(failed.message) ? 'oom' : 'error';
@@ -251,7 +372,12 @@ async function runCase(browser: Browser, test: Printed, heldMib: number, run: nu
     // behind the grouping).
     const after = outcome === 'stopped' || outcome === 'hung' ? null : await counted(page).catch(() => null);
     if ((outcome === 'oom' || outcome === 'error') && after === null) detail = `${detail}; the engine didn't answer after`;
+    const holds = outcome === 'stopped' || outcome === 'hung' ? null : await heldIn(worker).catch(() => null);
     return {
+      heap: (holds?.heap ?? NaN) / MIB,
+      spill: (holds?.mostBuffers ?? NaN) / MIB,
+      both: (holds?.most ?? NaN) / MIB,
+      tab,
       groups: test.groups,
       keys: test.keys,
       summaries: test.summaries,
@@ -267,18 +393,26 @@ async function runCase(browser: Browser, test: Printed, heldMib: number, run: nu
       seconds,
     };
   } finally {
+    polling = false;
     await context.close();
   }
 }
 
-const f = (n: number | null) => (n === null ? '–' : n.toFixed(0)).padStart(6);
 const label = (test: Printed, heldMib: number) => `${test.groups}M ${test.keys} ${test.summaries} held ${heldMib}`;
+if (process.argv.includes('--native')) {
+  for (const test of cases) {
+    const start = Date.now();
+    console.log(`${label(test, 0)}: ${await nativeDigest(test)} (${((Date.now() - start) / 1000).toFixed(0)} s)`);
+  }
+  process.exit(0);
+}
+const f = (n: number | null) => (n === null ? '–' : n.toFixed(0)).padStart(6);
 mkdirSync(join(import.meta.dirname, 'results/raw'), { recursive: true });
 const browser = await chromium.launch();
 const outcomes = new Map<string, string[]>();
 try {
-  console.log(`${cases.length * held.length} cases × ${runs} runs, into ${out}`);
-  console.log(`${'case'.padEnd(34)} run outcome   before   peak  after   held  secs   n  detail`);
+  console.log(`${cases.length * held.length} cases × ${runs} runs, DuckDB's limit ${settings.limit ?? 'its own'}, the spill ${settings.spill || 'off'}, into ${out}`);
+  console.log(`${'case'.padEnd(34)} run outcome   before   peak  after   held   heap  spill   both    tab  secs   n  detail`);
   for (const heldMib of held) {
     for (const test of cases) {
       for (let run = 1; run <= runs; run++) {
@@ -291,10 +425,10 @@ try {
           outcomes.set(name, [...(outcomes.get(name) ?? []), 'failed']);
           continue;
         }
-        appendFileSync(out, `${JSON.stringify({ at: new Date().toISOString(), url: url.href, ...result })}\n`);
+        appendFileSync(out, `${JSON.stringify({ at: new Date().toISOString(), url: url.href, settings, ...result })}\n`);
         outcomes.set(name, [...(outcomes.get(name) ?? []), result.outcome]);
         console.log(
-          `${name.padEnd(34)} ${String(run).padStart(3)} ${result.outcome.padEnd(8)} ${f(result.before)} ${f(result.peak)} ${f(result.after)} ${f(result.heldCounted)} ${result.seconds.toFixed(1).padStart(5)} ${String(result.readings).padStart(3)}  ${result.detail ?? ''}`,
+          `${name.padEnd(34)} ${String(run).padStart(3)} ${result.outcome.padEnd(8)} ${f(result.before)} ${f(result.peak)} ${f(result.after)} ${f(result.heldCounted)} ${f(result.heap)} ${f(result.spill)} ${f(result.both)} ${f(result.tab)} ${result.seconds.toFixed(1).padStart(5)} ${String(result.readings).padStart(3)}  ${result.detail ?? ''}`,
         );
       }
     }
@@ -305,4 +439,4 @@ try {
 // Each case's outcomes, and whether its runs agreed.
 console.log('\noutcomes:');
 for (const [name, seen] of outcomes) console.log(`${name.padEnd(34)} ${seen.join(', ')}${new Set(seen).size > 1 ? '  (runs differ)' : ''}`);
-process.exit([...outcomes.values()].flat().includes('failed') ? 1 : 0);
+process.exit([...outcomes.values()].flat().some((outcome) => ['failed', 'wrong', 'unchecked'].includes(outcome)) ? 1 : 0);

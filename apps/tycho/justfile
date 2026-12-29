@@ -272,6 +272,7 @@ lint:
     node --test {{app_dir}}/data/gcat-dates.test.ts
     node --test {{root}}/shared-web/scripts/clean-temp.test.ts
     node --test {{web}}/src/engine/lanes.test.ts
+    node --test {{web}}/src/engine/remote.test.ts
     node --test {{web}}/src/frame/address.test.ts
 
 # Compile the crate and generate JS bindings into web/pkg/.
@@ -478,9 +479,21 @@ peaks url="http://localhost:5173/" *args:
 # page through ?bench's bridge, over the crate's own SQL (group.rs's ignored
 # test print_grouping_cases, piped in). Prints each run's outcome and peak;
 # judges nothing. --pass 1|2, or --groups, --keys, --summaries, --held
-# (MiB), --runs n; header of perf/groupings.ts. Against the dev server by default.
+# (MiB), --runs n; --limit and --spill (MiB) for DuckDB's own limit and its
+# spill, --check to hold each table to native DuckDB's; header of
+# perf/groupings.ts. Against the dev server by default.
 groupings url="http://localhost:5173/" *args:
     set -o pipefail; cd {{root}} && TYCHO_GROUPINGS_NAME=tycho/groupings.parquet TYCHO_GROUPINGS_ROWS=30000000 cargo test -q -p tycho print_grouping_cases -- --ignored --nocapture | node {{app_dir}}/perf/groupings.ts {{url}} {{args}}
+
+# By hand, on the release build: DuckDB at its memory's limits, below the
+# app: loads and builds taken past 2 GiB of tables until it refuses, every
+# row held to native DuckDB's; sorts, medians, and kept tables at chosen
+# limits, the spill on and off. Fails on a lost row, a wrong answer, or an
+# engine that doesn't answer after a refusal. --only load,build,sort,
+# sort-twice,medians,medians-five,kept, --at limit:spill,… (MiB, `own`, 0),
+# --browsers, --files, --held MiB, --times n; header of perf/limits.ts.
+limits url="http://localhost:4173/" *args:
+    node {{app_dir}}/perf/limits.ts {{url}} {{args}}
 
 # By hand, in Chromium, on the release build: a pivot's SQL timed in each
 # way to write it (one aggregate a column, or a GROUP BY spread after), each

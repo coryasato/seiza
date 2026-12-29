@@ -26,7 +26,10 @@ export const fileKey = (file: File) => `file:${file.name}\0${file.size}\0${file.
  * `ReadCounter`), and beside the bytes the reads refused: a range that
  * failed or wasn't answered 206, a slice the browser wouldn't read, whichever
  * query asked it, with the last one's status (0 where none came: DuckDB's
- * own words leave it out where a file couldn't be sized). Null without
+ * own words leave it out where a file couldn't be sized). A size request
+ * (a `HEAD`) counts as refused only where it was given up on, silent
+ * (`remote.ts`, in WebKit), since no `GET` follows that one; any other's
+ * failure is the `GET`'s to tell. Null without
  * cross-origin isolation (no `SharedArrayBuffer`); Tycho's page is always
  * isolated.
  *
@@ -68,7 +71,9 @@ self.addEventListener('message', (event) => {
 });
 const open = XMLHttpRequest.prototype.open;
 XMLHttpRequest.prototype.open = function (method, url, ...rest) {
-  this.__duckdbCountKey = String(method).toUpperCase() === 'GET' ? String(url) : null;
+  const asks = String(method).toUpperCase();
+  this.__duckdbCountKey = asks === 'GET' ? String(url) : null;
+  this.__duckdbSizeKey = asks === 'HEAD' ? String(url) : null;
   return open.call(this, method, url, ...rest);
 };
 const send = XMLHttpRequest.prototype.send;
@@ -77,7 +82,7 @@ XMLHttpRequest.prototype.send = function (...args) {
   try {
     result = send.apply(this, args);
   } catch (error) {
-    refused(this.__duckdbCountKey, 0);
+    refused(this.__duckdbCountKey ?? (error.name === 'TimeoutError' ? this.__duckdbSizeKey : null), 0);
     throw error;
   }
   if (this.__duckdbCountKey && this.readyState === 4 && this.status !== 206) refused(this.__duckdbCountKey, this.status);
