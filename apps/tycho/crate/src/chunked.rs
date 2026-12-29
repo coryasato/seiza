@@ -483,7 +483,7 @@ pub use seiza_duckdb::sql::MEMORY_SQL;
 /// lost 57 chunks): each chunk is a file, and an open past 2 GiB of heap
 /// read it as empty. It opens one whole now (the engine's `CLAUDE.md`, the
 /// gotchas); whether the budget moves is a question of its own
-/// (`PLAN.md`, "Open questions"). The asteroid CSV takes 0.28 bytes of
+/// (`PLAN.md`). The asteroid CSV takes 0.28 bytes of
 /// memory per byte of file, so 1.5 GiB holds ~5.4 GB of it; a CSV that
 /// compresses worse stops sooner.
 pub const MEMORY_BUDGET: u64 = 1536 << 20;

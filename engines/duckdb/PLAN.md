@@ -21,7 +21,7 @@ What's next for the DuckDB engine: the active milestone's "done when" checks, th
 
 ## Active milestone
 
-None. The core changes next if Tycho's memory session turns the spill on (below).
+None. The core changes next if Tycho's M45, DuckDB's memory, turns the spill on (below).
 
 ---
 
@@ -31,12 +31,12 @@ The owner's order (2026-12-26; the memory session placed 2026-12-27):
 
 | | What | Whose |
 |---|---|---|
-| 1 | DuckDB's memory: the budget, the spill, and "Show all rows" | Tycho's |
+| 1 | DuckDB's memory: the budget, the spill, and "Show all rows" | Tycho's, open since 2026-12-28 ([its PLAN](../../apps/tycho/PLAN.md), M45) |
 | 2 | Excel files, read and exported | Tycho's |
 | 3 | The observatory's one re-measure, over the dependency upgrade, the engine split, and DuckDB together; and Kirkwood's catch-up | theirs |
 | 4 | The first screen, drawn again | Tycho's |
 
-**If the memory session turns the spill on,** the core changes with it (`db.open`'s `spill`, for every host or as a value a host gives; the cap; the README's "Limits": a locked query may then write to `js_buffer://tmp`, in the tab's memory). It's before the observatory's re-measure, so that is still run once.
+**If M45 turns the spill on,** the core changes with it (`db.open`'s `spill`, for every host or as a value a host gives; the cap; the README's "Limits": a locked query may then write to `js_buffer://tmp`, in the tab's memory). It's before the observatory's re-measure, so that is still run once.
 
 **Beside any of these,** sessions that are no milestone may run, each with its own code review if it changes code: Kirkwood's dependency runs, the observatory's four jobs that don't wait (its PLAN, "Catching up"), and Tycho's "Between milestones".
 
@@ -63,4 +63,4 @@ Two ideas from Haybarn, in no milestone yet, neither needing it. Either is taken
 
 ## Open questions
 
-None of the engine's own. What Tycho asks of a newer DuckDB (its memory budget, "Show all rows"' condition) is in its `PLAN.md`, "Open questions".
+None of the engine's own. What Tycho asks of a newer DuckDB (its memory budget, "Show all rows"' condition) is its M45 (its `PLAN.md`, "Active milestone").
