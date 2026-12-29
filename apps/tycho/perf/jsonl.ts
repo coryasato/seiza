@@ -113,7 +113,7 @@
 // Against the dev server by default (`just tycho dev`); pass the
 // preview's URL for the release build. `nested` needs the nested test
 // files (`just tycho nested-files nested-`). The load stopped at the
-// memory budget is read by hand (`.claude/rules/tycho/jsonl.md`).
+// load's memory limit is read by hand (`.claude/rules/tycho/jsonl.md`).
 // Usage: node apps/tycho/perf/jsonl.ts [url] [--only cases,refusals,…] [--browsers chromium,firefox,webkit]
 
 import { closeSync, existsSync, ftruncateSync, mkdtempSync, openSync, readFileSync, statSync, writeFileSync, writeSync } from 'node:fs';
@@ -1878,7 +1878,7 @@ async function bounds(page: Page, check: Check): Promise<void> {
 }
 
 /** 6.4 GB of blank lines after half the log, some 7 MB on the disk: no row
- *  for the memory budget to meet, so the limit alone ends it. */
+ *  for the load's memory limit to meet, so the limit alone ends it. */
 async function past(page: Page, check: Check): Promise<void> {
   const { before, rows } = halves();
   await waitMark(page, 'tycho:engine-locked', 0, TIMEOUT);

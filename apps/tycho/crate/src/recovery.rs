@@ -110,7 +110,7 @@
 //!   read the stop interrupted, Restoring, [`Effect::Restore`] to every
 //!   view; other rows or columns, Closed ([`Why::Changed`]). *Rereading:*
 //!   the correction's read ended, whole or part way with its rows kept
-//!   (the visitor's Stop, a chunk that failed, the budget): Running,
+//!   (the visitor's Stop, a chunk that failed, the load's limit): Running,
 //!   [`Effect::Restore`] to every view, whatever its rows and columns:
 //!   never [`Why::Changed`].
 //! - **A correction to how the CSV is read** ([`Event::Correct`]; the

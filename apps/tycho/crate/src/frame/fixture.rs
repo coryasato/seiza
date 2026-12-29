@@ -437,11 +437,11 @@ fn frame() -> FrameView {
         holds: Rc::new(crate::holds::HoldsFacts {
             memory: Some(crate::holds::MemoryFacts {
                 used: "1,204".into(),
-                of: "1,536 MiB".into(),
-                text: "1,204 of 1,536 MiB".into(),
-                share: 0.78,
+                of: "2,918 MiB".into(),
+                text: "1,204 of 2,918 MiB".into(),
+                share: 0.41,
                 full: true,
-                note: "DuckDB's budget".into(),
+                note: "What fits in what's left is built.".into(),
             }),
             built: vec![crate::holds::BuiltFacts {
                 id: 1,

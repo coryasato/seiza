@@ -1,6 +1,6 @@
 //! What DuckDB holds, as the views list and the Engine tab show it (Review 1,
 //! 10, and 12 on the design canvas; `docs/DECISIONS.md`, "Scope",
-//! 2026-11-29): the memory counted against the budget, what was built for
+//! 2026-11-29): the memory counted against the peak's line, what was built for
 //! each view (a filter's index, a sort's copy, a grouping's groups) and its
 //! size, and the rest. Every word of it is written here.
 //!
@@ -11,7 +11,10 @@
 //! `crate::peak`) and once nothing builds, so between two readings one
 //! table at most is new. The gain is the tables' own figure
 //! (`duckdb_memory()`'s `IN_MEMORY_TABLE`), not the whole counted memory,
-//! which carries a query's buffers for a while after it ends: measured in
+//! which carries a query's buffers for a while after it ends. What DuckDB
+//! has spilled of a table counts as held, wherever it lies: a block is never
+//! in both counts, and a build canceled gives its spill back
+//! (`docs/research/tycho-memory.md`). Measured in
 //! DuckDB-Wasm, an index of 42 million rows gained 12.8 MiB both times it
 //! was built and a sort's copy of 4.7 million rows 150.3 MiB both times,
 //! each back to where it was once dropped (`perf/sizes.ts`). A reading is
@@ -26,13 +29,22 @@ use serde::Serialize;
 use crate::dataset::format_count;
 use crate::views::{Kind, ViewId};
 
-/// The reading's query: what the budget counts (as
-/// `seiza_duckdb::sql::MEMORY_SQL` counts it), the in-memory tables among
-/// it, and the file's bytes DuckDB keeps, which the budget leaves out.
+/// What DuckDB holds, in bytes (one row, `bytes`), as Tycho counts it: all of
+/// it but the file's bytes DuckDB keeps, which it lets go when it needs the
+/// room, and what it has spilled to the tab's memory beside it
+/// ([`crate::engine::SPILL_SQL`]), which the engine's own count
+/// (`seiza_duckdb::sql::MEMORY_SQL`) leaves out. A load asks it after each
+/// chunk; the checks in `perf/` read it from here.
+pub const HELD_SQL: &str = "SELECT coalesce(sum(memory_usage_bytes + temporary_storage_bytes), 0)::BIGINT AS bytes FROM duckdb_memory() WHERE tag <> 'EXTERNAL_FILE_CACHE'";
+
+/// The reading's query: what's held, as [`HELD_SQL`] counts it, the in-memory
+/// tables among it, the file's bytes DuckDB keeps, which aren't, and what of
+/// it all is spilled.
 pub const READ_SQL: &str = "SELECT \
-     coalesce(sum(memory_usage_bytes) FILTER (WHERE tag <> 'EXTERNAL_FILE_CACHE'), 0)::BIGINT AS counted, \
-     coalesce(sum(memory_usage_bytes) FILTER (WHERE tag = 'IN_MEMORY_TABLE'), 0)::BIGINT AS tables, \
-     coalesce(sum(memory_usage_bytes) FILTER (WHERE tag = 'EXTERNAL_FILE_CACHE'), 0)::BIGINT AS cache \
+     coalesce(sum(memory_usage_bytes + temporary_storage_bytes) FILTER (WHERE tag <> 'EXTERNAL_FILE_CACHE'), 0)::BIGINT AS counted, \
+     coalesce(sum(memory_usage_bytes + temporary_storage_bytes) FILTER (WHERE tag = 'IN_MEMORY_TABLE'), 0)::BIGINT AS tables, \
+     coalesce(sum(memory_usage_bytes) FILTER (WHERE tag = 'EXTERNAL_FILE_CACHE'), 0)::BIGINT AS cache, \
+     coalesce(sum(temporary_storage_bytes), 0)::BIGINT AS spilled \
      FROM duckdb_memory()";
 
 pub const MIB: u64 = 1 << 20;
@@ -40,12 +52,34 @@ pub const MIB: u64 = 1 << 20;
 /// One reading of DuckDB's memory, in bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Reading {
-    /// What the budget counts.
+    /// What DuckDB holds, spilled or not.
     pub counted: u64,
-    /// The in-memory tables among it.
+    /// The in-memory tables among it, spilled or not.
     pub tables: u64,
     /// The file's bytes DuckDB keeps to read faster: not counted.
     pub cache: u64,
+    /// What of what's counted is spilled to the tab's memory.
+    pub spilled: u64,
+}
+
+impl Reading {
+    /// What its answer's four figures, in [`READ_SQL`]'s order, say; none
+    /// where one is missing.
+    pub fn of(figure: impl Fn(usize) -> Option<u64>) -> Option<Self> {
+        Some(Self {
+            counted: figure(0)?,
+            tables: figure(1)?,
+            cache: figure(2)?,
+            spilled: figure(3)?,
+        })
+    }
+
+    /// What queries under way hold: what's counted but the tables. A table's
+    /// own spill is in both, so a kept table that is spilled whole reads as
+    /// no query's.
+    pub fn under_way(&self) -> u64 {
+        self.counted.saturating_sub(self.tables)
+    }
 }
 
 /// What one view has built in DuckDB, by its tables' names: a name is
@@ -232,13 +266,13 @@ pub struct HoldsFacts {
 pub struct MemoryFacts {
     /// "1,204".
     pub used: String,
-    /// "of 1,536 MiB".
+    /// "of 2,918 MiB": the peak's line.
     pub of: String,
-    /// "1,204 of 1,536 MiB".
+    /// "1,204 of 2,918 MiB".
     pub text: String,
-    /// Its share of the budget, 0 to 1.
+    /// Its share of the line, 0 to 1.
     pub share: f32,
-    /// At the budget: nothing more is built.
+    /// At the line or past it: nothing more is built.
     pub full: bool,
     pub note: String,
 }
@@ -366,31 +400,38 @@ pub enum Copied {
     Lines,
 }
 
-/// The whole of it. `reading` none until DuckDB is first read; `copied`
+/// What the meter says of `held`, what a build is admitted beside
+/// (`crate::peak::held`), under `line`.
+fn meter(held: u64, line: u64) -> MemoryFacts {
+    let used = format_count((held + MIB / 2) / MIB);
+    let of = format!("of {} MiB", format_count(line / MIB));
+    MemoryFacts {
+        text: format!("{used} {of}"),
+        used,
+        of,
+        share: (held as f64 / line.max(1) as f64).clamp(0.0, 1.0) as f32,
+        full: held >= line,
+        note: METER_NOTE.into(),
+    }
+}
+
+/// What the line means, under the Engine tab's meter.
+const METER_NOTE: &str = "A filter, sort, or grouping starts only if it fits in what's left while it builds. Closing a view frees what it holds.";
+
+/// The whole of it, counted against `line` (`crate::peak::line`). `reading`
+/// none until DuckDB is first read; `remote` once its worker has registered a
+/// file from a URL, whose read-ahead admission counts; `copied`
 /// for a file whose rows are DuckDB's own tables; `loaded` the shown
 /// table's loaded rows and their bytes.
 pub fn facts(
     reading: Option<Reading>,
-    budget: u64,
+    line: u64,
+    remote: bool,
     built: &[BuiltView],
     copied: Option<Copied>,
     loaded: Option<(u64, u64)>,
 ) -> HoldsFacts {
-    let budget_mib = format_count(budget / MIB);
-    let memory = reading.map(|reading| {
-        let used = format_count((reading.counted + MIB / 2) / MIB);
-        let of = format!("of {budget_mib} MiB");
-        MemoryFacts {
-            text: format!("{used} {of}"),
-            used,
-            of,
-            share: (reading.counted as f64 / budget.max(1) as f64).clamp(0.0, 1.0) as f32,
-            full: reading.counted >= budget,
-            note: format!(
-                "At {budget_mib} MiB Tycho builds nothing more: no filter, sort, or grouping. Closing a view frees what it holds."
-            ),
-        }
-    });
+    let memory = reading.map(|reading| meter(crate::peak::held(reading.counted, remote), line));
     let measured: u64 = built
         .iter()
         .filter(|view| view.holds())
@@ -430,9 +471,16 @@ pub fn facts(
         }
         rows.push(RowFacts {
             label: "Queries under way",
-            value: size_text(reading.counted.saturating_sub(reading.tables)),
+            value: size_text(reading.under_way()),
             note: None,
         });
+        if remote {
+            rows.push(RowFacts {
+                label: "Read ahead of a file from a URL",
+                value: size_text(crate::peak::READ_AHEAD),
+                note: Some("The most DuckDB keeps of it until it restarts, counted whole."),
+            });
+        }
     }
     if let Some((loaded_rows, bytes)) = loaded {
         rows.push(RowFacts {
@@ -477,6 +525,8 @@ pub fn facts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const LINE: u64 = crate::peak::PEAK_LINE;
 
     fn stamp(index: Option<&str>, copy: Option<&str>) -> Stamp {
         Stamp {
@@ -631,6 +681,75 @@ mod tests {
         assert_eq!(sizes.of(0), None);
     }
 
+    /// Both count a block wherever it lies, by one sum: the load's, the
+    /// checks', and an admission's figures are one.
+    #[test]
+    fn what_is_held_counts_what_is_spilled() {
+        const BLOCKS: &str = "sum(memory_usage_bytes + temporary_storage_bytes)";
+        assert!(HELD_SQL.contains(BLOCKS) && HELD_SQL.ends_with("tag <> 'EXTERNAL_FILE_CACHE'"));
+        for (filter, name) in [
+            ("<> 'EXTERNAL_FILE_CACHE'", "counted"),
+            ("= 'IN_MEMORY_TABLE'", "tables"),
+        ] {
+            let column =
+                format!("coalesce({BLOCKS} FILTER (WHERE tag {filter}), 0)::BIGINT AS {name}");
+            assert!(READ_SQL.contains(&column), "{name}");
+        }
+        assert!(READ_SQL.contains("coalesce(sum(temporary_storage_bytes), 0)::BIGINT AS spilled"));
+        // In the order they're read.
+        assert_eq!(
+            Reading::of(|at| Some([4, 3, 2, 1][at])),
+            Some(Reading {
+                counted: 4,
+                tables: 3,
+                cache: 2,
+                spilled: 1,
+            })
+        );
+        assert_eq!(Reading::of(|at| (at < 3).then_some(0)), None);
+    }
+
+    /// Measured: 12 kept tables, a sort canceled, every one of them in the
+    /// spill. No query runs, and each table is as large as it was.
+    #[test]
+    fn kept_tables_spilled_whole_are_no_query_under_way() {
+        let spilled = Reading {
+            counted: 809 * MIB,
+            tables: 809 * MIB,
+            cache: 0,
+            spilled: 809 * MIB,
+        };
+        assert_eq!(spilled.under_way(), 0);
+        let sorting = Reading {
+            counted: 1460 * MIB,
+            spilled: 1055 * MIB,
+            ..spilled
+        };
+        assert_eq!(sorting.under_way(), 651 * MIB);
+    }
+
+    /// A file from a URL: its read-ahead is in the meter, as admission has
+    /// it, and in a row that says what it is.
+    #[test]
+    fn the_meter_counts_what_admission_does() {
+        let reading = Reading {
+            counted: 1204 * MIB,
+            tables: 1180 * MIB,
+            cache: 0,
+            spilled: 0,
+        };
+        let facts = facts(Some(reading), LINE, true, &[], None, None);
+        let memory = facts.memory.unwrap();
+        assert_eq!(memory.text, "1,364 of 2,918 MiB");
+        assert!(facts.rows.iter().any(|row| {
+            (row.label, row.value.as_str()) == ("Read ahead of a file from a URL", "160 MiB")
+        }));
+        // Full at the line, and a MiB under it not.
+        assert!(meter(LINE, LINE).full);
+        let under = meter(LINE - MIB, LINE);
+        assert!(!under.full && under.share < 1.0);
+    }
+
     #[test]
     fn sizes_in_words() {
         assert_eq!(size_text(0), "under 1 MiB");
@@ -693,21 +812,23 @@ mod tests {
             counted: 1204 * MIB,
             tables: 1180 * MIB,
             cache: 160 * MIB,
+            spilled: 0,
         };
         let facts = facts(
             Some(reading),
-            1536 * MIB,
+            LINE,
+            false,
             &views,
             None,
             Some((3072, 5 * MIB)),
         );
         let memory = facts.memory.unwrap();
-        assert_eq!(memory.text, "1,204 of 1,536 MiB");
+        assert_eq!(memory.text, "1,204 of 2,918 MiB");
         assert!(!memory.full);
-        assert!((memory.share - 0.784).abs() < 0.001);
+        assert!((memory.share - 0.413).abs() < 0.001);
         assert_eq!(
             memory.note,
-            "At 1,536 MiB Tycho builds nothing more: no filter, sort, or grouping. Closing a view frees what it holds."
+            "A filter, sort, or grouping starts only if it fits in what's left while it builds. Closing a view frees what it holds."
         );
         assert_eq!(facts.built_total.as_deref(), Some("1,179 MiB"));
         assert_eq!(
@@ -764,8 +885,9 @@ mod tests {
             counted: 160 * MIB,
             tables: 155 * MIB,
             cache: 0,
+            spilled: 0,
         };
-        let facts = facts(Some(reading), 1536 * MIB, &views, None, None);
+        let facts = facts(Some(reading), LINE, false, &views, None, None);
         let what: Vec<_> = facts.built.iter().map(|view| view.what.as_str()).collect();
         assert_eq!(
             what,
@@ -790,7 +912,7 @@ mod tests {
             ..view(5, false, false, None)
         };
         let words = |view: BuiltView| {
-            super::facts(None, 1536 * MIB, &[view], None, None).built[0]
+            super::facts(None, LINE, false, &[view], None, None).built[0]
                 .what
                 .clone()
         };
@@ -807,10 +929,10 @@ mod tests {
             view(1, true, false, Some(155 * MIB)),
             view(2, false, false, Some(20 * MIB)),
         ];
-        let total = super::facts(Some(reading), 1536 * MIB, &cleared, None, None);
+        let total = super::facts(Some(reading), LINE, false, &cleared, None, None);
         assert_eq!(total.built_total.as_deref(), Some("155 MiB"));
         // Nothing held anywhere: no total.
-        let none = super::facts(Some(reading), 1536 * MIB, &views[..1], None, None);
+        let none = super::facts(Some(reading), LINE, false, &views[..1], None, None);
         assert_eq!(none.built_total, None);
         assert_eq!(none.built.len(), 1);
     }
@@ -856,8 +978,9 @@ mod tests {
             counted: 160 * MIB,
             tables: 150 * MIB,
             cache: 0,
+            spilled: 0,
         };
-        let facts = facts(Some(reading), 1536 * MIB, &views, None, None);
+        let facts = facts(Some(reading), LINE, false, &views, None, None);
         // Said once, with its size, on the first; All rows' sort cleared
         // wouldn't free it.
         assert_eq!(
@@ -882,7 +1005,7 @@ mod tests {
                 },
             )
         };
-        let words = super::facts(None, 1536 * MIB, &[building], None, None);
+        let words = super::facts(None, LINE, false, &[building], None, None);
         assert_eq!(
             words.built[0].what,
             "a sort's copy read by by H 2 too, building… · reads the groups of by class"
@@ -908,15 +1031,16 @@ mod tests {
             shares: Shares::default(),
         }];
         let reading = Reading {
-            counted: 1541 * MIB,
+            counted: 2923 * MIB,
             tables: 1500 * MIB,
             cache: 0,
+            spilled: 0,
         };
-        let facts = facts(Some(reading), 1536 * MIB, &views, None, None);
+        let facts = facts(Some(reading), LINE, false, &views, None, None);
         let memory = facts.memory.unwrap();
         assert!(memory.full);
         assert_eq!(memory.share, 1.0);
-        assert_eq!(memory.text, "1,541 of 1,536 MiB");
+        assert_eq!(memory.text, "2,923 of 2,918 MiB");
         assert_eq!(facts.built_total, None);
         assert_eq!(facts.built[0].size, None);
         assert_eq!(facts.built[0].what, "its groups");
@@ -924,7 +1048,8 @@ mod tests {
         // A CSV's own rows are tables too.
         let csv = super::facts(
             Some(reading),
-            1536 * MIB,
+            LINE,
+            false,
             &[],
             Some(super::Copied::Csv),
             None,
@@ -934,7 +1059,8 @@ mod tests {
         assert_eq!(csv.built_total, None);
         let lines = super::facts(
             Some(reading),
-            1536 * MIB,
+            LINE,
+            false,
             &[],
             Some(super::Copied::Lines),
             None,
@@ -948,7 +1074,7 @@ mod tests {
             Some("A JSONL file has no index to read by, so its rows are copied in.")
         );
         // Nothing read yet.
-        let none = super::facts(None, 1536 * MIB, &[], None, None);
+        let none = super::facts(None, LINE, false, &[], None, None);
         assert_eq!(none.memory, None);
         assert!(none.rows.is_empty());
     }

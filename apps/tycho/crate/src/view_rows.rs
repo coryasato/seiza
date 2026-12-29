@@ -29,12 +29,11 @@
 //! [`Copies::forget`]), and nothing of them is sent again, no `DROP` that
 //! could land on a table of the same name in the next engine.
 //!
-//! Every index or copy is checked against the count it was built from, so
-//! a short one fails, never "no rows": before DuckDB 2.0, DuckDB-Wasm
-//! opened a file past 2 GiB of heap as empty, and a `CREATE TABLE … AS`
-//! over it stored nothing and said nothing (the engine's `CLAUDE.md`, the
-//! gotchas). It opens such a file whole now (`perf/heap.ts`); the count
-//! stays, against any build that stores less than it read.
+//! A sort's copy is checked against the count of the rows in view, so one
+//! that stores fewer fails, never shows fewer: the check costs no query.
+//!
+//! Nothing here asks whether a build fits DuckDB's memory: the host's turn
+//! does, before it gives one (`crate::peak`).
 
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
@@ -45,9 +44,7 @@ use gpui_kit::App;
 use seiza_tall_table::{PageError, PageLoad, TallTableDelegate};
 
 use seiza_duckdb::arrow::{QueryResult, Value};
-use seiza_duckdb::sql::{
-    MEMORY_SQL, column, keep_case, quote_identifier, same_name, string_literal,
-};
+use seiza_duckdb::sql::{column, keep_case, quote_identifier, same_name, string_literal};
 use seiza_duckdb::tall_table::{PageQuery, ParquetFile};
 use seiza_duckdb::{Answer, EngineError};
 
@@ -75,8 +72,7 @@ fn reserved_column(columns: &[String]) -> Option<String> {
 
 /// `numbered`'s rows that `where_sql` keeps, every column of it: kept by
 /// its [`keep_case`], never a `WHERE`. Every filtered query reads its rows
-/// through this: the index, its recount, a sort's copy, and find's count
-/// and place.
+/// through this: the index, a sort's copy, and find's count and place.
 fn kept_sql(numbered: &str, where_sql: &str) -> String {
     format!(
         "SELECT * EXCLUDE ({KEEP}) FROM (SELECT *, {} AS {KEEP} FROM ({numbered})) WHERE {KEEP}",
@@ -260,8 +256,6 @@ pub struct ViewSettings {
     /// over one database never name the same table (a file opened after
     /// another).
     pub prefix: String,
-    /// DuckDB's memory past which nothing more is built.
-    pub memory_budget: u64,
 }
 
 /// A filter's condition, written from its view's source as it is now
@@ -1052,7 +1046,6 @@ impl<Q: RowSource + Clone + 'static, R: Runner> ViewRows<Q, R> {
             condition,
             table: self.table_name(),
             database: self.settings.database.clone(),
-            budget: self.settings.memory_budget,
             building: Rc::new(Cell::new(None)),
             cancelled: Rc::new(Cell::new(false)),
             background: false,
@@ -1724,7 +1717,6 @@ pub struct FilterJob<R: Runner> {
     table: String,
     /// The database it's written to, checkpointed once it answers.
     database: String,
-    budget: u64,
     building: Rc<Cell<Option<R::Id>>>,
     cancelled: Rc<Cell<bool>>,
     /// Its `CREATE` sent in the background lane ([`FilterJob::in_background`]).
@@ -1842,13 +1834,8 @@ impl<R: Runner> FilterJob<R> {
     }
 
     async fn build_index(self, sent: &Cell<bool>) -> Result<Option<Filtered>, String> {
-        let memory = read_memory(&self.runner).await;
         if self.cancelled.get() {
             return Ok(None);
-        }
-        let memory = memory?;
-        if memory >= self.budget {
-            return Err(full(memory));
         }
         // Written now, at its turn: the source as it is when it's sent.
         let (numbered, where_sql, rows_id) = (self.written)()?;
@@ -1867,19 +1854,6 @@ impl<R: Runner> FilterJob<R> {
             return Ok(None);
         }
         let rows = created_count(&created.map_err(|error| error.to_string())?)?;
-        // No rows with DuckDB this full may be rows it didn't store: the
-        // stored count against the filter's own.
-        if rows == 0 && memory >= self.budget / 2 {
-            let (_, counted) = self.runner.query(&format!(
-                "SELECT count(*) AS Count FROM ({})",
-                kept_sql(&numbered, &where_sql)
-            ));
-            let counted = created_count(&counted.await.map_err(|error| error.to_string())?)?;
-            if counted > 0 {
-                drop_and_wait(&self.runner, &self.table).await;
-                return Err(short(0, counted));
-            }
-        }
         Ok(Some(Filtered {
             where_sql,
             condition: self.condition,
@@ -1910,35 +1884,13 @@ impl<R: Runner> Settle<R> {
     }
 }
 
-/// The memory DuckDB holds, read with [`MEMORY_SQL`].
-async fn read_memory<R: Runner>(runner: &R) -> Result<u64, String> {
-    let (_, answer) = runner.query(MEMORY_SQL);
-    let answer = answer.await.map_err(|error| error.to_string())?;
-    let at = column(&answer, "bytes")?;
-    match answer.value(0, at) {
-        Some(Value::Int(bytes)) => Ok(bytes.max(0) as u64),
-        // `sum` of nothing.
-        Some(Value::Null) | None => Ok(0),
-        other => Err(format!("expected DuckDB's memory, got {other:?}")),
-    }
-}
-
 /// A `CREATE TABLE … AS`'s answer (or a count's): its `Count`.
 fn created_count(result: &QueryResult) -> Result<u64, String> {
     seiza_duckdb::sql::count(result, column(result, "Count")?)
 }
 
-fn full(memory: u64) -> String {
-    format!(
-        "DuckDB holds {} MiB already, too full to build on",
-        memory >> 20
-    )
-}
-
 fn short(stored: u64, expected: u64) -> String {
-    format!(
-        "DuckDB stored {stored} of the {expected} rows: it's out of memory (past ~2 GiB, DuckDB-Wasm drops rows without an error)"
-    )
+    format!("DuckDB stored {stored} of the {expected} rows")
 }
 
 /// A preparation pages wait on: open once its table is built, or failed.
@@ -2332,15 +2284,13 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
             copy.wanted.clone(),
             copy.forgotten.clone(),
         );
-        let (runner, database, budget, turns) = (
+        let (runner, database, turns) = (
             self.runner.clone(),
             self.settings.database.clone(),
-            self.settings.memory_budget,
             self.turns.clone(),
         );
         // The host's queue says when it builds, one build at a time
-        // across views, each checking the budget as its turn comes
-        // (`docs/DECISIONS.md`, "A view's rows", 2026-11-30);
+        // across views (`docs/DECISIONS.md`, "A view's rows", 2026-11-30);
         // with no queue, at once.
         let asked = SortAsked {
             turn: turn.clone(),
@@ -2377,13 +2327,6 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
                 }
                 if !wanted.get() {
                     return Ok(());
-                }
-                let memory = read_memory(&runner).await?;
-                if !wanted.get() {
-                    return Ok(());
-                }
-                if memory >= budget {
-                    return Err(full(memory));
                 }
                 // No view reads it any more, or its source is busy since
                 // (its rows made again): nothing is sent, and nothing is
@@ -2852,7 +2795,6 @@ mod tests {
         ViewSettings {
             database: "view".into(),
             prefix: String::new(),
-            memory_budget: 1000,
         }
     }
 
@@ -2872,10 +2814,6 @@ mod tests {
         )
     }
 
-    fn memory(bytes: i64) -> Answer {
-        Ok(ints("bytes", vec![Some(bytes)]))
-    }
-
     fn count(rows: i64) -> Answer {
         Ok(ints("Count", vec![Some(rows)]))
     }
@@ -2886,7 +2824,6 @@ mod tests {
 
     /// Builds a filter's index of `rows` rows over `where_sql`.
     fn filtered(fake: &Fake, view: &ViewRows<Source, Fake>, rows: i64) -> Filtered {
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
         fake.answer("CREATE TABLE", count(rows));
         block_on(view.filter_job("mass > 1".into()).unwrap().run())
             .unwrap()
@@ -2915,7 +2852,7 @@ mod tests {
         let filtered = filtered(&fake, &view, 40);
         assert_eq!(filtered.rows(), 40);
         assert_eq!(
-            fake.sent()[1],
+            fake.sent()[0],
             format!("CREATE TABLE view.v0 AS SELECT {ROW} FROM ({KEPT}) ORDER BY {ROW}")
         );
         // A busy source can't be filtered.
@@ -2971,36 +2908,18 @@ mod tests {
     }
 
     #[test]
-    fn a_full_duckdb_builds_nothing_and_a_short_index_is_refused() {
+    fn an_index_of_no_rows_is_a_view_of_none_counted_once() {
         let fake = Fake::default();
         let view = view(&fake);
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(1000));
-        let full = block_on(view.filter_job("TRUE".into()).unwrap().run()).unwrap_err();
-        assert!(full.contains("too full"), "{full}");
-        assert!(!fake.sent().iter().any(|sql| sql.starts_with("CREATE")));
-        // No rows stored with DuckDB half full: the filter's own count
-        // says there were some.
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(600));
-        fake.answer("CREATE TABLE", count(0));
-        fake.answer("SELECT count(*)", count(7));
-        let short = block_on(view.filter_job("TRUE".into()).unwrap().run()).unwrap_err();
-        assert!(short.contains("stored 0 of the 7 rows"), "{short}");
-        assert!(fake.sent().iter().any(|sql| sql
-            == "SELECT count(*) AS Count FROM (SELECT * EXCLUDE (__seiza_keep) FROM \
-                (SELECT *, CASE WHEN TRUE THEN true ELSE false END AS __seiza_keep FROM (NUMBERED)) \
-                WHERE __seiza_keep)"));
-        assert!(
-            fake.sent()
-                .iter()
-                .any(|sql| sql == "DROP TABLE IF EXISTS view.v1")
-        );
-        // With little memory, no rows is no rows.
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
         fake.answer("CREATE TABLE", count(0));
         let none = block_on(view.filter_job("TRUE".into()).unwrap().run())
             .unwrap()
             .unwrap();
         assert_eq!(none.rows(), 0);
+        let sent = fake.sent();
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert!(sent[0].starts_with("CREATE TABLE view.v0"));
+        assert_eq!(sent[1], "CHECKPOINT view");
     }
 
     #[test]
@@ -3016,7 +2935,6 @@ mod tests {
     fn a_cancelled_filter_drops_its_index() {
         let fake = Fake::default();
         fake.hold.borrow_mut().push("CREATE TABLE");
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
         let view = view(&fake);
         let job = view.filter_job("TRUE".into()).unwrap();
         let handle = job.handle();
@@ -3143,7 +3061,6 @@ mod tests {
         assert!(range.rows_sql(&empty).contains("(NUMBERED 0..0)"));
         // A sort's copy: nothing while it builds, then by `rowid`.
         fake.hold.borrow_mut().push("CREATE TABLE");
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
         cx.update(|cx| view.sort(&[Sort::new(1, SortDirection::Descending)], cx))
             .unwrap();
         cx.run_until_parked();
@@ -3165,7 +3082,6 @@ mod tests {
             ready(view.range_rows(0..5))
         );
         // A copy that failed: nothing, until the sort is cleared.
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
         cx.update(|cx| view.sort(&[Sort::new(0, SortDirection::Ascending)], cx))
             .unwrap();
         cx.run_until_parked();
@@ -3353,7 +3269,6 @@ mod tests {
             )
         );
         // A sort's copy: built of the values themselves, its pages their text.
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
         fake.answer("CREATE TABLE", count(40));
         cx.update(|cx| view.sort(&[Sort::new(1, SortDirection::Descending)], cx))
             .unwrap();
@@ -3399,7 +3314,6 @@ mod tests {
         let heard = Rc::new(RefCell::new(Vec::new()));
         let hearing = heard.clone();
         view.on_order(move |event, _: &mut App| hearing.borrow_mut().push(event.clone()));
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
         cx.update(|cx| view.sort(&[Sort::new(1, SortDirection::Descending)], cx))
             .unwrap();
         cx.run_until_parked();
@@ -3428,7 +3342,6 @@ mod tests {
             )
         );
         // Another sort while one builds cancels it; its copy is dropped.
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
         cx.update(|cx| view.sort(&[Sort::new(0, SortDirection::Ascending)], cx))
             .unwrap();
         cx.run_until_parked();
@@ -3436,7 +3349,6 @@ mod tests {
             fake.sent()
                 .contains(&"DROP TABLE IF EXISTS view.v1".to_owned())
         );
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
         cx.update(|cx| view.sort(&[Sort::new(1, SortDirection::Ascending)], cx))
             .unwrap();
         cx.run_until_parked();
@@ -3502,26 +3414,19 @@ mod tests {
                 .filter(|sql| sql.starts_with("CREATE TABLE"))
                 .count()
         };
-        let reads = |fake: &Fake| {
-            fake.sent()
-                .iter()
-                .filter(|sql| sql.starts_with("SELECT sum(memory_usage_bytes)"))
-                .count()
-        };
         cx.update(|cx| view.sort(&[Sort::new(1, SortDirection::Ascending)], cx))
             .unwrap();
         cx.run_until_parked();
-        // Told, and waiting: no budget read, no CREATE, yet.
+        // Told, and waiting: no CREATE yet.
         assert_eq!(asked.borrow().len(), 1);
         let first = asked.borrow()[0].clone();
         assert_eq!((first.column, first.rows), (1, 100));
         assert!(first.turn.is_waiting() && view.sorting());
-        assert_eq!((creates(&fake), reads(&fake)), (0, 0));
-        // Given: it reads the budget and builds; its turn ends once built.
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
+        assert_eq!(creates(&fake), 0);
+        // Given: it builds; its turn ends once built.
         first.turn.give();
         cx.run_until_parked();
-        assert_eq!((creates(&fake), reads(&fake)), (1, 1));
+        assert_eq!(creates(&fake), 1);
         assert!(!first.turn.is_ended());
         fake.release("CREATE TABLE", count(100));
         cx.run_until_parked();
@@ -3541,7 +3446,7 @@ mod tests {
         assert!(second.turn.is_ended());
         second.turn.give();
         cx.run_until_parked();
-        assert_eq!((creates(&fake), reads(&fake)), (1, 1));
+        assert_eq!(creates(&fake), 1);
         assert!(!view.sorting());
         // A turn the host ends while it's still asked fails the sort.
         cx.update(|cx| view.sort(&[Sort::new(1, SortDirection::Descending)], cx))
@@ -3552,7 +3457,7 @@ mod tests {
         assert!(
             matches!(heard.borrow().last(), Some(super::OrderEvent::Failed { message }) if message.contains("Stopped"))
         );
-        assert_eq!((creates(&fake), reads(&fake)), (1, 1));
+        assert_eq!(creates(&fake), 1);
         // One the host refuses fails with its reason, sending nothing.
         cx.update(|cx| view.sort(&[Sort::new(0, SortDirection::Descending)], cx))
             .unwrap();
@@ -3567,7 +3472,7 @@ mod tests {
                 message: "it needs more than is free".into()
             })
         );
-        assert_eq!((creates(&fake), reads(&fake)), (1, 1));
+        assert_eq!(creates(&fake), 1);
         // A turn given is no longer refused.
         let given = super::Turn::new();
         given.give();
@@ -3656,7 +3561,6 @@ mod tests {
         first.close();
         drop(first);
         views[0].query_mut().again = 1;
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
         fake.answer("CREATE TABLE", count(100));
         asked.borrow()[0].turn.give();
         cx.run_until_parked();
@@ -3728,7 +3632,6 @@ mod tests {
         assert_eq!(asked.borrow().len(), 2);
         asked.borrow()[1].turn.end();
         // Given its turn, it's built once, and its reader told.
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
         shared.turn.give();
         cx.run_until_parked();
         assert_eq!(creates(&fake), 1);
@@ -3813,7 +3716,6 @@ mod tests {
         assert_eq!(two.table(), one.table());
         assert_eq!(asked.borrow().len(), 1);
         assert_eq!(fake.sent().len(), sent);
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
         asked.borrow()[0].turn.give();
         cx.run_until_parked();
         fake.release("CREATE TABLE", count(100));
@@ -3834,26 +3736,29 @@ mod tests {
         assert!(!second.sort_ready(&[by_mass]));
     }
 
+    /// A copy that stored fewer rows than are in view is no copy of them,
+    /// whatever the cause: dropped, and said in figures alone.
     #[gpui_kit::test]
-    fn a_prepared_copy_is_refused_by_the_budget(cx: &mut TestAppContext) {
+    fn a_short_copy_is_refused_and_dropped(cx: &mut TestAppContext) {
         use seiza_tall_table::{Sort, SortDirection};
 
         let fake = Fake::default();
         let mut view = view(&fake);
         view.share_copies(super::Copies::default());
-        // Past the budget (1000 bytes) at its turn: nothing is built.
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(1 << 30));
+        fake.answer("CREATE TABLE", count(93));
         let prepared = cx
             .update(|cx| view.prepare_sort(Sort::new(1, SortDirection::Ascending), cx))
             .unwrap();
         cx.run_until_parked();
-        let refused = cx.foreground_executor().block_on(prepared.ready());
         assert_eq!(
-            refused,
-            Err("DuckDB holds 1024 MiB already, too full to build on".into())
+            cx.foreground_executor().block_on(prepared.ready()),
+            Err("DuckDB stored 93 of the 100 rows".into())
         );
-        assert!(!fake.sent().iter().any(|sql| sql.starts_with("CREATE")));
-        assert_eq!(view.copy_table(), None);
+        assert!(
+            fake.sent()
+                .iter()
+                .any(|sql| sql == "DROP TABLE IF EXISTS view.v0")
+        );
     }
 
     #[gpui_kit::test]
@@ -3867,7 +3772,6 @@ mod tests {
         let filter = filtered(&fake, &view, 40);
         // Built over the filter's rows before the view takes them: its own
         // rows (every row) aren't sorted so.
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
         fake.answer("CREATE TABLE", count(40));
         let prepared = cx
             .update(|cx| view.prepare_sort_over(by_mass, Some(&filter), cx))
@@ -3909,7 +3813,6 @@ mod tests {
         assert_eq!(view.copy_table(), None);
         assert!(!view.sort_ready(&[by_mass]));
         assert!(view.sort_ready(&[]));
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
         asked.borrow()[0].turn.give();
         cx.run_until_parked();
         fake.release("CREATE TABLE", count(100));
@@ -3966,7 +3869,6 @@ mod tests {
         cx.update(|cx| view.sort(&[Sort::new(1, SortDirection::Ascending)], cx))
             .unwrap();
         cx.run_until_parked();
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
         let turn = asked.borrow()[0].turn.clone();
         turn.give();
         cx.run_until_parked();
@@ -3994,7 +3896,6 @@ mod tests {
         cx.update(|cx| view.sort(&[Sort::new(0, SortDirection::Ascending)], cx))
             .unwrap();
         cx.run_until_parked();
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
         let turn = asked.borrow()[1].turn.clone();
         turn.give();
         cx.run_until_parked();
@@ -4011,9 +3912,8 @@ mod tests {
         cx.run_until_parked();
         assert!(turn.is_ended());
         assert_eq!(checkpoints(&fake), 3);
-        // Refused at the budget: no CREATE, so no checkpoint.
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(5000));
-        asked.borrow()[2].turn.give();
+        // Refused its turn: no CREATE, so no checkpoint.
+        asked.borrow()[2].turn.refuse("it needs more than is free");
         cx.run_until_parked();
         assert!(asked.borrow()[2].turn.is_ended());
         assert_eq!(checkpoints(&fake), 3);
@@ -4027,7 +3927,6 @@ mod tests {
             .unwrap()
             .in_background()
             .after(turn.clone());
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
         fake.answer("CREATE TABLE", count(40));
         turn.give();
         let (built, settle) = block_on(job.answer());
@@ -4053,13 +3952,12 @@ mod tests {
             .filter_job("mass > 1".into())
             .unwrap()
             .after(turn.clone());
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
         fake.answer("CREATE TABLE", count(40));
         turn.give();
         let (_, settle) = block_on(job.answer());
         drop(settle);
         assert!(turn.is_ended());
-        assert_eq!(fake.sent().len(), sent + 2);
+        assert_eq!(fake.sent().len(), sent + 1);
     }
 
     #[test]
@@ -4074,7 +3972,6 @@ mod tests {
         let mut run = Box::pin(job.run());
         assert!(futures::FutureExt::now_or_never(&mut run).is_none());
         assert!(fake.sent().is_empty(), "nothing sent before its turn");
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
         fake.answer("CREATE TABLE", count(40));
         turn.give();
         let built = block_on(run).unwrap().unwrap();
@@ -4149,7 +4046,6 @@ mod tests {
             .after(over.clone());
         view.query_mut().again = 1;
         for (job, turn) in [(job, turn), (reading, over)] {
-            fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
             fake.answer("CREATE TABLE", count(40));
             turn.give();
             block_on(job.run()).unwrap().unwrap();
@@ -4182,7 +4078,6 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         view.query_mut().again = 1;
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
         fake.answer("CREATE TABLE", count(100));
         asked.borrow()[0].turn.give();
         cx.run_until_parked();
@@ -4211,7 +4106,6 @@ mod tests {
         let prepared = cx.update(|cx| view.prepare_sort(key, cx)).unwrap();
         cx.run_until_parked();
         view.query_mut().again = 1;
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
         fake.answer("CREATE TABLE", count(100));
         asked.borrow()[0].turn.give();
         cx.run_until_parked();
@@ -4250,7 +4144,6 @@ mod tests {
         let key = [Sort::new(1, SortDirection::Descending)];
         cx.update(|cx| view.sort(&key, cx)).unwrap();
         cx.run_until_parked();
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
         fake.answer("CREATE TABLE", count(100));
         asked.borrow()[0].turn.give();
         cx.run_until_parked();
@@ -4265,7 +4158,6 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(asked.borrow().len(), 2, "a new copy asked");
         assert_ne!(view.copy_table(), Some(old.as_str()));
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
         fake.answer("CREATE TABLE", count(100));
         asked.borrow()[1].turn.give();
         cx.run_until_parked();
@@ -4282,7 +4174,6 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         view.query_mut().made = 2;
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
         asked.borrow()[2].turn.give();
         cx.run_until_parked();
         assert_eq!(
@@ -4310,7 +4201,6 @@ mod tests {
 
         let fake = Fake::default();
         let mut view = view(&fake);
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
         fake.answer("CREATE TABLE", count(40));
         let built = block_on(
             view.filter_job_over(|source: &Source| {
@@ -4341,7 +4231,6 @@ mod tests {
         // Find's count.
         fresh(&view.find_count_sql("x", &[0]).unwrap().unwrap());
         // A sort's copy of the filter's rows.
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
         fake.answer("CREATE TABLE", count(40));
         cx.update(|cx| view.sort(&[Sort::new(1, SortDirection::Ascending)], cx))
             .unwrap();
@@ -4451,7 +4340,6 @@ mod tests {
         cx.update(|cx| views[2].sort(&by_mass, cx)).unwrap();
         cx.run_until_parked();
         assert_eq!(asked.borrow().len(), 1, "found through the second reader");
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
         fake.answer("CREATE TABLE", count(100));
         asked.borrow()[0].turn.give();
         cx.run_until_parked();
@@ -4515,8 +4403,6 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         view.query_mut().busy = true;
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
         turn.give();
         assert_eq!(block_on(job.run()), Err("still loading".into()));
         assert!(turn.is_ended());
@@ -4561,10 +4447,9 @@ mod tests {
             },
         );
         let filtered = filtered(&fake, &view, 40);
-        assert!(fake.sent()[1].starts_with("CREATE TABLE view.f7_v0 AS"));
+        assert!(fake.sent()[0].starts_with("CREATE TABLE view.f7_v0 AS"));
         view.set_filter(Some(filtered));
         fake.hold.borrow_mut().push("CREATE TABLE");
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
         cx.update(|cx| view.sort(&[Sort::new(0, SortDirection::Ascending)], cx))
             .unwrap();
         cx.run_until_parked();
@@ -4691,15 +4576,12 @@ mod tests {
         // copy prepared off its table building too.
         let filtered = filtered(&fake, &first, 40);
         first.set_filter(Some(filtered));
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
         fake.answer("CREATE TABLE", count(40));
         cx.update(|cx| first.sort(&[by_mass], cx)).unwrap();
         cx.run_until_parked();
         assert_eq!(first.built().copy, Some("view.v1"));
         fake.hold.borrow_mut().push("CREATE TABLE");
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
         cx.update(|cx| second.sort(&[by_mass], cx)).unwrap();
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
         let prepared = cx
             .update(|cx| second.prepare_sort(Sort::new(0, SortDirection::Ascending), cx))
             .unwrap();
@@ -4733,7 +4615,6 @@ mod tests {
             }
         );
         fake.hold.borrow_mut().clear();
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
         fake.answer("CREATE TABLE", count(100));
         cx.update(|cx| second.sort(&[by_mass], cx)).unwrap();
         cx.run_until_parked();
@@ -4781,7 +4662,6 @@ mod tests {
         // alone, and found only through the view's own `Copies`.
         let fake = Fake::default();
         let mut view = view(&fake);
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
         fake.answer("CREATE TABLE", count(100));
         let prepared = cx
             .update(|cx| view.prepare_sort(Sort::new(1, SortDirection::Descending), cx))

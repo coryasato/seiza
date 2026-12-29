@@ -1,10 +1,9 @@
 // DuckDB's memory across a session on a large Parquet file, in Chromium: what
 // views, filters, groupings, and stopped tasks build is all given back, so
-// the budget a filter is checked against (`seiza_duckdb::sql::MEMORY_SQL`)
-// never fills for good. By hand, since it needs the ~1 GB file
+// what an admission counts (`crate/src/holds.rs`' `HELD_SQL`) never fills for good. By hand, since it needs the ~1 GB file
 // (`just tycho drop-files x27.parquet`); run it after a change to how a query
 // is canceled (`engines/duckdb/web/src/engine.ts`), to what a view or a task
-// stores and drops, or to the budget.
+// stores and drops, or to what is counted.
 //
 // 1. A filter, then `clear all`; a filter cleared while its index builds.
 // 2. A grouping and its "Show all rows" (`rows all`), both closed; "Show
@@ -16,7 +15,7 @@
 //    view closed before it's shown again.
 // Then: `tycho_view` holds no table; `CHECKPOINT tycho_view` runs (a
 // canceled `CREATE TABLE … AS` left a write transaction open, which
-// refuses it); the memory the budget counts is within 32 MiB of what it was
+// refuses it); the memory an admission counts is within 32 MiB of what it was
 // with the file just opened; and a filter runs, its index stored compressed
 // (under 64 MiB: uncompressed, 40 million row numbers take ~400 MiB).
 // No console errors.
@@ -29,10 +28,11 @@
 // URL for the release build, and another file's path to use it instead.
 // Usage: node apps/tycho/perf/memory.ts [url] [file.parquet]
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { chromium, type Page } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
+import { HELD_SQL } from './duckdb-side.ts';
 
 const url = new URL(process.argv.find((arg) => /^https?:/.test(arg)) ?? 'http://localhost:5173/');
 url.searchParams.set('bench', '');
@@ -46,16 +46,10 @@ const MIB = 1 << 20;
 const SLACK_MIB = 32;
 /** An index of the file's rows, compressed, stays under this. */
 const INDEX_MIB = 64;
-/** The budget's own query (`seiza_duckdb::sql::MEMORY_SQL`), read from
- *  where it's written, so the check counts what the app counts. */
-const COUNTED = (() => {
-  const source = readFileSync(join(import.meta.dirname, '../../../engines/duckdb/crate/src/sql.rs'), 'utf8');
-  const sql = source.match(/pub const MEMORY_SQL: &str =\s*"([^"]+)";/)?.[1];
-  if (!sql) throw new Error("couldn't read MEMORY_SQL from the engine's sql.rs");
-  return `SELECT coalesce((${sql}), 0)`;
-})();
+/** The app's own query, so the check counts what the app counts. */
+const COUNTED = `SELECT coalesce((${HELD_SQL}), 0)`;
 const TABLES = "SELECT count(*) FROM duckdb_tables() WHERE database_name = 'tycho_view'";
-const IN_TABLES = "SELECT coalesce(sum(memory_usage_bytes), 0)::BIGINT FROM duckdb_memory() WHERE tag = 'IN_MEMORY_TABLE'";
+const IN_TABLES = "SELECT coalesce(sum(memory_usage_bytes + temporary_storage_bytes), 0)::BIGINT FROM duckdb_memory() WHERE tag = 'IN_MEMORY_TABLE'";
 
 type CheckGlobal = {
   __tychoBridge?: { query(sql: string, id: number): Promise<Uint8Array> };

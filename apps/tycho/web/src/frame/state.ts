@@ -246,8 +246,8 @@ export interface ViewFacts {
 /** What DuckDB holds (`crate/src/holds.rs`, the Engine tab and the views
  *  list's foot), every word the app's. */
 export interface Holds {
-  /** The memory counted against the budget: "1,204 of 1,536 MiB", its
-   *  share of it (0 to 1), and what the budget means. Null until it's
+  /** The memory held against the peak's line: "1,204 of 2,918 MiB", its
+   *  share of it (0 to 1), and what the line means. Null until it's
    *  first read. */
   memory: { used: string; of: string; text: string; share: number; full: boolean; note: string } | null;
   /** What was built for each view, the list's order; a view that built

@@ -409,34 +409,19 @@ impl RowSource for Source {
         }
     }
 
-    fn refuse_sort(&self, rows: u64) -> Option<String> {
-        use crate::dataset::format_bytes;
+    /// A Parquet file's past [`SORT_LIMIT`], for its time. Any other's copy
+    /// is judged at its turn, by its peak (`crate::peak`).
+    fn refuse_sort(&self, _rows: u64) -> Option<String> {
         match self {
             Self::Parquet(parquet) => parquet_sort_refusal(parquet.bytes?),
-            // The copy takes about the rows' share of what the file's
-            // tables take.
-            Self::Chunks(chunks) => {
-                let share = rows as f64 / chunks.rows().max(1) as f64;
-                let copy = (chunks.memory() as f64 * share) as u64;
-                (chunks.memory() + copy > crate::chunked::MEMORY_BUDGET).then(|| {
-                    format!(
-                        "Sorting copies the rows in view, about {} more of DuckDB's memory than Tycho's limit of {}",
-                        format_bytes(chunks.memory() + copy - crate::chunked::MEMORY_BUDGET),
-                        format_bytes(crate::chunked::MEMORY_BUDGET)
-                    )
-                })
-            }
-            // A grouping's groups are few beside its rows: the engine's
-            // memory budget still stops a copy too large.
-            Self::Stored(_) => None,
+            Self::Chunks(_) | Self::Stored(_) => None,
         }
     }
 }
 
 /// The view's settings for view `view` of open `open`: its database, its
 /// tables' names its own (`f<open>_v<n>` for All rows, `f<open>_w<view>_v<n>`
-/// for another view, as a CSV's tables are its schema `f<open>`), and the
-/// memory past which nothing more is built (a CSV's own budget).
+/// for another view, as a CSV's tables are its schema `f<open>`).
 pub fn view_settings(open: u64, view: crate::views::ViewId) -> ViewSettings {
     ViewSettings {
         database: VIEW_DATABASE.into(),
@@ -445,7 +430,6 @@ pub fn view_settings(open: u64, view: crate::views::ViewId) -> ViewSettings {
         } else {
             format!("f{open}_w{view}_")
         },
-        memory_budget: crate::chunked::MEMORY_BUDGET,
     }
 }
 
@@ -2159,9 +2143,7 @@ mod tests {
                 let error = EngineError::Engine("Error: Range request for http://x".into());
                 return (id, seiza_duckdb::Answer::uncancelable(async { Err(error) }));
             }
-            let answer = if sql == seiza_duckdb::sql::MEMORY_SQL {
-                ints("bytes", vec![Some(10)])
-            } else if sql.contains(" AS g, count(*) AS n FROM") {
+            let answer = if sql.contains(" AS g, count(*) AS n FROM") {
                 let kept = self.kept.borrow();
                 let column = |values: Vec<i64>| Arc::new(Int64Array::from(values)) as ArrayRef;
                 let batch = RecordBatch::try_from_iter(vec![
@@ -2226,24 +2208,24 @@ mod tests {
         ledger: crate::consent::Ledger,
     }
 
+    /// A file read in is sorted however much it holds: its copy is judged at
+    /// its turn, as any build is (`crate::peak`), by what its tables hold a
+    /// row once its load has ended and they're settled.
     #[gpui_kit::test]
-    fn a_load_that_ends_leaves_a_sort_judged_by_what_its_tables_hold(cx: &mut TestAppContext) {
+    fn a_sort_of_a_file_read_in_is_refused_only_at_its_turn(cx: &mut TestAppContext) {
         use crate::view_rows::RowSource as _;
 
         let mut chunks = crate::chunked::Chunks::new(crate::chunked::OwnNames::of(&[]));
         chunks.push("tycho_csv.f1.c0".into(), 100);
         // Its last tables not compressed yet, as they were last read.
-        chunks.set_memory(900 << 20);
+        chunks.set_memory(crate::chunked::LOAD_LIMIT);
         let bench = bench_over(cx, Source::Chunks(chunks));
         bench.table.update(cx, |table, _| {
-            let refused = |table: &TallTableState<Rows<Fake>>| {
-                table.delegate().view().query().refuse_sort(100).is_some()
-            };
-            assert!(refused(table));
             super::finish(table, 600 << 20);
-            assert!(!refused(table));
-            let view = table.delegate().view();
-            assert!(matches!(view.query(), Source::Chunks(chunks) if !chunks.loading()));
+            let source = table.delegate().view().query();
+            assert_eq!(source.refuse_sort(100), None);
+            assert_eq!(source.bytes_per_row(), (600 << 20) / 100);
+            assert!(matches!(source, Source::Chunks(chunks) if !chunks.loading()));
         });
     }
 
@@ -2273,7 +2255,6 @@ mod tests {
             ViewSettings {
                 database: "view".into(),
                 prefix: String::new(),
-                memory_budget: 1 << 40,
             },
         );
         view.share_copies(Copies::default());

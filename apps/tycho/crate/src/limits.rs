@@ -5,7 +5,7 @@
 //! time, per row group: every page read sets up every group (CLAUDE.md,
 //! DuckDB-Wasm gotchas). A CSV or a JSON Lines file is copied into DuckDB's
 //! memory, about 0.28 bytes per byte of the asteroid CSV, and a load stops at
-//! [`crate::chunked::MEMORY_BUDGET`] whatever the file's size. The limits here
+//! [`crate::chunked::LOAD_LIMIT`] whatever the file's size. The limits here
 //! answer the obvious cases before anything is read.
 
 const GB: u64 = 1_000_000_000;
@@ -14,8 +14,9 @@ const GB: u64 = 1_000_000_000;
 pub const MAX_PARQUET_BYTES: u64 = 10 * GB;
 
 /// The largest CSV or JSON Lines file Tycho starts loading: what the
-/// memory budget holds at the asteroid CSV's compression (5.4 GB fit in
-/// 1.5 GiB), rounded up. A file that compresses worse stops at the budget
+/// load's limit held at the asteroid CSV's compression when it was 1.5 GiB
+/// (5.4 GB), rounded up, and kept as that rose to 2 (`docs/DECISIONS.md`,
+/// "Scope", 2026-12-29). A file that compresses worse stops at the limit
 /// instead; a JSON Lines file of flat keys takes less memory a byte than a
 /// CSV, one of long text more (`docs/DECISIONS.md`, "Files and CSV",
 /// 2026-12-20, "A JSON Lines file loads as a CSV does…").

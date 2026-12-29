@@ -1057,8 +1057,8 @@ impl Notice {
     /// error's tone, the views' ceiling in the accent's, anything else
     /// plain; a refusal for DuckDB's memory with the way to what it holds.
     fn view(&self) -> crate::frame::NoticeView {
-        // The budget's refusal, or a build's peak that doesn't fit.
-        let full = self.text.contains(crate::peak::FREE_SOME);
+        // A build's peak that doesn't fit.
+        let full = self.text.contains(crate::peak::WHILE_IT_BUILDS);
         crate::frame::NoticeView {
             id: self.id,
             text: self.text.to_string(),
@@ -1118,23 +1118,6 @@ impl Notice {
 
 /// The button of the notice that asks before a step stops an export.
 const STOP_EXPORT: &str = "Stop it";
-
-/// What a step refused for DuckDB's memory says after its "Couldn't …:",
-/// in place of the engine's own words (Review 12).
-#[cfg(target_family = "wasm")]
-const FULL_MEMORY: &str = "DuckDB's memory is full. Close a view to free some memory.";
-
-/// `why`, a refusal from the engine's view, as Tycho says it: its budget's
-/// refusal ("DuckDB holds 1689 MiB already, too full to build on") in
-/// words that say what to do, the Engine tab holding the figures.
-#[cfg(target_family = "wasm")]
-fn refusal_words(why: &str) -> String {
-    if why.contains("too full to build on") {
-        FULL_MEMORY.trim_end_matches('.').to_owned()
-    } else {
-        why.trim_end_matches('.').to_owned()
-    }
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(
@@ -3644,7 +3627,7 @@ impl Workbench {
                     && refused.message != crate::table::SORT_ASKED
                 {
                     let view = this.view_of(&table);
-                    this.rows_notice(format!("Couldn't sort: {}.", refusal_words(&refused.message)), view);
+                    this.rows_notice(format!("Couldn't sort: {}.", refused.message.trim_end_matches('.')), view);
                     cx.notify();
                 }
                 this.table_pressed(&table, event, cx);

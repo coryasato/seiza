@@ -2844,3 +2844,15 @@ Results: no results note (Tycho records no measurements); the tables are in [the
 - **A form's fact was wrong, and the owner picked on it.** It said a CSV is read again after a restart. One that stopped partway is closed, by a rule of the owner's own, and a file at its limit is just the one that runs out of room. The cross-check found it by reading the new decision against the old one; asked again, the answer changed.
 
 Results: no results note (Tycho records no measurements); the tables are in [the note](../../../docs/research/tycho-memory.md), "Read for the decisions".
+
+## DuckDB's memory, part C: the limits, built (M45, begun 2026-12-29)
+
+**Surprises:**
+- **One guard was hiding another's silence.** A build's own look at the budget sat behind admission, so an admission that couldn't read DuckDB's memory could let the build through. With the budget gone it had to learn to refuse.
+- **What's spilled looked like a query at work.** The test for reads still under way was the memory counted less the tables. Once kept tables could lie in the buffers, the same subtraction would have called every one of them a running query.
+- **A database that ends in the middle of a load is heard one statement later.** Its checkpoint's error is dropped there on purpose, since most are only "other write transactions active". The next `CREATE` says it, or the last checkpoint does, and the load's one note for a stop promised the rows before it. It has another now, for rows that are gone.
+- **The review found the same promise in the other format.** A JSON Lines reader words DuckDB's error as a finished note before the load knows its rows are gone, so for any cause but memory it said they were shown and then that none were kept. The test had driven the load with a reader that words nothing.
+- **WebKit gives a new profile an old origin's files.** The check that a spill leaves the origin's storage empty failed in WebKit over files of runs long past, and in all three over the app's own empty folder. It compares before and after now.
+- **The first grouping meant to spill didn't.** 1.6 million names fit in 384 MiB, and with a median beside them filled the whole cap. The check runs at 128.
+
+Results: no results note (Tycho records no measurements); what was read first is in [the note](../../../docs/research/tycho-memory.md), "Read before the limits were built".

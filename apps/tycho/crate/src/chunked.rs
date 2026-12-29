@@ -3,7 +3,7 @@
 //! so the first rows show after one small chunk and the row count grows
 //! while the rest loads. What reads a chunk is its format's ([`Reader`]:
 //! `crate::csv`'s, `crate::jsonl`'s); the tables, their pages, the sizer,
-//! the budget, and the loop that sends it all ([`Ingest`]) are one, for
+//! the load's limit, and the loop that sends it all ([`Ingest`]) are one, for
 //! both (`docs/DECISIONS.md`, "Files and CSV", 2026-12-20, "The chunked
 //! load is named for what it is…").
 //!
@@ -39,6 +39,8 @@ pub use zipped::{Holder, Zipped};
 
 use crate::gzip::Damage;
 
+use crate::holds::HELD_SQL;
+
 use seiza_duckdb::EngineError;
 use seiza_duckdb::arrow::QueryResult;
 use seiza_duckdb::sql::{ColumnInfo, column, count, quote_identifier, same_name};
@@ -47,8 +49,9 @@ mod zipped;
 
 /// The attached database the chunk tables live in. In memory, compressed:
 /// DuckDB doesn't compress an in-memory database unless asked. Attached
-/// once, before the engine is locked down, which refuses `ATTACH`
-/// (`engine::lockdown`).
+/// once, before the engine is locked down (`engine::lockdown`), so it's
+/// there for the first file. The lock refuses an `ATTACH` of a file or a
+/// URL, not of `:memory:`.
 pub const ATTACH_SQL: &str = "ATTACH IF NOT EXISTS ':memory:' AS tycho_csv (COMPRESS)";
 
 /// Each open's chunk tables go in their own schema, so one statement drops
@@ -474,43 +477,18 @@ pub fn created_rows(result: &QueryResult) -> Result<u64, String> {
     count(result, column(result, "Count")?)
 }
 
-/// The memory DuckDB holds, in bytes: asked after each chunk.
-pub use seiza_duckdb::sql::MEMORY_SQL;
+/// How much DuckDB may hold ([`HELD_SQL`]) before a load stops, for the load
+/// alone: what views build is held to the peak's line (`crate::peak`), which
+/// a file at its limit leaves 870 MiB under. About 4 GB of long prompts, or
+/// 5.5 of embeddings (`docs/DECISIONS.md`, "Scope", 2026-12-29, "A file's
+/// rows may take 2,048 MiB…"). `perf/jsonl-limits.ts` reads it from here.
+pub const LOAD_LIMIT: u64 = 2048 << 20;
 
-/// How much memory DuckDB may hold before a load stops: 1.5 GiB.
-/// Set under the ~2.1 GiB where DuckDB-Wasm, before DuckDB 2.0 (memory
-/// limit 3.1 GiB), stopped storing rows without saying so (an 8.6 GB CSV
-/// lost 57 chunks): each chunk is a file, and an open past 2 GiB of heap
-/// read it as empty. It opens one whole now (the engine's `CLAUDE.md`, the
-/// gotchas); whether the budget moves is a question of its own
-/// (`PLAN.md`). The asteroid CSV takes 0.28 bytes of
-/// memory per byte of file, so 1.5 GiB holds ~5.4 GB of it; a CSV that
-/// compresses worse stops sooner.
-pub const MEMORY_BUDGET: u64 = 1536 << 20;
-
-/// Above this much DuckDB memory, a chunk of bytes that became no rows is
-/// taken as DuckDB dropping them (see [`MEMORY_BUDGET`]). Below it, an empty
-/// chunk is a block of comment or blank lines, which a CSV can have.
-pub const EMPTY_CHUNK_SUSPECT: u64 = 1 << 30;
-
-/// Whether a chunk of `bytes` that became `rows` rows is taken as DuckDB
-/// dropping them, `memory` what it held as it read them.
-fn rows_dropped(bytes: u64, rows: u64, memory: u64) -> bool {
-    rows == 0 && bytes > 4096 && memory >= EMPTY_CHUNK_SUSPECT
-}
-
-/// Whether a load can go on after a chunk of `bytes` became `rows` rows and
-/// DuckDB holds `memory` bytes.
-pub fn check_chunk(bytes: u64, rows: u64, memory: u64) -> Result<(), String> {
-    if rows_dropped(bytes, rows, memory) {
+/// Whether a load can go on with DuckDB holding `memory` bytes.
+pub fn check_held(memory: u64) -> Result<(), String> {
+    if memory >= LOAD_LIMIT {
         return Err(format!(
-            "DuckDB stored no rows from the last {} it read: it's out of memory",
-            crate::remote::mb(bytes)
-        ));
-    }
-    if memory >= MEMORY_BUDGET {
-        return Err(format!(
-            "the rows so far take {} of DuckDB's memory, Tycho's limit for a file it reads in (past ~2 GiB, DuckDB-Wasm drops rows without an error)",
+            "the rows so far take {} of DuckDB's memory, Tycho's limit for a file it reads in",
             crate::dataset::format_bytes(memory)
         ));
     }
@@ -704,42 +682,78 @@ pub enum Early {
 const NOT_HELD: &str = "the browser couldn't hold a part of it";
 
 /// Whether `message`, a load's error, says memory ran out: as DuckDB says
-/// it, as the reason of a note ([`STOPPED`]), or [`NOT_HELD`]. DuckDB says
-/// it as its own class of error, or inside one of two more: a commit's or a
-/// checkpoint's (`FATAL`), and then every statement's after it, the reason
-/// on a second line. Those classes quote none of the file's text, which any
-/// other may, so no other is looked into.
+/// it, as the reason of a note ([`STOPPED`], [`LOST`]), or [`NOT_HELD`].
+/// DuckDB says it as its own class of error, or inside a commit's, a fatal
+/// one, or a checkpoint's that ended its database, and then every
+/// statement's over that database ([`ended_database`]). Those quote none of
+/// the file's text, which any other may, so no other is looked into.
 pub fn out_of_memory(message: &str) -> bool {
     let why = reason(message);
-    why.starts_with(NOT_HELD) || duckdb_out_of_memory(why)
+    why.starts_with(NOT_HELD) || why.starts_with(LOST) || duckdb_out_of_memory(why)
 }
 
-/// `message`, a load's error, without the note it may be the reason of.
+/// `message`, a load's error, without the note it may be the reason of: a
+/// reader words DuckDB's error as a note, [`SHOWN`] at its end, before the
+/// load knows whether its rows are left.
 fn reason(message: &str) -> &str {
-    message
+    let why = message
         .strip_prefix(STOPPED)
         .and_then(|note| note.split_once(": "))
-        .map_or(message, |(_, why)| why)
+        .map_or(message, |(_, why)| why);
+    why.strip_suffix(SHOWN).map_or(why, str::trim_end)
 }
 
 /// Whether `why` says DuckDB's own memory ran out, not the browser's.
 fn duckdb_out_of_memory(why: &str) -> bool {
     const INSIDE: [&str; 2] = ["FATAL Error: ", "TransactionContext Error: "];
-    const SAID: [&str; 5] = [
+    const SAID: [&str; 6] = [
         "could not allocate block",
+        // The spill's cap (`crate::peak::SPILL_CAP`).
+        "failed to offload data block",
         "failed to pin block",
         "ailed to allocate",
         "Allocation failure",
         "Out of Memory",
     ];
     why.starts_with("Out of Memory Error")
-        || (INSIDE.iter().any(|class| why.starts_with(class))
+        || ((INSIDE.iter().any(|class| why.starts_with(class)) || ended_database(why))
             && SAID.iter().any(|said| why.contains(said)))
+}
+
+/// Whether `why`, DuckDB's error, says a database is gone, and every table
+/// in it, the engine still answering: a checkpoint's own that failed, or any
+/// statement's over that database since.
+fn ended_database(why: &str) -> bool {
+    why.starts_with("IO Error: Checkpoint failed for database ")
+        && why.contains("The database has been invalidated")
+        || why.starts_with("IO Error: Database ")
+            && why.contains("has been invalidated because checkpointing failed")
+}
+
+/// Why a load whose tables' database ended for want of memory stopped.
+const LOST: &str = "DuckDB ran out of memory storing the rows";
+
+/// The note of a load whose tables' database ended with `message`, `rows` of
+/// the file read: the note whole, since none of them are left to show.
+fn lost_note(rows: u64, message: &str) -> String {
+    let why = reason(message);
+    let why = if duckdb_out_of_memory(why) {
+        LOST
+    } else {
+        why.lines().next().unwrap_or(why).trim_end_matches('.')
+    };
+    format!(
+        "{STOPPED}{}: {why}, and none of them are kept.",
+        crate::dataset::format_count(rows)
+    )
 }
 
 /// How a stopped load's note starts, the rows it kept after it: a message
 /// that starts so is the note whole, any other its reason.
 pub const STOPPED: &str = "Stopped reading after row ";
+
+/// How it ends, where the rows it kept are all there is to say.
+pub const SHOWN: &str = "The rows before it are shown.";
 
 /// The most a compressed file is unzipped past a chunk's start to find
 /// where the chunk ends, all of it held in the tab: twice what DuckDB reads
@@ -750,7 +764,7 @@ pub const MOST_HELD: u64 = 64 << 20;
 /// within [`MOST_HELD`].
 fn unending_stopped(what: &str, rows: u64) -> String {
     format!(
-        "{STOPPED}{}: {what} after it runs on past {}. The rows before it are shown.",
+        "{STOPPED}{}: {what} after it runs on past {}. {SHOWN}",
         crate::dataset::format_count(rows),
         crate::dataset::format_bytes(MOST_HELD)
     )
@@ -990,12 +1004,15 @@ where
     }
 }
 
-/// Whether `error`, a checkpoint's, ended the database, and every table
-/// with it: no statement after it answers.
+/// Whether `error`, a checkpoint's or any statement's of a load, says the
+/// chunk tables' database has ended, and every table with it.
 fn ended_by(error: &EngineError) -> bool {
     match error {
         EngineError::Stopped(_) => true,
-        EngineError::Engine(message) => message.starts_with("FATAL Error"),
+        EngineError::Engine(message) => {
+            let why = reason(message);
+            why.starts_with("FATAL Error") || ended_database(why)
+        }
         EngineError::Cancelled | EngineError::Decode(_) => false,
     }
 }
@@ -1021,10 +1038,10 @@ pub struct Ingest<H, R> {
     end: Option<ChunkEnd>,
     /// The last chunk is made: only how the file ended is left to say.
     over: bool,
-    /// The memory budget stopped it ([`check_chunk`]).
+    /// Its limit stopped it ([`check_held`]).
     full: bool,
-    /// Its last checkpoint ended the database, the rows kept with it
-    /// ([`Ingest::settle`]): no end the file met is said then.
+    /// A checkpoint ended its tables' database, the rows with it
+    /// ([`Ingest::lose`]): no end the file met is said then.
     lost: bool,
     /// DuckDB's memory, in bytes, as last read.
     held: u64,
@@ -1098,7 +1115,7 @@ impl<H: Host, R: Reader> Ingest<H, R> {
 
     /// How the file ended, once every record before its end is in: a load
     /// that met it ends there, and so, however often it's read. None of one
-    /// that stopped before then (the memory budget), its end met or not, and
+    /// that stopped before then (at its limit), its end met or not, and
     /// of one whose rows were lost as it ended.
     pub fn met_end(&self) -> Option<Ended> {
         let ending = self.host.ending().filter(|_| self.over && !self.lost)?;
@@ -1125,11 +1142,17 @@ impl<H: Host, R: Reader> Ingest<H, R> {
     /// Makes the next chunk's table. `None` once the whole file is in; a
     /// file cut short ends in why, its rows before it in. Either way, the
     /// tables are settled before it's said ([`Ingest::settle`]), and a
-    /// checkpoint that ends the database is why instead.
+    /// checkpoint that ends their database is why instead. One sent as the
+    /// load went, whose answer the reader dropped, is heard at the next
+    /// statement over that database.
     pub async fn next(&mut self) -> Option<Result<Chunk, EngineError>> {
         let next = self.advance().await;
         match &next {
             Some(Ok(_)) => {}
+            Some(Err(error)) if ended_by(error) => {
+                let error = error.clone();
+                return Some(Err(self.lose(error)));
+            }
             // DuckDB itself is out of memory: a checkpoint that fails for
             // it ends the database, and the rows kept with it.
             Some(Err(error)) if !self.full && duckdb_out_of_memory(reason(&error.to_string())) => {}
@@ -1151,10 +1174,7 @@ impl<H: Host, R: Reader> Ingest<H, R> {
             return Ok(());
         }
         match self.compact().await {
-            Err(error) if ended_by(&error) => {
-                self.lost = true;
-                return Err(error);
-            }
+            Err(error) if ended_by(&error) => return Err(self.lose(error)),
             _ => {}
         }
         // A reading that fails leaves the last one: over, never under.
@@ -1164,13 +1184,26 @@ impl<H: Host, R: Reader> Ingest<H, R> {
         Ok(())
     }
 
+    /// `error` ended the tables' database ([`ended_by`]): the load's rows are
+    /// gone, and it answers so. A first chunk's is the open's failure, and
+    /// the engine's own stop the recovery's, each in its own words.
+    fn lose(&mut self, error: EngineError) -> EngineError {
+        self.lost = true;
+        match error {
+            EngineError::Engine(message) if self.index > 0 => {
+                EngineError::Engine(lost_note(self.rows, &message))
+            }
+            error => error,
+        }
+    }
+
     async fn compact(&self) -> Result<(), EngineError> {
         checkpoint(|sql| async move { self.host.query(sql).await.map(drop) }).await
     }
 
     /// The memory DuckDB holds, in bytes.
     async fn memory(&self) -> Result<u64, EngineError> {
-        let answer = self.host.query(MEMORY_SQL).await?;
+        let answer = self.host.query(HELD_SQL).await?;
         let bytes = column(&answer, "bytes").map_err(EngineError::Engine)?;
         count(&answer, bytes).map_err(EngineError::Engine)
     }
@@ -1229,15 +1262,17 @@ impl<H: Host, R: Reader> Ingest<H, R> {
         let bytes = (end - start) as u64;
         let mut memory = self.memory().await?;
         // Its last tables may be uncompressed still: what they hold once
-        // compressed is what the budget is for. Rows dropped are told by
-        // what DuckDB held as it dropped them.
-        if memory >= MEMORY_BUDGET && !rows_dropped(bytes, created.rows, memory) {
-            // One that ends the database fails the read after it.
-            let _ = self.compact().await;
+        // compressed is what the limit is for.
+        if memory >= LOAD_LIMIT {
+            if let Err(error) = self.compact().await
+                && ended_by(&error)
+            {
+                return Err(error);
+            }
             memory = self.memory().await?;
         }
         self.held = memory;
-        if let Err(why) = check_chunk(bytes, created.rows, memory) {
+        if let Err(why) = check_held(memory) {
             self.full = true;
             return Err(failed(why));
         }

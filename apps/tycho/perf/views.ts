@@ -5,7 +5,7 @@
 //
 // At 1440×900:
 // 1. All rows alone: the head counts 1 and says no cap, the list ends in
-//    its foot ("New view", DuckDB's memory "n of 1,536 MiB"), All rows has
+//    its foot ("New view", DuckDB's memory "n of 2,918 MiB"), All rows has
 //    no menu, and the list none of its own.
 // 2. New view's menu is headed "From All rows · 71,431 rows", its items
 //    without "this view"; Duplicate makes "All rows 2", a click's entry.
@@ -28,7 +28,7 @@
 //    refused again. Close all asks once in the list's menu, and its
 //    answer closes every view but All rows, one log entry.
 // 7. The Engine tab, opened from the foot's memory: DuckDB's memory
-//    against the budget; a filter and a sort on All rows listed as its
+//    against the peak's line, with what the line means; a filter and a sort on All rows listed as its
 //    index and its copy with no Close; a grouping's view with Close, which
 //    closes it; no collapse button in the panel. The haze's token `--veil`
 //    is set in both themes, and differs.
@@ -172,7 +172,7 @@ async function wide(page: Page, _browser: string, check: Check): Promise<void> {
   const head = await text(page, `${LIST} > div`);
   check(
     'All rows alone ends in its foot, and no cap is said',
-    /^Views ?1$/.test(head) && /New view/.test(foot) && /\d of 1,536 MiB/.test(foot) && (await page.locator('#views [data-view-menu]').count()) === 0 && (await page.locator('[data-views-menu]').count()) === 0,
+    /^Views ?1$/.test(head) && /New view/.test(foot) && /\d of 2,918 MiB/.test(foot) && (await page.locator('#views [data-view-menu]').count()) === 0 && (await page.locator('[data-views-menu]').count()) === 0,
     `head "${head}", foot "${foot}"`,
   );
 
@@ -360,9 +360,11 @@ async function wide(page: Page, _browser: string, check: Check): Promise<void> {
   const tabs = (await page.locator('#log [role=tab]').allTextContents()).join(', ');
   check(
     'the Engine tab lists what each view built',
-    /^\d[\d,]* of 1,536 MiB$/.test(memory) && /a filter's index, a sort's copy · 29,118 rows · clear its sort and filters to free them/.test(own) && !/Close/.test(own) && /its groups · 10 rows/.test(groups) && /Close$/.test(groups),
+    /^\d[\d,]* of 2,918 MiB$/.test(memory) && /a filter's index, a sort's copy · 29,118 rows · clear its sort and filters to free them/.test(own) && !/Close/.test(own) && /its groups · 10 rows/.test(groups) && /Close$/.test(groups),
     `${memory}; ${own}; ${groups}`,
   );
+  const note = await text(page, '#engine');
+  check("the Engine tab's meter says what its line means", note.includes("A filter, sort, or grouping starts only if it fits in what's left while it builds. Closing a view frees what it holds."), note.slice(0, 300));
   check("the panel's tabs are Log, Row, and Engine, with no collapse button of its own", tabs === 'Log, Row, Engine' && (await page.locator('#log [aria-label="Collapse the panel"]').count()) === 0, tabs);
   await page.click(`#engine [data-engine-view="${grouped.id}"] button`);
   await viewCount(page, 1);
@@ -402,12 +404,12 @@ async function phone(page: Page, _browser: string, check: Check): Promise<void> 
   await page.click('[data-phone-views]');
   await page.waitForSelector('#views-dropdown', { timeout: STEP });
   const foot = await text(page, '#views-dropdown [data-views-foot]');
-  check('at a phone the list has the same foot', /New view/.test(foot) && /\d of 1,536 MiB/.test(foot), `"${foot}"`);
+  check('at a phone the list has the same foot', /New view/.test(foot) && /\d of 2,918 MiB/.test(foot), `"${foot}"`);
   await page.click('#views-dropdown [data-memory]');
   await page.waitForSelector('#log-sheet #engine', { state: 'visible', timeout: STEP });
   const tabs = (await page.locator('#log-sheet [role=tab]').allTextContents()).join(', ');
   const memory = await text(page, '#log-sheet [data-engine-memory]');
-  check("the panels' sheet has the Engine tab, opened from the foot's memory", tabs === 'Columns, Row, Log, Engine' && /of 1,536 MiB$/.test(memory), `${tabs}; ${memory}`);
+  check("the panels' sheet has the Engine tab, opened from the foot's memory", tabs === 'Columns, Row, Log, Engine' && /of 2,918 MiB$/.test(memory), `${tabs}; ${memory}`);
 }
 
 /** `--only firefox,webkit` or `--only=firefox,webkit`: those browsers alone.

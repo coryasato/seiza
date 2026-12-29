@@ -293,7 +293,10 @@ pub fn stopped_words(rows: u64, message: &str) -> String {
             crate::files::SAVE_AS_UTF8
         )
     } else {
-        format!("Stopped reading after row {rows}: {message}. The rows before it are shown.")
+        format!(
+            "Stopped reading after row {rows}: {message}. {}",
+            crate::chunked::SHOWN
+        )
     }
 }
 
@@ -1215,6 +1218,14 @@ mod tests {
         assert_eq!(
             error_summary("Out of Memory Error: failed"),
             "Out of Memory Error: failed"
+        );
+        // A database a checkpoint ended keeps the words the load knows it by.
+        let ended = "IO Error: Database \"tycho_csv\" has been invalidated because checkpointing failed. It is an in-memory database, so its data cannot be recovered. Original error: failed to offload data block of size 256.0 KiB (1.7 GiB/1.7 GiB used).";
+        assert_eq!(
+            error_summary(&format!(
+                "{ended}\nThis limit was set by the 'max_temp_directory_size' setting."
+            )),
+            ended
         );
         let message = "Out of Memory Error: could not allocate block of size 256.0 KiB (3.0 GiB/3.1 GiB used)\n\
                        Database is launched in in-memory mode and no temporary directory is specified.\n\

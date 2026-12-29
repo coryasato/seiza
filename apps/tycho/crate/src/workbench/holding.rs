@@ -40,11 +40,7 @@ fn reading_of(result: &seiza_duckdb::arrow::QueryResult) -> Option<Reading> {
             _ => None,
         }
     };
-    Some(Reading {
-        counted: bytes(0)?,
-        tables: bytes(1)?,
-        cache: bytes(2)?,
-    })
+    Reading::of(bytes)
 }
 
 /// What the workbench keeps of DuckDB's memory.
@@ -220,22 +216,12 @@ impl Workbench {
         cx.notify();
     }
 
-    /// Whether DuckDB's memory, at its last reading (a build's admission or
-    /// its poll, or the Engine tab's), is at or past half the budget: where
-    /// a filter's index that stores no rows is counted again by the engine
-    /// (`crate::view_rows::FilterJob`), a second read of its columns that
-    /// a remote file's figure counts.
-    pub(super) fn memory_past_half(&self) -> bool {
-        self.holding
-            .reading
-            .is_some_and(|reading| reading.counted >= crate::chunked::MEMORY_BUDGET / 2)
-    }
-
     /// Task `id`'s admission at its turn (`crate::peak`): DuckDB read, after
     /// a checkpoint (a table dropped while nothing built gives its memory
     /// back at one), that reading taken for the views' sizes, and whether
     /// what's held plus its `estimate` fits under the peak's line: if not,
-    /// why, in Tycho's words. What runs beside it is waited for first, a
+    /// why, in Tycho's words. Nothing else stops a build that doesn't fit, so
+    /// one whose reading fails isn't let through either. What runs beside it is waited for first, a
     /// few readings apart, but Share's estimates: a chain of reads that can
     /// outlast every one of them, so they give way. Once admitted, its
     /// memory is read every [`POLL`] while it runs. A task stopped meanwhile
@@ -258,28 +244,32 @@ impl Workbench {
             }
             crate::view_rows::checkpoint(&engine, crate::table::VIEW_DATABASE, false).await;
             let (_, answer) = engine.query(crate::holds::READ_SQL);
-            // Unread: the engine's own budget check still stands.
             let Some(reading) = answer.await.ok().as_ref().and_then(reading_of) else {
-                return Ok(());
+                // A task stopped meanwhile is refused nothing.
+                if !running(&this, cx) {
+                    return Ok(());
+                }
+                return Err(crate::peak::unread(estimate));
             };
             let read = this.update(cx, |this, cx| {
                 if !this.running_task(id) {
                     return None;
                 }
                 let stamps = this.built_stamps(cx);
+                let holding = stamps.values().any(|stamp| !stamp.is_empty());
                 this.took_reading(stamps, reading, cx);
-                Some(this.read_ahead)
+                Some((this.read_ahead, holding))
             });
-            let Some(read_ahead) = read.ok().flatten() else {
+            let Some((read_ahead, holding)) = read.ok().flatten() else {
                 return Ok(());
             };
             // DuckDB-Wasm's read-ahead, which it doesn't count, once the
             // worker has registered a remote file.
             let held = crate::peak::held(reading.counted, read_ahead);
-            match crate::peak::refusal_under(crate::peak::line(), held, estimate) {
+            match crate::peak::refusal_under(crate::peak::line(), held, estimate, holding) {
                 None => {
                     let _ = this.update(cx, |this, cx| {
-                        this.poll_build(engine, id, reading.counted, cx);
+                        this.poll_build(engine, id, reading, cx);
                     });
                     return Ok(());
                 }
@@ -288,7 +278,7 @@ impl Workbench {
                         && this
                             .update(cx, |this, _| this.estimates_give_way(id))
                             .unwrap_or(false);
-                    let under_way = reading.counted.saturating_sub(reading.tables) >= UNDER_WAY;
+                    let under_way = reading.under_way() >= UNDER_WAY;
                     if tries == SETTLE_TRIES || !(gave_way || under_way) {
                         return Err(why);
                     }
@@ -308,20 +298,22 @@ impl Workbench {
     }
 
     /// Reads DuckDB's memory every [`POLL`] while task `id` runs, for what
-    /// it has taken so far beyond `start`; nothing for a task no longer
-    /// running.
+    /// it has taken so far beyond `start`, and what of it the tab's memory
+    /// holds, spilled; nothing for a task no longer running.
     fn poll_build(
         &mut self,
         engine: seiza_duckdb::Engine,
         id: TaskId,
-        start: u64,
+        start: Reading,
         cx: &mut Context<Self>,
     ) {
         self.holding.so_far = None;
-        // A read that keeps nothing (the totals') has no "so far" to say.
-        if !self.running_task(id) || !self.tasks.get(id).is_some_and(|task| task.kind.stores()) {
+        if !self.running_task(id) {
             return;
         }
+        // One that keeps nothing (the totals', an export) has no "so far" to
+        // say, and may spill as any other.
+        let stores = self.tasks.get(id).is_some_and(|task| task.kind.stores());
         self.holding.poll = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(POLL).await;
@@ -337,7 +329,11 @@ impl Workbench {
                 };
                 let _ = this.update(cx, |this, cx| {
                     if this.running_task(id) {
-                        this.holding.so_far = Some((id, reading.counted.saturating_sub(start)));
+                        let more = |now: u64, then: u64| now.saturating_sub(then);
+                        this.holding.so_far =
+                            stores.then(|| (id, more(reading.counted, start.counted)));
+                        this.tasks
+                            .set_spilled(id, more(reading.spilled, start.spilled));
                         cx.notify();
                     }
                 });
@@ -577,7 +573,8 @@ impl Workbench {
             .collect();
         let mut facts = crate::holds::facts(
             self.holding.reading,
-            crate::chunked::MEMORY_BUDGET,
+            crate::peak::line(),
+            self.read_ahead,
             &built,
             csv.as_ref().map(|load| match load.reading {
                 super::LoadReading::Csv { .. } => crate::holds::Copied::Csv,

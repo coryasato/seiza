@@ -150,6 +150,9 @@ pub struct Task {
     /// What it reads, where its kind's own words don't say it (an export's
     /// file and size: `crate::export::task_reads`).
     pub reads: Option<String>,
+    /// What it has spilled to the tab's memory, in bytes, at its last reading
+    /// ([`Tasks::set_spilled`]).
+    pub spilled: u64,
     /// When that line last changed, in ms from `timeOrigin`: bytes moving
     /// on it speak for a task DuckDB hasn't answered yet.
     pub moved: Option<f64>,
@@ -306,6 +309,7 @@ impl Tasks {
             table: None,
             progress: None,
             reads: None,
+            spilled: 0,
             moved: None,
             asks: None,
             past_stop: false,
@@ -374,6 +378,18 @@ impl Tasks {
                 silent.still = false;
             }
             self.revision += 1;
+        }
+    }
+
+    /// Task `id` has spilled `bytes` to the tab's memory, as DuckDB was last
+    /// read: its line says so as it runs. The queue moves only where the
+    /// line's words do, since it's read twice a second.
+    pub fn set_spilled(&mut self, id: TaskId, bytes: u64) {
+        if let Some(task) = self.list.iter_mut().find(|task| task.id == id) {
+            let was = std::mem::replace(&mut task.spilled, bytes);
+            if spilling(was) != spilling(bytes) {
+                self.revision += 1;
+            }
         }
     }
 
@@ -656,12 +672,21 @@ impl Tasks {
                     (Some(noun), None) => Some(format!("Waiting for {noun}.")),
                     (None, None) => Some("Waiting its turn.".into()),
                 },
-                reads: match (&silence, &task.reads, &task.asks, task.stopping) {
-                    (Some((id, line)), ..) if *id == task.id => line.clone(),
-                    (_, _, _, true) => STOPPING.into(),
-                    (_, _, Some(asks), false) => asks.line.clone(),
-                    (_, Some(reads), None, false) => reads.clone(),
-                    (_, None, None, false) => reads(task.kind, task.rows),
+                reads: {
+                    let line = match (&silence, &task.reads, &task.asks, task.stopping) {
+                        (Some((id, line)), ..) if *id == task.id => line.clone(),
+                        (_, _, _, true) => STOPPING.into(),
+                        (_, _, Some(asks), false) => asks.line.clone(),
+                        (_, Some(reads), None, false) => reads.clone(),
+                        (_, None, None, false) => reads(task.kind, task.rows),
+                    };
+                    // A canceled one's spill goes with it.
+                    match spilling(task.spilled) {
+                        Some(spilling) if task.started.is_some() && !task.stopping => {
+                            format!("{} · {spilling}", line.trim_end_matches('.'))
+                        }
+                        _ => line,
+                    }
                 },
                 progress: task.progress.filter(|_| !task.stopping),
                 asks: task.asks.as_ref().map(|asks| asks.button.clone()),
@@ -693,6 +718,18 @@ impl Tasks {
 
 /// What a task asking before it starts waits for.
 const ASKING: &str = "Waiting for your press: it reads past the page of a file on another site.";
+
+/// What a task that has spilled `bytes` says after what it reads; none under
+/// a MiB (`docs/DECISIONS.md`, "Scope", 2026-12-29).
+fn spilling(bytes: u64) -> Option<String> {
+    const GIB: u64 = 1 << 30;
+    let size = match bytes {
+        0..crate::holds::MIB => return None,
+        crate::holds::MIB..GIB => crate::holds::size_text(bytes),
+        _ => crate::dataset::format_bytes(bytes),
+    };
+    Some(format!("using {size} more of the tab's memory"))
+}
 
 /// What a stopping task says in place of what it reads.
 const STOPPING: &str = "Stopping: DuckDB is canceling it, and the next starts after.";
@@ -1270,6 +1307,53 @@ mod tests {
         tasks.start_next(70_000.0, &[]);
         assert!(tasks.silent().is_none() && tasks.silence().is_none());
         assert!(tasks.facts()[0].reads.starts_with("Copies the 10 rows"));
+    }
+
+    #[test]
+    fn a_task_that_spills_says_so_after_what_it_reads() {
+        const MIB: u64 = 1 << 20;
+        let line = |tasks: &Tasks, at: usize| tasks.facts()[at].reads.clone();
+        let mut tasks = Tasks::default();
+        let (group, _) = add(&mut tasks, Kind::Group, 1, "the grouping by key");
+        let (export, _) = add(&mut tasks, Kind::Export, 2, "the export of x.csv");
+        let whole = "Reads the 10 rows in view; the groups open here.";
+        tasks.start_next(0.0, &[]);
+        let before = tasks.revision();
+        tasks.set_spilled(group, MIB - 1);
+        assert_eq!(
+            (line(&tasks, 0).as_str(), tasks.revision()),
+            (whole, before)
+        );
+        tasks.set_spilled(group, 812 * MIB);
+        assert_eq!(
+            line(&tasks, 0),
+            "Reads the 10 rows in view; the groups open here · using 812 MiB more of the tab's memory"
+        );
+        tasks.set_spilled(group, 1229 * MIB);
+        assert!(line(&tasks, 0).ends_with(" · using 1.2 GiB more of the tab's memory"));
+        // The page's copy is written again only for other words.
+        let said = tasks.revision();
+        assert!(said > before);
+        tasks.set_spilled(group, 1230 * MIB);
+        assert_eq!(tasks.revision(), said);
+        // Long unanswered, both are said; stopping, neither.
+        tasks.set_silent(group, 60_000.0, 60_000.0);
+        let silent = line(&tasks, 0);
+        assert!(silent.starts_with("No answer from DuckDB for 60 s."));
+        assert!(silent.ends_with("Engine tab · using 1.2 GiB more of the tab's memory"));
+        tasks.remove(group);
+        // An export's own line is kept, and one that waits has spilled
+        // nothing.
+        tasks.set_spilled(export, 5 * MIB);
+        assert_eq!(line(&tasks, 0), "Writes the 10 rows in view.");
+        tasks.start_next(70_000.0, &[]);
+        tasks.set_progress(export, None, "3.4 of about 8 MB".into(), 70_500.0);
+        assert_eq!(
+            line(&tasks, 0),
+            "3.4 of about 8 MB · using 5 MiB more of the tab's memory"
+        );
+        tasks.stop(export);
+        assert_eq!(line(&tasks, 0), STOPPING);
     }
 
     #[test]

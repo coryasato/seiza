@@ -268,7 +268,7 @@ async function cancelCase(page: Page, which: Case, source: string, buildMs: numb
   const cancelMs = which.at == null ? null : Math.round(which.at * buildMs);
   const canceled = await timed(page, copySql('canceled', source, 'DESC'), cancelMs);
   notes.push(`canceled at ${cancelMs ?? 'never'} ms: ${canceled.outcome.slice(0, 40)} after ${seconds(canceled.ms)}`);
-  // As a replaced sort does: its table dropped, the budget read, the next built.
+  // As a replaced sort does: its table dropped, the next admitted and built.
   const dropped = await send(page, 'DROP TABLE IF EXISTS tycho_view.canceled');
   if (dropped) notes.push(`drop: ${dropped}`);
   notes.push(`${await countedMib(page)} MiB counted`);

@@ -440,11 +440,11 @@ export const frame = {
   "holds": {
     "memory": {
       "used": "1,204",
-      "of": "1,536 MiB",
-      "text": "1,204 of 1,536 MiB",
-      "share": 0.7799999713897705,
+      "of": "2,918 MiB",
+      "text": "1,204 of 2,918 MiB",
+      "share": 0.4099999964237213,
       "full": true,
-      "note": "DuckDB's budget"
+      "note": "What fits in what's left is built."
     },
     "built": [
       {

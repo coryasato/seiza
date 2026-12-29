@@ -212,7 +212,7 @@ pub fn created(rows: i64) -> QueryResult {
     result(vec![("Count", ints(&[rows]))])
 }
 
-/// `MEMORY_SQL`'s answer.
+/// `HELD_SQL`'s answer.
 pub fn memory(bytes: i64) -> QueryResult {
     result(vec![("bytes", ints(&[bytes]))])
 }

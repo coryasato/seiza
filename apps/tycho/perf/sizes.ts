@@ -2,8 +2,8 @@
 // what was built (`docs/DECISIONS.md`, "Scope", 2026-11-29: DuckDB gives no
 // size per table, so a view's size is measured as it's built), in Chromium
 // on a large Parquet file. By hand, since it needs the ~1 GB file
-// (`just tycho drop-files x27.parquet`); run it after a change to what the
-// budget counts (`seiza_duckdb::sql::MEMORY_SQL`) or a DuckDB-Wasm bump.
+// (`just tycho drop-files x27.parquet`); run it after a change to what an
+// admission counts (`crate/src/holds.rs`' `HELD_SQL`) or a DuckDB-Wasm bump.
 //
 // A filter's index, a sort's copy, and a grouping, each built twice and
 // dropped after each: the counted memory before, built, and dropped, and
@@ -13,10 +13,11 @@
 //
 // Usage: node apps/tycho/perf/sizes.ts [url] [file.parquet]
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { chromium, type Page } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
+import { HELD_SQL } from './duckdb-side.ts';
 
 const url = new URL(process.argv.find((arg) => /^https?:/.test(arg)) ?? 'http://localhost:5173/');
 url.searchParams.set('bench', '');
@@ -27,13 +28,8 @@ const MOD = 'ControlOrMeta';
 const MIB = 1 << 20;
 /** Two builds of the same thing may differ by this, and a drop leave it. */
 const SLACK_MIB = 16;
-const COUNTED = (() => {
-  const source = readFileSync(join(import.meta.dirname, '../../../engines/duckdb/crate/src/sql.rs'), 'utf8');
-  const sql = source.match(/pub const MEMORY_SQL: &str =\s*"([^"]+)";/)?.[1];
-  if (!sql) throw new Error("couldn't read MEMORY_SQL from the engine's sql.rs");
-  return `SELECT coalesce((${sql}), 0)`;
-})();
-const IN_TABLES = "SELECT coalesce(sum(memory_usage_bytes), 0)::BIGINT FROM duckdb_memory() WHERE tag = 'IN_MEMORY_TABLE'";
+const COUNTED = `SELECT coalesce((${HELD_SQL}), 0)`;
+const IN_TABLES = "SELECT coalesce(sum(memory_usage_bytes + temporary_storage_bytes), 0)::BIGINT FROM duckdb_memory() WHERE tag = 'IN_MEMORY_TABLE'";
 
 type CheckGlobal = {
   __tychoBridge?: { query(sql: string, id: number): Promise<Uint8Array> };

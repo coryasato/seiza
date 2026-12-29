@@ -28,7 +28,7 @@
 // (DuckDB's default 122,880-row groups, as a visitor's file would most
 // likely have), ~4.6 GB (past 2^32 bytes), and ~9.6 GB, and the CSV fixture to ~2,
 // ~4, ~5.4, ~8.6, and ~10.7 GB; and random-hex.csv (~4.6 GB of random hex,
-// which compresses badly: under the 6 GB limit, over DuckDB's memory budget).
+// which compresses badly: under the 6 GB limit, over a load's memory limit).
 //
 // Cell overflow: overflow.parquet, 2,000 rows of values too wide
 // for their columns, of every kind the table formats differently: long,
@@ -218,7 +218,7 @@ for (const [name, copies] of Object.entries(CSV_FILES)) {
   console.log(`${name}: ${(statSync(path).size / 2 ** 20).toFixed(1)} MiB, ${rows} rows (${((performance.now() - started) / 1000).toFixed(1)} s)`);
 }
 // A CSV that compresses badly (random hex), ~4.6 GB: under the 6 GB
-// limit, over DuckDB's memory budget, so its load must stop at the budget.
+// limit, over a load's memory limit, so its load must stop there.
 const RANDOM_CSV = 'drop/random-hex.csv';
 if (wanted(RANDOM_CSV)) {
   const path = join(dataDir, RANDOM_CSV);

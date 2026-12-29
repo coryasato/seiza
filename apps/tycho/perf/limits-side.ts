@@ -6,8 +6,9 @@
 //
 // Both settings go through `?bench`'s bridge, ahead of the lockdown's
 // `SET allowed_directories` (after which the lock refuses a `SET`), so the
-// release build is measured as it is: `temp_directory` alone turns the
-// spill on, whatever `db.open` was told.
+// release build is measured as it is. The app's own lockdown turns the spill
+// on just before (`crate/src/engine.rs`), so a spill of 0 turns it off again,
+// and any other sets its own cap over the app's.
 
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -30,7 +31,7 @@ export interface Settings {
 /** The statements `settings` are, sent before the lock. */
 export const statements = ({ limit, spill }: Settings): string[] => [
   ...(limit === null ? [] : [`SET GLOBAL memory_limit = '${limit}MiB'`]),
-  ...(spill === 0 ? [] : ["SET GLOBAL temp_directory = 'js_buffer://tmp'", `SET GLOBAL max_temp_directory_size = '${spill}MiB'`]),
+  ...(spill === 0 ? ["SET GLOBAL temp_directory = ''"] : ["SET GLOBAL temp_directory = 'js_buffer://tmp'", `SET GLOBAL max_temp_directory_size = '${spill}MiB'`]),
 ];
 
 type Query = (sql: string, id: number, options?: { background?: boolean }) => Promise<Uint8Array>;
@@ -184,7 +185,8 @@ export async function read(page: Page, sql: string, background = false, ms = ANS
   return value;
 }
 const COUNTED = `coalesce((${MEMORY_SQL}), 0)`;
-/** What `sql::MEMORY_SQL` counts now, in MiB. */
+/** What `sql::MEMORY_SQL` counts now, in MiB: nothing spilled, which
+ *  [`heldIn`] reads. */
 export const counted = async (page: Page) => Number(await read(page, COUNTED)) / MIB;
 export const words = (message: string) => message.split('\n').filter(Boolean).slice(0, 2).join(' | ').slice(0, 260);
 /** DuckDB's words once a failed checkpoint ended a database. */

@@ -36,7 +36,16 @@ export const HOLD_MS = (() => {
   return ms;
 })();
 
-/** The budget's own query (`seiza_duckdb::sql::MEMORY_SQL`). */
+/** What the load, an admission, and the meter count (`crate/src/holds.rs`'
+ *  `HELD_SQL`): every block DuckDB holds, in its memory or spilled. */
+export const HELD_SQL = (() => {
+  const sql = readFileSync(join(import.meta.dirname, '../crate/src/holds.rs'), 'utf8').match(/pub const HELD_SQL: &str =\s*"([^"]+)";/)?.[1];
+  if (!sql) throw new Error("couldn't read HELD_SQL from crate/src/holds.rs");
+  return sql;
+})();
+
+/** What DuckDB holds in its own memory alone, nothing spilled (the engine's
+ *  `seiza_duckdb::sql::MEMORY_SQL`). */
 export const MEMORY_SQL = (() => {
   const source = readFileSync(join(import.meta.dirname, '../../../engines/duckdb/crate/src/sql.rs'), 'utf8');
   const sql = source.match(/pub const MEMORY_SQL: &str =\s*"([^"]+)";/)?.[1];
@@ -53,7 +62,7 @@ export const LOADING = (() => {
   return said.replace('{step}', step);
 })();
 
-export const TABLES_BYTES = "SELECT coalesce(sum(memory_usage_bytes) FILTER (WHERE tag = 'IN_MEMORY_TABLE'), 0)::BIGINT FROM duckdb_memory()";
+export const TABLES_BYTES = "SELECT coalesce(sum(memory_usage_bytes + temporary_storage_bytes) FILTER (WHERE tag = 'IN_MEMORY_TABLE'), 0)::BIGINT FROM duckdb_memory()";
 export const OPEN_TABLES = "SELECT string_agg(table_name, ',') FROM duckdb_tables() WHERE database_name = 'tycho_view'";
 /** Words only DuckDB uses: a refusal in them isn't Tycho's. */
 export const DUCKDB_WORDS = /Out of Memory|Error:|Exception|INTERNAL|TransactionContext|Catalog Error|Binder Error|Conflict|Invalid Input/;
@@ -163,7 +172,7 @@ export async function read(page: Page, sql: string): Promise<string> {
   if (value === undefined) throw new Error(`couldn't read "${sql}": ${message}`);
   return value;
 }
-export const counted = async (page: Page): Promise<number> => Math.round(Number(await read(page, MEMORY_SQL)) / MIB);
+export const counted = async (page: Page): Promise<number> => Math.round(Number(await read(page, HELD_SQL)) / MIB);
 export const openTables = async (page: Page): Promise<string[]> => (await read(page, OPEN_TABLES)).split(',').filter(Boolean);
 
 /** Opens the command bar. A press while a menu or the bar is still
@@ -349,7 +358,7 @@ export function rng(seed: number): () => number {
   };
 }
 
-/** DuckDB's counted memory (the budget's figure) read every 250 ms until
+/** What DuckDB holds, as an admission counts it, read every 250 ms until
  *  stopped: its highest, and when. A reading sent during a build waits for
  *  one of its slices; a build's commit holds every reading for a moment. */
 export function watchMemory(page: Page): () => Promise<{ most: number; at: number; readings: number; pageAt: number }> {
@@ -366,7 +375,7 @@ export function watchMemory(page: Page): () => Promise<{ most: number; at: numbe
       // The page's clock as it's sent: a reading during a build waits for
       // one of its slices, and its answer can come seconds later.
       const sentAt = await page.evaluate(() => performance.now()).catch(() => 0);
-      const counted = Number(await read(page, `SELECT (${MEMORY_SQL}) // 1048576`).catch(() => 'NaN'));
+      const counted = Number(await read(page, `SELECT (${HELD_SQL}) // 1048576`).catch(() => 'NaN'));
       if (Number.isFinite(counted)) {
         readings++;
         if (counted > most) {

@@ -1,6 +1,6 @@
 // DuckDB at its memory's limits, tried below the app: whether a row is lost
 // past 2 GiB, what a refusal says and leaves, and what the spill costs. The
-// measurement the memory budget, the peak's line, and the spill are decided
+// measurement the load's limit, the peak's line, and the spill are decided
 // from (the notes, `docs/research/tycho-memory.md` at the repo root). By
 // hand, on the release build, through `?bench`'s bridge. It fails on a lost
 // row, a wrong answer, or an engine that doesn't answer after a refusal, a

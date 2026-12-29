@@ -7,7 +7,7 @@
 // another column, again and again: with `--wait`, each sort's copy built
 // before the next duplicate; without it (the default), the duplicate made
 // while the sort before it is still building. Sorts go on until DuckDB's
-// budget refuses one, or `--views n` views (12 by default) are made. Then,
+// admission refuses one, or `--views n` views (12 by default) are made. Then,
 // once nothing builds:
 // 1. Every table in `tycho_view` is a view's, and every view the tab
 //    lists with a sort's copy has its copy there.
@@ -482,7 +482,7 @@ try {
     check(`shown, it keeps ${columns[1]}, and says why`, sort === columns[1] && /^Couldn't sort: /.test(said), `sort ${sort ?? 'none'}; notice: ${said}`);
   }
   const raw = notices.filter((said) => /Out of Memory Error/.test(said));
-  check("no sort is refused by DuckDB's own limit, past the budget", raw.length === 0, raw[0]?.slice(0, 120) ?? '');
+  check("no sort is refused by DuckDB's own limit, past admission", raw.length === 0, raw[0]?.slice(0, 120) ?? '');
   // Only where the line is reached: ×3 with enough views sorted.
   if (X3 && all.length >= 8) {
     const admitted = notices.filter((said) => /while it builds/.test(said));

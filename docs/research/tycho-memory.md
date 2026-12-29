@@ -320,6 +320,15 @@ Every answer right, and no buffer used in either.
 
 A row number is never NULL, so the join can be written as a condition (`IN`) wherever the rows are numbered, which a join to the keys can't. Its hash is the range's size: past some millions of rows it needs a bound. A profile's reads and find's count weren't timed this way.
 
+## Read before the limits were built
+
+2026-12-29, release build, DuckDB's limit lowered to 512 MiB, the cap 1,792, Chromium, Firefox, and WebKit alike.
+
+- **A block is never counted twice.** 12 kept tables: 438 MiB in `memory_usage_bytes` and 373 in `temporary_storage_bytes`, 811 together; three of them read back, 511 and 302. So what is held is the two columns' sum.
+- **What is spilled keeps its owner's tag** (`IN_MEMORY_TABLE`, `ORDER_BY`), and kept tables can lie wholly in the spill (0 and 809): the in-memory tables' own size counts both columns too, or they'd read as a query under way.
+- **A canceled build gives its buffers back:** a sort stopped partway went from 1,472 to 864 MiB of buffers in Chromium, 1,120 to 864 in Firefox, 1,440 to 832 in WebKit, the kept tables' own left. A grouping refused at the cap does too, and with every table dropped the buffers are 0.
+- **DuckDB says its limit to a tenth of a GiB** ("3.1 GiB"), so the crate's copy, 3,174 MiB, is held to that and no nearer (`perf/lockdown.ts`).
+
 ## What this comes to
 
 Under the four lines:

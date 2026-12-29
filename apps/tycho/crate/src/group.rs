@@ -1856,9 +1856,8 @@ impl Grouping {
 
     /// What its stored table holds, in one row: its groups (`groups`),
     /// the rows it grouped (`n`, to check against the rows in view: a
-    /// second guard against a build that stores fewer rows than it was given
-    /// and says nothing, as DuckDB-Wasm did over a file opened past 2 GiB of
-    /// heap before DuckDB 2.0), and the groups of more than one
+    /// guard against a build that stores fewer rows than it was given and
+    /// says nothing), and the groups of more than one
     /// row and their rows (`keys`, `repeated`: `duplicates`' answer, read
     /// by [`Stored::read`]), and the largest count (`most`, the count's
     /// bars' whole range); for a pivot whose cells hold numbers, the
@@ -6113,7 +6112,6 @@ mod tests {
             ViewSettings {
                 database: crate::table::VIEW_DATABASE.into(),
                 prefix: "all_".into(),
-                memory_budget: u64::MAX,
             },
         );
         let index = |condition: &str| {

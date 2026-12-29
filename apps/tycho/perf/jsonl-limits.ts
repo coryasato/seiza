@@ -19,7 +19,7 @@
 // `tycho_csv` (`CREATE TABLE … AS SELECT * FROM read_json(…)`, its columns
 // fixed from the first chunk's sniff with the options the notes arrived at),
 // the next chunk's size aimed at 200 ms as `chunked::Sizer` aims it (1 to
-// 8 MiB), DuckDB's counted memory (`MEMORY_SQL`) asked after every chunk. A
+// 8 MiB), what DuckDB holds (`HELD_SQL`) asked after every chunk. A
 // `.csv` file is read the same way by `read_csv`, its columns fixed from a
 // `DESCRIBE` of its first chunk: a CSV's cost in this harness, without the
 // crate's guard against zeros (which reads its number columns as text and
@@ -34,7 +34,7 @@
 //   the manifest's, DuckDB's memory at the end and at its highest, the
 //   tables' own bytes, and the page's own heap where a browser tells it;
 //   then the tables dropped and the memory read again. It stops where the
-//   crate's load would, at `chunked::MEMORY_BUDGET`, and says how much of the
+//   crate's load would, at `chunked::LOAD_LIMIT`, and says how much of the
 //   file it had read. `--checkpoint n` sends `CHECKPOINT tycho_csv` after
 //   every `n`th chunk (the crate's load of a JSON Lines file sends one
 //   after every chunk, a CSV's after every fourth, `csv::CHECKPOINT_EVERY`;
@@ -70,7 +70,7 @@ import { join } from 'node:path';
 import { chromium, firefox, webkit, type Browser, type BrowserContext, type BrowserType, type Page } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
 import { ensureExtension, loadBeforeLock, startProxy, type CheckGlobal, type Proxy } from './json-extension.ts';
-import { MEMORY_SQL, TABLES_BYTES } from './duckdb-side.ts';
+import { HELD_SQL, TABLES_BYTES } from './duckdb-side.ts';
 
 const upstream = new URL(process.argv.find((arg) => /^https?:/.test(arg)) ?? 'http://localhost:4173/');
 const flag = (name: string) => {
@@ -87,10 +87,10 @@ const passes = list('only') ?? ['load', 'keys', 'ways'];
 const runs = Number(flag('runs') ?? 5);
 const chunkMib = Number(flag('chunk-mib') ?? 8);
 const checkpoint = Number(flag('checkpoint') ?? 0);
-/** `chunked::MEMORY_BUDGET`. */
-const BUDGET = (() => {
-  const mibs = Number(readFileSync(join(import.meta.dirname, '../crate/src/chunked.rs'), 'utf8').match(/pub const MEMORY_BUDGET: u64 = (\d+) << 20;/)?.[1]);
-  if (!mibs) throw new Error("couldn't read MEMORY_BUDGET from crate/src/chunked.rs");
+/** `chunked::LOAD_LIMIT`. */
+const LOAD_LIMIT = (() => {
+  const mibs = Number(readFileSync(join(import.meta.dirname, '../crate/src/chunked.rs'), 'utf8').match(/pub const LOAD_LIMIT: u64 = (\d+) << 20;/)?.[1]);
+  if (!mibs) throw new Error("couldn't read LOAD_LIMIT from crate/src/chunked.rs");
   return mibs * MIB;
 })();
 const BROWSERS: Record<string, BrowserType> = { chromium, firefox, webkit };
@@ -139,7 +139,7 @@ interface Loaded {
   error: string | null;
   /** A CSV's columns widened to text, and the chunk each was widened at. */
   widened: string[];
-  /** The bytes read when DuckDB's memory reached the budget, if it did. */
+  /** The bytes read when DuckDB's memory reached the load's limit, if it did. */
   stopped: number | null;
   columns: string;
   sniff: number;
@@ -154,7 +154,7 @@ interface Loaded {
   dropped: number;
 }
 /** The load, in the page: see the header. */
-function loadInPage({ csv, memorySql, tablesSql, checkpoint, budget }: { csv: boolean; memorySql: string; tablesSql: string; checkpoint: number; budget: number }): Promise<Loaded> {
+function loadInPage({ csv, memorySql, tablesSql, checkpoint, limit }: { csv: boolean; memorySql: string; tablesSql: string; checkpoint: number; limit: number }): Promise<Loaded> {
   const g = globalThis as unknown as CheckGlobal;
   const bridge = g.__tychoBridge!;
   const file = (document.getElementById('bench-file') as HTMLInputElement).files![0]!;
@@ -237,8 +237,8 @@ function loadInPage({ csv, memorySql, tablesSql, checkpoint, budget }: { csv: bo
       }
       const memory = Number(await read(memorySql));
       answer.chunks.push({ bytes: end - from, cut: cutMs, register: registerMs, create: createMs, checkpoint: checkpointMs, memory });
-      // `chunked::check_chunk`: the load stops at the budget.
-      if (memory >= budget) {
+      // `chunked::check_held`: the load stops at its limit.
+      if (memory >= limit) {
         answer.stopped = end;
         break;
       }
@@ -404,8 +404,8 @@ try {
         const { context, page } = await fresh(browser, proxy);
         try {
           await hand(page, path);
-          const start = Number(await page.evaluate((sql) => (globalThis as CheckGlobal).__tychoBridge!.query(`SELECT error('m:' || (${sql})::VARCHAR || ':m')`, 980_999).then(() => '0', (error: unknown) => String((error as Error).message).match(/m:(\d+):m/)?.[1] ?? '0'), MEMORY_SQL));
-          const loaded = await page.evaluate(loadInPage, { csv, memorySql: MEMORY_SQL, tablesSql: TABLES_BYTES, checkpoint, budget: BUDGET });
+          const start = Number(await page.evaluate((sql) => (globalThis as CheckGlobal).__tychoBridge!.query(`SELECT error('m:' || (${sql})::VARCHAR || ':m')`, 980_999).then(() => '0', (error: unknown) => String((error as Error).message).match(/m:(\d+):m/)?.[1] ?? '0'), HELD_SQL));
+          const loaded = await page.evaluate(loadInPage, { csv, memorySql: HELD_SQL, tablesSql: TABLES_BYTES, checkpoint, limit: LOAD_LIMIT });
           record({ pass: 'load', browser: name, file: fileName, bytes, start, ...loaded });
           const work = loaded.chunks.map((chunk) => chunk.cut + chunk.register + chunk.create + chunk.checkpoint);
           const read = loaded.stopped ?? bytes;
@@ -416,7 +416,7 @@ try {
           console.log(`    first rows ${seconds(loaded.firstRows)} (the sniff and the first table ${seconds(loaded.chunks[0]?.create ?? NaN)}, the sniff ${seconds(loaded.sniff)}); the last ${seconds(loaded.total)}; ${loaded.chunks.length} chunks, ${loaded.rows.toLocaleString('en-US')} rows${entry?.rows && loaded.rows !== entry.rows ? ` (THE FILE HAS ${entry.rows.toLocaleString('en-US')})` : ''}`);
           console.log(`    a chunk: p50 ${seconds(quantile(work, 0.5))}, p95 ${seconds(quantile(work, 0.95))}, the longest ${seconds(Math.max(...work))} (chunk ${work.indexOf(Math.max(...work))}, DuckDB at ${mib(loaded.chunks[Math.max(0, work.indexOf(Math.max(...work)) - 1)]?.memory ?? 0)}); of 8 MiB (${full.length}): p50 ${full.length ? seconds(quantile(full.map((c) => c.create), 0.5)) : 'none'}; ${rate(later).toFixed(0)} MiB/s in DuckDB; its end found in ${seconds(loaded.chunks.reduce((sum, c) => sum + c.cut, 0))} over the file, registered in ${seconds(loaded.chunks.reduce((sum, c) => sum + c.register, 0))}`);
           console.log(`    DuckDB holds ${mib(loaded.memory)} at the end (${mib(start)} before), ${mib(loaded.peak)} at its highest: ${((loaded.memory - start) / read).toFixed(2)} of the bytes read; its tables ${mib(loaded.tables)}; ${mib(loaded.dropped)} once dropped${loaded.heap === null ? '' : `; the page's heap ${mib(loaded.heap)}`}`);
-          if (loaded.stopped !== null) console.log(`    STOPPED AT THE BUDGET (${mib(BUDGET)}) after ${(loaded.stopped / 1e9).toFixed(2)} GB of the file, ${seconds(loaded.total)} in`);
+          if (loaded.stopped !== null) console.log(`    STOPPED AT ITS LIMIT (${mib(LOAD_LIMIT)}) after ${(loaded.stopped / 1e9).toFixed(2)} GB of the file, ${seconds(loaded.total)} in`);
           if (checkpoint) console.log(`    a CHECKPOINT every ${checkpoint} chunk${checkpoint === 1 ? '' : 's'}: ${seconds(loaded.chunks.reduce((sum, c) => sum + c.checkpoint, 0))} in all, the longest ${seconds(Math.max(...loaded.chunks.map((c) => c.checkpoint)))}`);
           console.log(`    columns: ${shorten(loaded.columns, 500)}${loaded.widened.length ? `; widened to text: ${loaded.widened.join(', ')}` : ''}`);
         } finally {
@@ -427,7 +427,7 @@ try {
         const { context, page } = await fresh(browser, proxy);
         try {
           await hand(page, path);
-          const keys = await page.evaluate(keysInPage, { memorySql: MEMORY_SQL });
+          const keys = await page.evaluate(keysInPage, { memorySql: HELD_SQL });
           record({ pass: 'keys', browser: name, file: fileName, bytes, ...keys });
           console.log(`  ${fileName}, read whole for its keys before any chunk:`);
           for (const way of keys.ways) console.log(`    ${seconds(way.ms).padStart(8)}  ${mib(way.memory).padStart(9)} held after  ${way.label}: ${shorten(way.answer, 400)}`);

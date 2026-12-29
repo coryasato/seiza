@@ -13,7 +13,7 @@ use std::collections::VecDeque;
 
 use gpui_kit::*;
 
-use super::{About, Load, Notice, Workbench, refusal_words};
+use super::{About, Load, Notice, Workbench};
 use crate::filter::{Filters, SortView};
 use crate::log::Building;
 use crate::rows::{Effect, Event, JobId, Machine, Over, Rows, RowsFrom};
@@ -326,7 +326,7 @@ impl Workbench {
                         refused.message
                     ));
                     self.rows_notice(
-                        format!("Couldn't sort: {}.", refusal_words(&refused.message)),
+                        format!("Couldn't sort: {}.", refused.message.trim_end_matches('.')),
                         Some(view),
                     );
                     self.arrow_pressed(&table, table.read(cx).sort().first().copied(), false, cx);
@@ -479,7 +479,7 @@ impl Workbench {
                 .err()
                 .or_else(|| source.busy().filter(|_| !next.filters().is_empty()));
             if let Some(why) = refused {
-                return Some(format!("Couldn't filter: {}.", refusal_words(&why)));
+                return Some(format!("Couldn't filter: {}.", why.trim_end_matches('.')));
             }
         }
         if next.sort() != now.sort() && next.sort().is_some() {
@@ -499,7 +499,7 @@ impl Workbench {
                         .flatten()
                 });
             if let Some(why) = refused {
-                return Some(format!("Couldn't sort: {}.", refusal_words(&why)));
+                return Some(format!("Couldn't sort: {}.", why.trim_end_matches('.')));
             }
         }
         None
@@ -538,7 +538,7 @@ impl Workbench {
         let built = match built {
             Ok(built) => built,
             Err(why) => {
-                let why = refusal_words(&why);
+                let why = why.trim_end_matches('.').to_owned();
                 return self.rows_event(view, Event::Failed { job, why }, cx);
             }
         };
@@ -615,7 +615,7 @@ impl Workbench {
             }),
             Err(why) => rows.index_failed(job).then(|| Event::Failed {
                 job,
-                why: refusal_words(&why),
+                why: why.trim_end_matches('.').to_owned(),
             }),
         };
         if let Some(event) = event {
@@ -656,7 +656,7 @@ impl Workbench {
             None => Err("There's no such column".to_owned()),
         };
         if let Err(why) = started {
-            let why = refusal_words(&why);
+            let why = why.trim_end_matches('.').to_owned();
             self.rows_event(view, Event::Failed { job, why }, cx);
         }
     }
@@ -682,7 +682,7 @@ impl Workbench {
             Ok(()) => Event::CopyIn { job },
             Err(why) => Event::Failed {
                 job,
-                why: refusal_words(&why),
+                why: why.trim_end_matches('.').to_owned(),
             },
         };
         self.rows_event(view, event, cx);

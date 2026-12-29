@@ -18,7 +18,7 @@
 //     before any checkpoint but the app's), at each reading once its view
 //     has no task, and `CHECKPOINT tycho_view` runs; on ×3, the in-memory
 //     tables no more than the views' tables (a copy 160 MiB, another 16).
-// I5. No refusal but the budget's own, in Tycho's words: none in DuckDB's
+// I5. No refusal but an admission's own, in Tycho's words: none in DuckDB's
 //     words in a notice or the log, no page or console error, and DuckDB's
 //     counted memory never past the peak's line (polled every 250 ms).
 // I6. Every copy and index has a size, said once.

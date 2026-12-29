@@ -157,16 +157,6 @@ impl Workbench {
         };
         // Every group's rows read through their grouping's condition.
         let condition = |reads: &mut Vec<String>| reads.extend(condition_reads(controller));
-        // A filter's index that stores no rows with DuckDB past half its
-        // budget is counted again, its columns read a second time
-        // (`FilterJob`): counted where the last reading is past half.
-        let recount = |reads: Vec<String>| {
-            if self.memory_past_half() {
-                vec![reads.clone(), reads]
-            } else {
-                vec![reads]
-            }
-        };
         // Each query's columns: a pivot reads its keys and spread for
         // its values first (`Grouping::across_values_sql`), then every
         // column again as it builds.
@@ -175,12 +165,12 @@ impl Workbench {
             (Kind::Filter, _) if self.reads_file(view, cx) => {
                 let mut reads = owned(controller.filters().columns());
                 condition(&mut reads);
-                (Step::Filter, Some(recount(reads)))
+                (Step::Filter, Some(vec![reads]))
             }
             (Kind::AllRows, _) => {
                 let mut reads = Vec::new();
                 condition(&mut reads);
-                (Step::Filter, Some(recount(reads)))
+                (Step::Filter, Some(vec![reads]))
             }
             (
                 Kind::Group,

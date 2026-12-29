@@ -141,8 +141,16 @@ fn a_files_columns_never_share_a_name_of_tychos_own() {
     );
 }
 
-/// Each as DuckDB said it (native, its memory limit lowered), but the
-/// commit's, whose words are DuckDB-Wasm's.
+/// DuckDB-Wasm's words (2.0.1, its limit and its spill's cap lowered) as a
+/// checkpoint ends its database, and of every statement over it since, each
+/// before why: no room under the limit, or under the cap.
+const ENDED_BY_CHECKPOINT: &str = "IO Error: Checkpoint failed for database \"tycho_csv\". The database has been invalidated. Original error: ";
+const ENDED_SINCE: &str = "IO Error: Database \"tycho_csv\" has been invalidated because checkpointing failed. It is an in-memory database, so its data cannot be recovered. Original error: ";
+const FULL: &str = "could not allocate block of size 256.0 KiB (511.7 MiB/512.0 MiB used)\nDatabase is launched in in-memory mode and no temporary directory is specified.\nUnused blocks cannot be offloaded to disk.";
+const CAP_FULL: &str = "failed to offload data block of size 256.0 KiB (255.8 MiB/256.0 MiB used).\nThis limit was set by the 'max_temp_directory_size' setting.\nBy default, this setting utilizes the available disk space on the drive where the 'temp_directory' is located.";
+
+/// Each as DuckDB said it: DuckDB-Wasm the commit's and those of a database
+/// that ended, the rest native, its memory limit lowered.
 #[test]
 fn memory_running_out_is_told_in_each_way_duckdb_says_it() {
     let advice =
@@ -157,6 +165,12 @@ fn memory_running_out_is_told_in_each_way_duckdb_says_it() {
         ),
         format!("{STOPPED}9,000: Out of Memory Error: {block}. The rows before it are shown."),
         NOT_HELD.to_owned(),
+        format!("{ENDED_BY_CHECKPOINT}{FULL}"),
+        format!("{ENDED_BY_CHECKPOINT}{CAP_FULL}"),
+        format!("{ENDED_SINCE}{FULL}"),
+        format!("{ENDED_SINCE}{CAP_FULL}"),
+        format!("Out of Memory Error: {CAP_FULL}"),
+        lost_note(9_000, &format!("{ENDED_SINCE}{FULL}")),
     ] {
         assert!(out_of_memory(&said), "{said}");
     }
@@ -167,22 +181,21 @@ fn memory_running_out_is_told_in_each_way_duckdb_says_it() {
         "Invalid Input Error: JSON transform error in line 1: Object {\"a\":\"could not allocate block\"} has duplicate key \"a\"",
         "Stopped reading after row 9,000: a line after it holds the key \"Out of Memory Error\" twice. The rows before it are shown.",
         "TransactionContext Error: Cannot CHECKPOINT: there are other write transactions active",
+        "IO Error: No files found that match the pattern \"could not allocate block\"",
+        "IO Error: Database \"tycho_csv\" has been invalidated because checkpointing failed. Original error: a disk's",
     ] {
         assert!(!out_of_memory(said), "{said}");
     }
 }
 
 #[test]
-fn a_chunk_stops_the_load_when_memory_runs_out() {
-    assert_eq!(check_chunk(8 << 20, 70_000, 1 << 30), Ok(()));
-    // Empty but tiny: a trailing blank line.
-    assert_eq!(check_chunk(2, 0, 1 << 30), Ok(()));
-    // Empty with little memory used: a block of comment lines.
-    assert_eq!(check_chunk(8 << 20, 0, 300 << 20), Ok(()));
-    let empty = check_chunk(8 << 20, 0, EMPTY_CHUNK_SUSPECT).unwrap_err();
-    assert!(empty.contains("no rows"), "{empty}");
-    let full = check_chunk(8 << 20, 70_000, MEMORY_BUDGET).unwrap_err();
-    assert!(full.contains("limit for a file it reads in"), "{full}");
+fn a_load_stops_at_its_limit_and_says_which() {
+    assert_eq!(check_held(0), Ok(()));
+    assert_eq!(check_held(LOAD_LIMIT - 1), Ok(()));
+    assert_eq!(
+        check_held(LOAD_LIMIT).unwrap_err(),
+        "the rows so far take 2.0 GiB of DuckDB's memory, Tycho's limit for a file it reads in"
+    );
 }
 
 #[test]
@@ -394,11 +407,11 @@ fn a_loads_end_is_said_in_the_notice_and_the_log() {
         "The file goes on with bytes that aren't gzip. Rows may be missing."
     );
     // An unzipped file's stops too, a colon of their own in why.
-    let full = check_chunk(8 << 20, 0, MEMORY_BUDGET).unwrap_err();
+    let full = check_held(LOAD_LIMIT).unwrap_err();
     for (note, reply) in [
         (
             crate::csv::stopped_words(22_140, &full),
-            "DuckDB stored no rows from the last 8.4 MB it read: it's out of memory. The rows before it are shown.",
+            "The rows so far take 2.0 GiB of DuckDB's memory, Tycho's limit for a file it reads in. The rows before it are shown.",
         ),
         (
             crate::jsonl::stopped_words(22_140, "a line after it isn't JSON", None),
@@ -543,7 +556,7 @@ fn a_loads_end_checkpoints_its_tables_however_it_ends() {
                         Err(why) if made == 2 => Err(EngineError::Engine(why.into())),
                         _ => Ok(created(1)),
                     }
-                } else if sql == MEMORY_SQL {
+                } else if sql == HELD_SQL {
                     Ok(memory(if made == 2 { held as i64 } else { 0 }))
                 } else {
                     Ok(nothing())
@@ -572,9 +585,9 @@ fn a_loads_end_checkpoints_its_tables_however_it_ends() {
     assert_eq!(run(Ok(()), 0, false), once, "read whole");
     // Compacted before it's believed full, and settled after.
     assert_eq!(
-        run(Ok(()), MEMORY_BUDGET + 1, false),
+        run(Ok(()), LOAD_LIMIT + 1, false),
         [CHECKPOINT_SQL, CHECKPOINT_SQL],
-        "at the budget"
+        "at its limit"
     );
     assert_eq!(run(Err(MISREAD), 0, false), once, "a chunk refused");
     assert_eq!(run(Ok(()), 0, true), once, "the visitor's Stop");
@@ -617,7 +630,7 @@ fn one_chunk(
                 checkpoint.clone()?;
                 held = after;
             }
-            Ok(if sql == MEMORY_SQL {
+            Ok(if sql == HELD_SQL {
                 memory(held as i64)
             } else {
                 nothing()
@@ -689,10 +702,25 @@ fn a_load_ends_with_the_memory_its_settled_tables_hold() {
 fn a_last_checkpoint_that_ends_the_database_is_the_loads_end() {
     let run = |error: EngineError| one_chunk(10, 1, (900, 600), Err(error)).end;
     let engine = |message: &str| EngineError::Engine(message.into());
-    let fatal = engine(
-        "FATAL Error: Failed to create checkpoint because of error: Out of Memory Error: failed",
+    let lost = |why: &str| {
+        Some(Err(engine(&format!(
+            "Stopped reading after row 1: {why}, and none of them are kept."
+        ))))
+    };
+    for full in [
+        format!("{ENDED_BY_CHECKPOINT}{FULL}"),
+        format!("{ENDED_BY_CHECKPOINT}{CAP_FULL}"),
+        format!("{ENDED_SINCE}{FULL}"),
+        "FATAL Error: Failed to create checkpoint because of error: Out of Memory Error: failed"
+            .into(),
+    ] {
+        assert_eq!(run(engine(&full)), lost(LOST), "{full}");
+    }
+    // Ended for another cause: DuckDB's first line.
+    assert_eq!(
+        run(engine("FATAL Error: a bug.\nmore")),
+        lost("FATAL Error: a bug")
     );
-    assert_eq!(run(fatal.clone()), Some(Err(fatal)));
     let stopped = EngineError::Stopped("terminated".into());
     assert_eq!(run(stopped.clone()), Some(Err(stopped)));
     // Any other leaves the tables as they were, uncompressed.
@@ -704,60 +732,91 @@ fn a_last_checkpoint_that_ends_the_database_is_the_loads_end() {
     }
 }
 
+/// A chunk of blank lines, however large and however much DuckDB holds.
 #[test]
-fn rows_dropped_at_the_budget_are_told_before_it_is_compacted() {
-    // Compacted, DuckDB holds too little for an empty chunk to be suspect.
-    let load = one_chunk(5000, 0, (MEMORY_BUDGET, 1), Ok(()));
-    let why = load.chunk.unwrap_err().to_string();
-    assert!(why.starts_with("DuckDB stored no rows"), "{why}");
-    assert_eq!(load.sent, 0);
-    // A block of blank lines too small to tell anything by goes on.
-    let load = one_chunk(4096, 0, (MEMORY_BUDGET, 1), Ok(()));
-    assert!(load.chunk.is_ok());
-    assert_eq!(load.sent, 2);
+fn a_chunk_of_no_rows_is_only_that() {
+    let load = one_chunk(5000, 0, (LOAD_LIMIT - 1, 1), Ok(()));
+    assert_eq!(load.chunk.unwrap().rows, 0);
+    assert_eq!((load.end, load.sent), (None, 1));
 }
 
-/// A chunk's bytes are its own, wherever in the file it starts: two of blank
-/// lines, each too small to tell anything by.
+/// The compaction at the limit ends the database: the chunk's own `CREATE`
+/// was taken, and it is no chunk of the file's.
 #[test]
-fn a_later_chunk_of_no_rows_is_judged_by_its_own_bytes() {
+fn a_compaction_at_the_limit_that_ends_the_database_ends_the_load() {
+    let error = EngineError::Engine(format!("{ENDED_BY_CHECKPOINT}{FULL}"));
+    let load = one_chunk(10, 1, (LOAD_LIMIT, 1), Err(error.clone()));
+    // Its first chunk's: the open's failure, in DuckDB's words.
+    assert_eq!((load.chunk, load.sent), (Err(error), 1));
+}
+
+/// A database that ends in the middle of a load, its checkpoint's error
+/// dropped there: heard at the next chunk's `CREATE`, or, with none after
+/// it, at the load's last checkpoint. Its rows aren't said to be kept.
+#[test]
+fn a_database_ended_mid_load_is_heard_and_its_rows_not_said_to_be_kept() {
     use super::testing::{Fake, created, memory, nothing};
 
-    let fake = Fake::new(
-        vec![b'\n'; 8000],
-        Box::new(|sql| {
-            Ok(match sql {
-                _ if sql.starts_with("CREATE") => created(0),
-                MEMORY_SQL => memory(EMPTY_CHUNK_SUSPECT as i64),
-                _ => nothing(),
-            })
-        }),
-    );
-    let first = First {
-        start: 0.0,
-        end: ChunkEnd::At {
-            at: 4000.0,
-            last: false,
-        },
-        file: "tycho/file-1-0".into(),
-    };
-    let mut ingest = Ingest::new(&fake, Counted(0), 1, first);
-    let mut chunks = 0;
-    while let Some(chunk) = now(ingest.next()) {
-        assert_eq!(chunk.unwrap().rows, 0);
-        chunks += 1;
+    for (full, creates) in [(FULL, 1), (CAP_FULL, 1), (FULL, 2)] {
+        let mut made = 0;
+        let fake = Fake::new(
+            b"{\"a\":1}\n{\"a\":2}\n".to_vec(),
+            Box::new(move |sql| {
+                let ended = made == creates;
+                if sql.starts_with("CREATE") && !ended {
+                    made += 1;
+                    return Ok(created(1));
+                }
+                if sql.starts_with("CREATE") || sql == CHECKPOINT_SQL {
+                    return Err(EngineError::Engine(format!("{ENDED_SINCE}{full}")));
+                }
+                Ok(if sql == HELD_SQL {
+                    memory(0)
+                } else {
+                    nothing()
+                })
+            }),
+        );
+        let first = First {
+            start: 0.0,
+            end: ChunkEnd::At {
+                at: 8.0,
+                last: false,
+            },
+            file: "tycho/file-1-0".into(),
+        };
+        let mut ingest = Ingest::new(&fake, Plain, 1, first);
+        for _ in 0..creates {
+            assert!(now(ingest.next()).unwrap().is_ok());
+        }
+        let error = now(ingest.next()).unwrap().unwrap_err();
+        let note = format!(
+            "Stopped reading after row {creates}: DuckDB ran out of memory storing the rows, and none of them are kept."
+        );
+        assert_eq!(error.to_string(), note);
+        // Said whole by either format, and in the log.
+        assert_eq!(crate::csv::stopped_words(creates, &note), note);
+        assert_eq!(crate::jsonl::stopped_note(creates, &note), note);
+        assert_eq!(
+            stop_said(note).reply,
+            "DuckDB ran out of memory storing the rows, and none of them are kept."
+        );
+        assert_eq!(ingest.early(&error), Early::Full);
+        assert_eq!(ingest.met_end(), None);
+        // Nothing is compacted in a database that is gone.
+        let sent = usize::from(creates == 2);
+        assert_eq!(fake.sent_starting("CHECKPOINT").len(), sent);
     }
-    assert_eq!(chunks, 2);
 }
 
-/// Chunks not compressed yet are over the budget and fit once they are: the
+/// Chunks not compressed yet are over the limit and fit once they are: the
 /// load goes on.
 #[test]
-fn a_load_at_its_budget_is_compacted_before_it_is_stopped() {
+fn a_load_at_its_limit_is_compacted_before_it_is_stopped() {
     use super::testing::{Fake, created, memory, nothing};
 
-    for (compressed, whole) in [(1, true), (MEMORY_BUDGET, false)] {
-        let mut held = MEMORY_BUDGET;
+    for (compressed, whole) in [(1, true), (LOAD_LIMIT, false)] {
+        let mut held = LOAD_LIMIT;
         let fake = Fake::new(
             b"{\"a\":1}\n".to_vec(),
             Box::new(move |sql| {
@@ -767,7 +826,7 @@ fn a_load_at_its_budget_is_compacted_before_it_is_stopped() {
                 if sql == CHECKPOINT_SQL {
                     held = compressed;
                 }
-                Ok(if sql == MEMORY_SQL {
+                Ok(if sql == HELD_SQL {
                     memory(held as i64)
                 } else {
                     nothing()

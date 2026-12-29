@@ -154,7 +154,7 @@ pub fn restart_ask(building: Option<(&str, &str)>, slow: Option<(&str, u32)>) ->
 }
 
 /// What "Restart DuckDB" asks where the file isn't read whole yet (still in
-/// its first read, or stopped at the memory budget): it is opened afresh,
+/// its first read, or stopped at the load's limit): it is opened afresh,
 /// as a new open, and what was made of it goes.
 pub fn restart_ask_afresh(file: &str) -> String {
     format!(

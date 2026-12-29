@@ -4,8 +4,8 @@
  * (`docs/DECISIONS.md`, "Scope", 2026-11-29). Drawn from the frame's
  * `holds`, every word and figure the app's (`crate/src/holds.rs`):
  *
- * - **DuckDB's memory:** what's counted against the budget, with a bar,
- *   and what the budget means.
+ * - **DuckDB's memory:** what's held against the peak's line, with a bar,
+ *   and what the line means.
  * - **Views:** every open view, as the views list has them, each with
  *   its tables (a filter's index, a sort's copy, a grouping's groups),
  *   their rows, and their size, or "Nothing built", and Close, with Close

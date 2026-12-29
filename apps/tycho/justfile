@@ -296,8 +296,10 @@ smoke url="http://localhost:5173/" *args:
 # engine refuses and still reads, nothing sent before the lock but the
 # lockdown, a file written through the bridge and nothing left of it, a
 # file dropped before it held until Retry locks it, and a lock whose step
-# answered without taking hold read back and failed. Leaves a profile's
-# temp directory a browser, listed at the end. Against
+# answered without taking hold read back and failed; what the spill lets a
+# locked query write, and rows spilled and read back with nothing left in
+# the origin's storage. Leaves two profiles' temp directories a browser,
+# listed at the end. Against
 # the dev server by default; pass the preview's URL for the release build.
 lockdown url="http://localhost:5173/":
     node {{app_dir}}/perf/lockdown.ts {{url}}
@@ -386,11 +388,19 @@ profile url="http://localhost:5173/" *args:
 # by hand (`just tycho drop-files x27.parquet` builds it): filters,
 # groupings, "Show all rows", `duplicates`, and views made, closed, and
 # stopped mid-way; then no table left, no write transaction left open, the
-# memory the budget counts back near its start, and a filter running, its
+# memory an admission counts back near its start, and a filter running, its
 # index compressed. Against the dev server by default; pass the preview's
 # URL for the release build, and another Parquet file's path to read it.
 memory url="http://localhost:5173/" *args:
     node {{app_dir}}/perf/memory.ts {{url}} {{args}}
+
+# What the page says of a grouping that spills, on
+# data/drop/asteroids-x3.parquet (`just tycho drop-files x3.parquet`), by
+# hand, DuckDB's own limit lowered: its haze and its line under Tasks say how
+# much more of the tab's memory it takes, and the meter counts it. Against
+# the preview's release build by default; --only names browsers.
+spill url="http://localhost:4173/" *args:
+    node {{app_dir}}/perf/spill.ts {{url}} {{args}}
 
 # The views list, the notice, the Engine tab, and `duplicates` opening its
 # view at once, in Chromium, Firefox, and WebKit, in the sample: the list's

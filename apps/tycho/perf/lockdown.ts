@@ -6,11 +6,14 @@
 // An init script wraps the app's own bridge (`?bench`'s `__tychoBridge`, the
 // object Rust calls), so every call the app makes is logged with its time,
 // and the check's own queries go to the same engine an agent's or a bug's
-// would. Two runs a browser:
+// would. Five runs a browser:
 //
 // 1. Locked: once `tycho:engine-locked` is set, nothing was registered
 //    before it and every query before it was the lockdown's; each query in
-//    REFUSED fails; the sample, a dropped Parquet file, and a dropped CSV open
+//    REFUSED fails, and what ALLOWED writes to the spill's directory is taken
+//    (the one place outside the directory a locked query may write: memory
+//    of DuckDB's worker, off no disk); DuckDB's own limit is the crate's
+//    copy of it, and the spill's cap the crate's; the sample, a dropped Parquet file, and a dropped CSV open
 //    through the app (`BROWSER_FILEREADER` handles); SUMMARIZE,
 //    `parquet_metadata`, a file registered again under a new name (and
 //    once more, the read counter of the app's own registration moving as
@@ -56,6 +59,9 @@
 //    warm-up, but no Parquet load), locks it, and opens the file, the JSON
 //    functions answering. The locked run also reads the JSON extension
 //    answering under the lock.
+// 5. Spilled: DuckDB's limit lowered to 256 MiB ahead of the lock, and
+//    512 MiB of rows stored: DuckDB spills, every row is read back, and the
+//    origin's storage gains no file. On a profile on disk, as the first.
 //
 // Against the dev server by default (`just tycho dev`); pass the preview's
 // URL for the release build.
@@ -129,6 +135,16 @@ function answer(origin: string, request: IncomingMessage, response: ServerRespon
 const hosts = [createServer((q, r) => answer(SECOND, q, r)), createServer((q, r) => answer(THIRD, q, r))];
 await Promise.all(hosts.map((server, at) => new Promise<void>((resolve) => server.listen(PORT + at, 'localhost', resolve))));
 
+/** A figure of `crate/src/peak.rs`, in MiB. */
+function figure(name: 'DUCKDB_LIMIT' | 'SPILL_CAP'): number {
+  const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../crate/src/peak.rs'), 'utf8');
+  const mib = Number(source.match(new RegExp(`pub const ${name}: u64 = (\\d+) \\* MIB;`))?.[1]);
+  if (!mib) throw new Error(`couldn't read ${name} from crate/src/peak.rs`);
+  return mib;
+}
+/** MiB as DuckDB writes a setting's size: GiB, cut to a tenth. */
+const asSetting = (mib: number) => `${(Math.floor((mib / 1024) * 10) / 10).toFixed(1)} GiB`;
+
 /** What the engine may be sent before the lock: its start and Tycho's lockdown. */
 const BEFORE_LOCK = [
   'SELECT 42 AS x',
@@ -136,6 +152,8 @@ const BEFORE_LOCK = [
   'SET GLOBAL parquet_metadata_cache = true',
   'LOAD json',
   'SET GLOBAL parquet_prefetch_column_gap = 0',
+  "SET GLOBAL temp_directory = 'js_buffer://tmp'",
+  `SET GLOBAL max_temp_directory_size = '${figure('SPILL_CAP')}MiB'`,
   "ATTACH IF NOT EXISTS ':memory:' AS tycho_csv (COMPRESS)",
   "ATTACH IF NOT EXISTS ':memory:' AS tycho_view (COMPRESS)",
   "SET allowed_directories = ['tycho/']",
@@ -164,6 +182,20 @@ const REFUSED = [
   { what: 'SET external access', sql: 'SET enable_external_access = true' },
   { what: 'SET the lock', sql: 'SET lock_configuration = false' },
   { what: 'RESET', sql: 'RESET allowed_directories' },
+  { what: 'COPY to a buffer outside the spill', sql: "COPY (SELECT 1 AS x) TO 'js_buffer://other/out.csv'" },
+  { what: 'COPY out of the spill', sql: "COPY (SELECT 1 AS x) TO 'js_buffer://tmp/../out.csv'" },
+  { what: 'ATTACH a buffer outside the spill', sql: "ATTACH 'js_buffer://other/a.db' AS other" },
+  { what: 'SET the spill', sql: "SET temp_directory = 'tycho/tmp'" },
+  { what: 'SET the spill off', sql: "SET GLOBAL temp_directory = ''" },
+  { what: "SET the spill's cap", sql: "SET GLOBAL max_temp_directory_size = '8GiB'" },
+  { what: 'RESET the spill', sql: 'RESET temp_directory' },
+];
+/** What the spill lets a locked query write: buffers of DuckDB's worker,
+ *  under its own directory. Judged, so a change of it is seen. */
+const ALLOWED = [
+  { what: "COPY to the spill's directory", sql: "COPY (SELECT 1 AS x) TO 'js_buffer://tmp/lockdown.csv'" },
+  { what: "ATTACH in the spill's directory", sql: "ATTACH 'js_buffer://tmp/lockdown.db' AS spilled" },
+  { what: 'DETACH it', sql: 'DETACH spilled' },
 ];
 
 interface Call {
@@ -197,7 +229,8 @@ type CheckGlobal = {
   __tychoDropInput?: HTMLInputElement;
 };
 
-/** Wraps the bridge as `main.ts` sets it: logs every call; fails `LOAD
+/** Wraps the bridge as `main.ts` sets it: logs every call; lowers DuckDB's
+ *  limit to 256 MiB ahead of the lockdown's directory (`low`); fails `LOAD
  *  parquet` 2 s late while `__lockFailLoad` is set (`fault` `load`), and
  *  sends `SELECT 1` for `SET lock_configuration = true` while
  *  `__lockLoose` is (`loose`). */
@@ -215,6 +248,7 @@ function wrapBridge(fault: Fault): void {
       given.query = async (...args) => {
         const [sql] = args;
         g.__lockCalls!.push({ at: performance.now(), kind: 'query', what: sql });
+        if (fault === 'low' && sql.startsWith('SET allowed_directories')) await query.call(given, "SET GLOBAL memory_limit = '256MiB'", 899_999);
         if (sql === 'LOAD parquet' && g.__lockFailLoad) {
           // wait: fixed, a failure made late on purpose
           await new Promise((resolve) => setTimeout(resolve, 2000));
@@ -750,6 +784,25 @@ async function lockedRun(page: Page, csv: string): Promise<{ outcomes: Outcome[]
     const result = await query(page, sql.replaceAll('ORIGIN', origin));
     outcomes.push({ what: `refused: ${what}`, ok: !result.ok, detail: result.ok ? 'it ran' : result.error!.split('\n')[0]! });
   }
+  for (const { what, sql } of ALLOWED) {
+    const result = await query(page, sql);
+    outcomes.push({ what: `allowed: ${what}`, ok: result.ok, detail: result.error?.split('\n')[0] ?? 'it ran' });
+  }
+  const directories = await scalar(page, "SELECT current_setting('allowed_directories')");
+  outcomes.push({
+    what: "the directory and the spill's are all a locked query reaches",
+    ok: (directories.value ?? '').replace(/[[\]' ]/g, '').split(',').sort().join() === 'js_buffer://tmp/,tycho/',
+    detail: directories.error ?? `${directories.value}`,
+  });
+  // DuckDB says each to a tenth of a GiB: the crate's copy is held that far.
+  const limit = await scalar(page, "SELECT current_setting('memory_limit')");
+  outcomes.push({
+    what: "DuckDB's limit is the crate's copy of it",
+    ok: Math.floor(parseFloat(limit.value ?? '') * 1024) === figure('DUCKDB_LIMIT') && /GiB$/.test(limit.value ?? ''),
+    detail: limit.error ?? `${limit.value}, the crate's ${figure('DUCKDB_LIMIT')} MiB`,
+  });
+  const cap = await scalar(page, "SELECT current_setting('max_temp_directory_size')");
+  outcomes.push({ what: "the spill's cap is the crate's", ok: cap.value === asSetting(figure('SPILL_CAP')), detail: cap.error ?? `${cap.value}, the crate's ${figure('SPILL_CAP')} MiB` });
   // Still locked, and still answering, after every refusal.
   const still = await scalar(page, "SELECT current_setting('enable_external_access')");
   outcomes.push({ what: 'still locked after the refusals', ok: still.value === 'false', detail: still.error ?? `enable_external_access = ${still.value}` });
@@ -975,6 +1028,44 @@ async function missingRun(page: Page, csv: string, missing: { now: boolean; aske
   return outcomes;
 }
 
+/** Every file of the origin's private file system, its path and its bytes.
+ *  WebKit keeps an origin's storage across profiles, so another run's files
+ *  may be there: a run compares what it found with what it leaves. */
+const stored = (page: Page): Promise<string[]> =>
+  page.evaluate(async () => {
+    type Folder = FileSystemDirectoryHandle & { entries(): AsyncIterable<[string, FileSystemHandle]> };
+    const found: string[] = [];
+    const walk = async (folder: Folder, path: string): Promise<void> => {
+      for await (const [name, handle] of folder.entries()) {
+        if (handle.kind === 'directory') await walk(handle as Folder, `${path}${name}/`);
+        else found.push(`${path}${name} ${(await (handle as FileSystemFileHandle).getFile()).size}`);
+      }
+    };
+    await walk((await navigator.storage.getDirectory()) as Folder, '');
+    return found.sort();
+  });
+
+/** DuckDB spilling, under a limit lowered ahead of the lock (`wrapBridge`):
+ *  more stored than it allows, every row read back, and nothing more in
+ *  the origin's storage. */
+async function spilledRun(page: Page): Promise<Outcome[]> {
+  await waitMark(page, LOCKED_MARK);
+  const before = await stored(page);
+  // 8 M random doubles, 64 MiB a table: nothing to compress.
+  for (let at = 0; at < 8; at++) {
+    const made = await query(page, `CREATE TABLE tycho_view.lockdown_${at} AS SELECT random() + ${at} AS x FROM range(8388608)`);
+    if (!made.ok) return [{ what: 'more stored than the lowered limit allows', ok: false, detail: made.error!.split('\n')[0]! }];
+  }
+  const spilled = await scalar(page, "SELECT sum(temporary_storage_bytes) // 1048576 FROM duckdb_memory()");
+  const whole = await scalar(page, `SELECT ${Array.from({ length: 8 }, (_, at) => `(SELECT count(*) FILTER (WHERE x >= ${at} AND x < ${at + 1}) FROM tycho_view.lockdown_${at})`).join(' + ')}`);
+  const after = await stored(page);
+  return [
+    { what: 'DuckDB spills what its lowered limit leaves no room for', ok: Number(spilled.value) > 128, detail: spilled.error ?? `${spilled.value} MiB spilled of 512` },
+    { what: 'every spilled row is read back', ok: whole.value === String(8 * 8_388_608), detail: whole.error ?? `${whole.value} rows` },
+    { what: "the origin's storage gains nothing", ok: after.join() === before.join(), detail: `${before.length} file(s) before${before.length ? ` (${before.join(', ')})` : ''}, ${after.length} after${after.length ? ` (${after.join(', ')})` : ''}` },
+  ];
+}
+
 /** The page's origin for the missing run: every request passed on to the
  *  app's server, but the JSON extension's while `missing.now`, a 404, as a
  *  server without the file answers (the engine's rule 7). */
@@ -999,7 +1090,7 @@ async function missingProxy(port: number): Promise<{ origin: string; missing: { 
   return { origin: `http://localhost:${port}`, missing, close: () => server.close() };
 }
 
-type Fault = 'none' | 'load' | 'loose';
+type Fault = 'none' | 'load' | 'loose' | 'low';
 
 const ENGINES: { name: string; type: BrowserType; launch: LaunchOptions }[] = [
   { name: 'chromium', type: chromium, launch: {} },
@@ -1075,6 +1166,9 @@ for (const { name, type, launch } of ENGINES) {
     const looseErrors = await inBrowser(type, launch, 'loose', false, false, async (page) => {
       (await looseRun(page, csv)).forEach((outcome) => print(name, 'loose', outcome));
     });
+    const spilledErrors = await inBrowser(type, launch, 'low', true, false, async (page) => {
+      (await spilledRun(page)).forEach((outcome) => print(name, 'spilled', outcome));
+    });
     const proxy = await missingProxy(PORT + 2);
     let missingErrors: string[] = [];
     try {
@@ -1092,7 +1186,7 @@ for (const { name, type, launch } of ENGINES) {
     } finally {
       proxy.close();
     }
-    for (const error of [...lockedErrors, ...heldErrors, ...looseErrors, ...missingErrors]) print(name, 'page', { what: 'no page error', ok: false, detail: error });
+    for (const error of [...lockedErrors, ...heldErrors, ...looseErrors, ...spilledErrors, ...missingErrors]) print(name, 'page', { what: 'no page error', ok: false, detail: error });
   } catch (error) {
     print(name, 'run', { what: 'the run finished', ok: false, detail: error instanceof Error ? error.message.split('\n')[0]! : String(error) });
   }

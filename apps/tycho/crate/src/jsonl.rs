@@ -1029,7 +1029,10 @@ pub fn stopped_words(rows: u64, why: &str, way_on: Option<&str>) -> String {
     let rows = crate::dataset::format_count(rows);
     match way_on {
         Some(way_on) => format!("Stopped reading after row {rows}: {why}. {way_on}"),
-        None => format!("Stopped reading after row {rows}: {why}. The rows before it are shown."),
+        None => format!(
+            "Stopped reading after row {rows}: {why}. {}",
+            crate::chunked::SHOWN
+        ),
     }
 }
 
@@ -1055,7 +1058,7 @@ pub fn first_failed(name: &str, message: &str) -> FirstFailed {
 /// The file's note for a load that stopped after `rows` rows with
 /// `message`: the reader's own words where it stopped the read
 /// ([`Refused::stopped`], [`LateStop::stopped`]), else the load's reason
-/// (the memory budget's, a part that couldn't be read) in them.
+/// (its limit's, a part that couldn't be read) in them.
 pub fn stopped_note(rows: u64, message: &str) -> String {
     if message.starts_with(crate::chunked::STOPPED) {
         message.to_owned()

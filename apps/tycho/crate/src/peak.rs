@@ -4,10 +4,11 @@
 //! copy, a filter's index, a grouping, `duplicates`, "Show all rows") is
 //! admitted at its turn in the one queue (`crate::task`): what DuckDB holds
 //! then, plus the build's estimated peak, must fit under [`PEAK_LINE`], or
-//! it's refused in these words. Two lines, decided with the owner: Tycho's
-//! budget (`crate::chunked::MEMORY_BUDGET`, 1,536 MiB) caps what's kept, the
-//! meter's figure; the peak's line is DuckDB's own limit less room for page
-//! reads, since a build's peak passes once it commits.
+//! it's refused in these words. It is the one line a build meets, and the
+//! meter counts to it: what views build has no cap of its own, and a file's
+//! rows have theirs as they load (`crate::chunked::LOAD_LIMIT`). What a build
+//! takes past its estimate goes to the spill (`crate::engine::SPILL_SQL`),
+//! which counts as held (`crate::holds`).
 //!
 //! Each estimate is measured (`perf/peaks.ts`, polled every 250 ms): a
 //! sort's copy peaks at about 2.1–2.3 times its rows' width as read here
@@ -26,14 +27,20 @@ use crate::dataset::format_count;
 
 const MIB: u64 = 1 << 20;
 
-/// DuckDB-Wasm's memory limit, as it says it ("3.1 GiB", its default: past
-/// it a query fails with "Out of Memory Error").
+/// DuckDB-Wasm's memory limit, its default: past it, what a query holds is
+/// spilled, up to [`SPILL_CAP`]. DuckDB says it to a tenth of a GiB alone
+/// ("3.1 GiB"), so it's written here as that, and `perf/lockdown.ts` holds it
+/// to what DuckDB says.
 pub const DUCKDB_LIMIT: u64 = 3174 * MIB;
 
 /// Held plus a build's estimated peak must fit under it: DuckDB's limit
 /// less room for the page reads, finds, and profiles that run beside a
 /// build.
 pub const PEAK_LINE: u64 = DUCKDB_LIMIT - 256 * MIB;
+
+/// The most the spill's buffers may take of the tab's memory: with DuckDB's
+/// heap, at most about 6 GiB (`docs/DECISIONS.md`, "Scope", 2026-12-29).
+pub const SPILL_CAP: u64 = 1792 * MIB;
 
 /// The line a build is admitted under: [`PEAK_LINE`], or with `?bench` a
 /// `?peak_line_mib=` from the URL, which a check lowers to see a build
@@ -182,9 +189,12 @@ const PARQUET_ITEM: u64 = 14;
 const JSONL_LINES: u64 = 2048;
 const JSONL_HELD: u64 = 12;
 
-/// The words a refusal for memory ends with, which the notice's "What it
-/// holds" goes with.
-pub const FREE_SOME: &str = "Close a view to free some memory.";
+/// What a refusal for memory ends with where a view holds something.
+const FREE_SOME: &str = "Close a view to free some memory.";
+
+/// The words every refusal for memory has, and no other, which the notice's
+/// "What it holds" goes with.
+pub const WHILE_IT_BUILDS: &str = "of DuckDB's memory while it builds";
 
 /// What a row holds in DuckDB's memory, on average: its bytes, and how many
 /// values its lists hold (`crate::export::width`).
@@ -487,12 +497,15 @@ pub fn copied_row(columns: &[ColumnInfo], text: u64, varying: u64) -> u64 {
 /// Why a build whose peak is `estimate` can't start with `held` counted,
 /// or none if it fits under [`PEAK_LINE`]. Said after "Couldn't sort:"
 /// and its kin.
+#[cfg(test)]
 pub fn refusal(held: u64, estimate: u64) -> Option<String> {
-    refusal_under(PEAK_LINE, held, estimate)
+    refusal_under(PEAK_LINE, held, estimate, true)
 }
 
-/// [`refusal`] under `line` in place of [`PEAK_LINE`].
-pub fn refusal_under(line: u64, held: u64, estimate: u64) -> Option<String> {
+/// Why a build that needs `estimate` beside `held` doesn't start under
+/// `line`, or none if it does. `closing` some view would free some of it:
+/// one holds something.
+pub fn refusal_under(line: u64, held: u64, estimate: u64, closing: bool) -> Option<String> {
     if held.saturating_add(estimate) <= line {
         return None;
     }
@@ -502,10 +515,24 @@ pub fn refusal_under(line: u64, held: u64, estimate: u64) -> Option<String> {
     } else {
         format!("{} is free", mib(free))
     };
-    Some(format!(
-        "it needs about {} of DuckDB's memory while it builds, and {free}. {FREE_SOME}",
+    let why = format!(
+        "it needs about {} {WHILE_IT_BUILDS}, and {free}",
         mib(estimate)
-    ))
+    );
+    Some(if closing {
+        format!("{why}. {FREE_SOME}")
+    } else {
+        why
+    })
+}
+
+/// Why a build that needs `estimate` doesn't start where what DuckDB holds
+/// couldn't be read: nothing else would stop one that doesn't fit.
+pub fn unread(estimate: u64) -> String {
+    format!(
+        "it needs about {} {WHILE_IT_BUILDS}, and what is free couldn't be read",
+        mib(estimate)
+    )
 }
 
 /// What DuckDB-Wasm's read-ahead holds once its worker has registered a
@@ -534,6 +561,14 @@ fn mib(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_figures_are_the_ones_decided() {
+        assert_eq!(PEAK_LINE, 2918 * MIB);
+        assert_eq!(SPILL_CAP, 1792 * MIB);
+        // A file at its limit leaves a filter's index of 40 M rows its room.
+        assert_eq!(refusal(crate::chunked::LOAD_LIMIT, 870 * MIB), None);
+    }
 
     #[test]
     fn a_checks_line_only_lowers_the_peaks_line() {
@@ -1053,6 +1088,17 @@ mod tests {
             Some(
                 "it needs about 2,041 MiB of DuckDB's memory while it builds, and 2,012 MiB is free. Close a view to free some memory."
             )
+        );
+        // No view holds anything: closing one would free nothing.
+        assert_eq!(
+            refusal_under(PEAK_LINE, 906 * MIB, sort, false).as_deref(),
+            Some(
+                "it needs about 2,041 MiB of DuckDB's memory while it builds, and 2,012 MiB is free"
+            )
+        );
+        assert_eq!(
+            unread(sort),
+            "it needs about 2,041 MiB of DuckDB's memory while it builds, and what is free couldn't be read"
         );
         assert_eq!(
             refusal(PEAK_LINE, sort).as_deref(),

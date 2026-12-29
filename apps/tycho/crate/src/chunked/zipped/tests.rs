@@ -18,8 +18,9 @@ use serde_json::Value as Json;
 
 use super::*;
 use crate::chunked::testing::{Fake, Oracle, created, ints, memory, nothing, now};
-use crate::chunked::{Chunk, Early, First, Ingest, MEMORY_SQL, Reader, Widening};
+use crate::chunked::{Chunk, Early, First, Ingest, Reader, Widening};
 use crate::gzip::testing::{lines, member, trailer};
+use crate::holds::HELD_SQL;
 use crate::read::Corrections;
 use crate::read::testing::{result, sniffed, strings};
 use crate::{csv, jsonl};
@@ -34,7 +35,7 @@ fn refused(message: String) -> Answer {
 
 /// Reads `bytes` as JSON lines: what a load's statements ask of them.
 fn json_duckdb(sql: &str, bytes: &[u8]) -> Answer {
-    if sql == MEMORY_SQL {
+    if sql == HELD_SQL {
         return Ok(memory(64 << 20));
     }
     // A test's lines repeat: each is parsed once.
@@ -142,7 +143,7 @@ fn json_duckdb(sql: &str, bytes: &[u8]) -> Answer {
 /// Reads `bytes` as a CSV, a line a record, no quote read: its first line
 /// the names, a column of whole numbers by its first row.
 fn csv_duckdb(sql: &str, bytes: &[u8]) -> Answer {
-    if sql == MEMORY_SQL {
+    if sql == HELD_SQL {
         return Ok(memory(64 << 20));
     }
     if sql.contains("FROM sniff_csv(") && std::str::from_utf8(bytes).is_err() {
@@ -962,7 +963,7 @@ fn a_load_that_is_stopped_or_given_up_leaves_no_name() {
     assert!(fake.names.borrow().is_empty());
 }
 
-/// A load the memory budget stops hasn't stopped at the cut, though its
+/// A load its limit stops hasn't stopped at the cut, though its
 /// scan has met it.
 #[test]
 fn a_load_out_of_memory_did_not_stop_at_the_cut() {
@@ -970,7 +971,7 @@ fn a_load_out_of_memory_did_not_stop_at_the_cut() {
     text.push(b'\n');
     let file = [member(&text), b"left over".to_vec()].concat();
     let full: Oracle = |sql, bytes| match sql {
-        MEMORY_SQL => Ok(memory(2 << 30)),
+        HELD_SQL => Ok(memory(2 << 30)),
         _ => json_duckdb(sql, bytes),
     };
     let fake = Fake::reading(file, full);
@@ -988,12 +989,12 @@ fn a_load_out_of_memory_did_not_stop_at_the_cut() {
 /// file isn't one read as far as it can be.
 #[test]
 fn a_load_whose_rows_were_lost_did_not_stop_at_the_cut() {
-    const FATAL: &str = "FATAL Error: Failed to create checkpoint because of error: Out of Memory Error: could not allocate block";
+    const ENDED: &str = "IO Error: Checkpoint failed for database \"tycho_csv\". The database has been invalidated. Original error: could not allocate block of size 256.0 KiB (511.7 MiB/512.0 MiB used)";
     let (mut text, _) = records(&As::Lines, 40);
     text.push(b'\n');
     let file = [member(&text), b"left over".to_vec()].concat();
     let ending: Oracle = |sql, bytes| match sql {
-        crate::chunked::CHECKPOINT_SQL => Err(EngineError::Engine(FATAL.into())),
+        crate::chunked::CHECKPOINT_SQL => Err(EngineError::Engine(ENDED.into())),
         _ => json_duckdb(sql, bytes),
     };
     let fake = Fake::reading(file, ending);
@@ -1005,7 +1006,8 @@ fn a_load_whose_rows_were_lost_did_not_stop_at_the_cut() {
             break error;
         }
     };
-    assert_eq!(error, EngineError::Engine(FATAL.into()));
+    let note = error.to_string();
+    assert!(note.ends_with("and none of them are kept."), "{note}");
     assert!(ingest.cut().is_some());
     assert_eq!(ingest.met_end(), None);
     assert_eq!(ingest.early(&error), Early::Full);

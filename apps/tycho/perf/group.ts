@@ -1150,7 +1150,7 @@ async function refusedPivot(page: Page, _browser: string, check: Check): Promise
   await page.waitForSelector('#views', { state: 'visible', timeout: STEP });
   await command(page, 'group country across orbit');
   await showing(page, 'by country across orbit');
-  await failedCount(page, check, 'a pivot', "Groups couldn't be made");
+  await failedCount(page, check, 'a pivot', "Groups couldn't be made", false);
 }
 
 /** `--only firefox,webkit`: those browsers alone. Any other flag is refused. */
@@ -1174,13 +1174,14 @@ const ENGINES = [
 ].filter((engine) => !only || only.includes(engine.name)) as { name: string; type: BrowserType }[];
 
 /** A view refused at its admission (`crate/src/peak.rs`' words), its error
- *  on its row in the list, and its count saying it couldn't be made. */
-async function failedCount(page: Page, check: Check, what: string, words: string): Promise<void> {
+ *  on its row in the list, and its count saying it couldn't be made. It
+ *  says to close a view only where one holds something (`held`). */
+async function failedCount(page: Page, check: Check, what: string, words: string, held: boolean): Promise<void> {
   const failed = await until(page, shown, (view) => view.error !== null).catch(() => null);
   const count = await until(page, (page) => text(page, '#toolbar [data-count]'), (text) => text === words).catch(() => null);
   check(
     `${what} refused at its admission says its count couldn't be made`,
-    !!failed?.error && /needs about [\d,]+ MiB of DuckDB's memory while it builds/.test(failed.error) && count === words,
+    !!failed?.error && /needs about [\d,]+ MiB of DuckDB's memory while it builds/.test(failed.error) && /Close a view to free some/.test(failed.error) === held && count === words,
     `"${failed?.name}": ${failed?.error ?? 'no error'}; the count "${count ?? (await text(page, '#toolbar [data-count]'))}"`,
   );
   // No rows to sort: no header draws an arrow, so no press does nothing.
@@ -1198,7 +1199,7 @@ async function refusedGroup(page: Page, _browser: string, check: Check): Promise
   await page.waitForSelector('#views', { state: 'visible', timeout: STEP });
   await command(page, 'group orbit');
   await showing(page, 'by orbit');
-  await failedCount(page, check, 'a grouping', "Groups couldn't be made");
+  await failedCount(page, check, 'a grouping', "Groups couldn't be made", false);
 }
 
 /** Under the peak's line lowered to 96 MiB: a grouping fits, its "Show all
@@ -1214,7 +1215,7 @@ async function refusedRows(page: Page, _browser: string, check: Check): Promise<
   await idle(page);
   await page.click('#toolbar [data-action-show-all]');
   await showing(page, 'rows of by orbit');
-  await failedCount(page, check, '"Show all rows"', "Rows couldn't be made");
+  await failedCount(page, check, '"Show all rows"', "Rows couldn't be made", true);
 }
 
 /** A page with its errors collected, run through `drive`. */

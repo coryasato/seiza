@@ -501,7 +501,7 @@ function ListMenu({ views }: { views: ViewFacts[] }) {
 }
 
 /** DuckDB's memory at the foot's right end (Review 1): a thin bar and the
- *  total against the budget, opening the Engine tab, where the rest is. */
+ *  total against the peak's line, opening the Engine tab, where the rest is. */
 function MemoryTotal({ state, pressed }: { state: FrameState; pressed?: () => void }) {
   const { memory } = state.holds;
   if (!memory) return null;

@@ -331,7 +331,9 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         // The engine stopped under it: the rows forget their totals.
-        if matches!(outcome, Err(Totaled::Failed(_))) && self.engine_went_down(cx) {
+        if matches!(outcome, Err(Totaled::Failed(_) | Totaled::Refused(_)))
+            && self.engine_went_down(cx)
+        {
             return;
         }
         // One the visitor stopped says nothing of how it ended: its cells
@@ -348,7 +350,7 @@ impl Workbench {
             Err(Totaled::Stopped) => Event::RowsStopped { asked },
             Err(Totaled::Refused(why)) => {
                 if latest {
-                    let why = super::refusal_words(&why);
+                    let why = why.trim_end_matches('.').to_owned();
                     self.rows_notice(format!("Couldn't read the totals: {why}."), Some(view));
                 }
                 Event::RowsRefused { asked }

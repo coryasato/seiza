@@ -647,7 +647,7 @@ impl Workbench {
     pub(super) fn file_now(&self) -> recovery::File {
         match &self.load {
             // A CSV still being read, or one whose read stopped partway
-            // (the budget): never read whole, so there is nothing to read
+            // (at its limit): never read whole, so there is nothing to read
             // again as it was. A re-read would stop at another row, its
             // chunks sized by timing, and the views' rows couldn't be had
             // again; it closes, saying why it stopped. A compressed file

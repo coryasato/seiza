@@ -4,7 +4,7 @@
 // Chromium, since it needs the large files (`just tycho drop-files`).
 //
 // Each case in a fresh page (a fresh engine): its file opened, its setup's
-// commands run and settled, then its build's command, the memory the budget
+// commands run and settled, then its build's command, the memory an admission
 // counts and the in-memory tables polled every `--every` ms (500 by
 // default) until it settles. Printed for each: the rows in view, the
 // counted memory before, its peak, the tables' gain once built, the peak
@@ -59,6 +59,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { chromium, type Browser, type Page, type Worker } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
+import { HELD_SQL } from './duckdb-side.ts';
 import { panel } from './panels.ts';
 
 const url = new URL(process.argv.find((arg) => /^https?:/.test(arg)) ?? 'http://localhost:5173/');
@@ -71,23 +72,18 @@ const TIMEOUT = 120_000;
 const LONG = 600_000;
 const MOD = 'ControlOrMeta';
 const MIB = 1 << 20;
-const COUNTED = (() => {
-  const source = readFileSync(join(import.meta.dirname, '../../../engines/duckdb/crate/src/sql.rs'), 'utf8');
-  const sql = source.match(/pub const MEMORY_SQL: &str =\s*"([^"]+)";/)?.[1];
-  if (!sql) throw new Error("couldn't read MEMORY_SQL from the engine's sql.rs");
-  return `coalesce((${sql}), 0)`;
-})();
-// The words every refusal at a build's admission ends with.
-const FREE_SOME = (() => {
+const COUNTED = `coalesce((${HELD_SQL}), 0)`;
+// The words every refusal at a build's admission holds.
+const WHILE_IT_BUILDS = (() => {
   const source = readFileSync(join(import.meta.dirname, '../crate/src/peak.rs'), 'utf8');
-  const words = source.match(/pub const FREE_SOME: &str = "([^"]+)";/)?.[1];
-  if (!words) throw new Error("couldn't read FREE_SOME from the crate's peak.rs");
+  const words = source.match(/pub const WHILE_IT_BUILDS: &str = "([^"]+)";/)?.[1];
+  if (!words) throw new Error("couldn't read WHILE_IT_BUILDS from the crate's peak.rs");
   return words;
 })();
 const TABLES = "coalesce((SELECT sum(memory_usage_bytes) FROM duckdb_memory() WHERE tag = 'IN_MEMORY_TABLE'), 0)";
 
 // What DuckDB keeps of a file it reads, and evicts itself: in the heap, and
-// no build's (the budget counts none of it).
+// no build's (an admission counts none of it).
 const CACHE = "coalesce((SELECT sum(memory_usage_bytes) FROM duckdb_memory() WHERE tag = 'EXTERNAL_FILE_CACHE'), 0)";
 
 type CheckGlobal = {
@@ -584,7 +580,7 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
       await panel(page, 'log', true);
       await page.waitForSelector('#log li[data-entry]', { timeout: TIMEOUT });
       const entries = await page.evaluate(() => [...document.querySelectorAll('#log li[data-entry]')].map((entry) => entry.textContent ?? ''));
-      notice = `the view failed: ${entries.findLast((entry) => entry.includes(FREE_SOME)) ?? entries.at(-1) ?? ''}`;
+      notice = `the view failed: ${entries.findLast((entry) => entry.includes(WHILE_IT_BUILDS)) ?? entries.at(-1) ?? ''}`;
     }
     const line =
       `${test.name.padEnd(20)} ${rows.slice(0, 34).padEnd(34)} ${f(base.counted)} ${f(peak)} ${f(over)} ${f(peakTables - base.tables)} ${f(kept)} ${(over / Math.max(kept, 1)).toFixed(1).padStart(6)} ${String(measured.length).padStart(4)} ${took.toFixed(1).padStart(6)}` +
@@ -598,7 +594,7 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
     // the case expects it, and one that should be refused fails if built.
     // A grouping's is said on its view alone: the notice beside one that
     // was built is its totals' own refusal.
-    const refused = notice.includes(FREE_SOME) && (!groups || notice.startsWith('the view failed'));
+    const refused = notice.includes(WHILE_IT_BUILDS) && (!groups || notice.startsWith('the view failed'));
     if (estimate && refused !== !!test.refused) {
       return refused ? `${test.name}: refused at its admission, so not measured` : `${test.name}: built, where its admission should refuse it`;
     }

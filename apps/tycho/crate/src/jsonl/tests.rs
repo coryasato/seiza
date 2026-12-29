@@ -993,9 +993,9 @@ mod loaded {
     use super::column;
     use crate::chunked::testing::{Fake, created, ints, memory, nothing, now};
     use crate::chunked::{
-        CHECKPOINT_SQL, ChunkEnd, Chunks, Early, Ingest, MEMORY_BUDGET, MEMORY_SQL, OwnNames, Scan,
-        Sizer,
+        CHECKPOINT_SQL, ChunkEnd, Chunks, Early, Ingest, LOAD_LIMIT, OwnNames, Scan, Sizer,
     };
+    use crate::holds::HELD_SQL;
     use crate::read::testing::{result, strings};
 
     type Answer = Result<QueryResult, EngineError>;
@@ -1079,7 +1079,7 @@ mod loaded {
                 next(&mut script.creates, Ok(created(1_000)))
             } else if sql.starts_with("CHECKPOINT") {
                 next(&mut script.checkpoints, Ok(nothing()))
-            } else if sql == MEMORY_SQL {
+            } else if sql == HELD_SQL {
                 Ok(memory(script.memory))
             } else {
                 Ok(nothing())
@@ -1164,7 +1164,7 @@ mod loaded {
         assert_eq!(creates.len(), chunks.len());
         for at in creates {
             assert_eq!(sent[at + 1], CHECKPOINT_SQL);
-            assert_eq!(sent[at + 2], MEMORY_SQL);
+            assert_eq!(sent[at + 2], HELD_SQL);
         }
         assert_eq!(host.sent_starting("SELECT key").len(), chunks.len());
         assert!(
@@ -1492,11 +1492,11 @@ mod loaded {
         assert_eq!(ingest.early(&error), Early::Unread);
         assert_eq!(ingest.reader().reading(), &before);
         assert_eq!(ingest.reader().reading().late_said(), None);
-        // DuckDB's memory at the budget stops it, in the load's words.
+        // DuckDB's memory at the load's limit stops it, in the load's words.
         let (host, held) = loaded(Script::default());
         let (reader, first) = now(start(&host, 1, "evals.jsonl")).unwrap();
         let mut ingest = Ingest::new(&host, reader, 1, first);
-        held.borrow_mut().memory = MEMORY_BUDGET as i64;
+        held.borrow_mut().memory = LOAD_LIMIT as i64;
         let full = now(ingest.next()).unwrap().unwrap_err();
         assert_eq!(ingest.early(&full), Early::Full);
         let full = full.to_string();
@@ -1524,6 +1524,37 @@ mod loaded {
                 "{error}"
             );
             assert_eq!(ingest.early(&error), Early::Full);
+        }
+    }
+
+    /// The reader words DuckDB's error as a stop's note, its rows shown,
+    /// before the load knows that none are left: the note says only that.
+    #[test]
+    fn a_database_ended_mid_load_leaves_no_rows_said_to_be_shown() {
+        const ENDED: &str = "IO Error: Database \"tycho_csv\" has been invalidated because checkpointing failed. It is an in-memory database, so its data cannot be recovered. Original error: ";
+        for (said, why) in [
+            (
+                format!("{ENDED}could not allocate block of size 256.0 KiB (511.7 MiB/512.0 MiB used)\nDatabase is launched in in-memory mode."),
+                "DuckDB ran out of memory storing the rows",
+            ),
+            (
+                "FATAL Error: Failed: database has been invalidated because of a previous fatal error.\nmore".into(),
+                "FATAL Error: Failed: database has been invalidated because of a previous fatal error",
+            ),
+        ] {
+            let (host, _) = loaded(Script {
+                creates: VecDeque::from([Ok(created(1_000)), refused(&said)]),
+                ..Script::default()
+            });
+            let (reader, first) = now(start(&host, 1, "evals.jsonl")).unwrap();
+            let mut ingest = Ingest::new(&host, reader, 1, first);
+            now(ingest.next()).unwrap().unwrap();
+            let error = now(ingest.next()).unwrap().unwrap_err();
+            let note = format!(
+                "Stopped reading after row 1,000: {why}, and none of them are kept."
+            );
+            assert_eq!(error.to_string(), note);
+            assert_eq!(stopped_note(1_000, &note), note);
         }
     }
 
@@ -1697,9 +1728,9 @@ fn a_stopped_reads_note_is_the_readers_words_or_the_loads_reason_in_them() {
     assert_eq!(
         stopped_note(
             786_226,
-            "the rows so far take 1.5 GiB of DuckDB's memory, Tycho's limit for a file it reads in"
+            "the rows so far take 2.0 GiB of DuckDB's memory, Tycho's limit for a file it reads in"
         ),
-        "Stopped reading after row 786,226: the rows so far take 1.5 GiB of DuckDB's memory, Tycho's limit for a file it reads in. The rows before it are shown."
+        "Stopped reading after row 786,226: the rows so far take 2.0 GiB of DuckDB's memory, Tycho's limit for a file it reads in. The rows before it are shown."
     );
 }
 

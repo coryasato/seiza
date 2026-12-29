@@ -23,14 +23,33 @@ pub const JSON_LOAD_SQL: &str = "LOAD json";
 /// lock, which refuses a `SET` (`docs/DECISIONS.md`, "Scope", 2026-12-27).
 pub const COLUMN_GAP_SQL: &str = "SET GLOBAL parquet_prefetch_column_gap = 0";
 
+/// What a query can't hold under DuckDB's limit goes to buffers in the tab's
+/// memory (DuckDB-Wasm's `js_buffer:` files), never to a disk or the origin's
+/// storage. On for Tycho alone: the engine's core leaves it off
+/// (`docs/DECISIONS.md`, "Scope", 2026-12-29). The lock then allows a query
+/// that directory's names too, as buffers of the same memory.
+pub const SPILL_SQL: &str = "SET GLOBAL temp_directory = 'js_buffer://tmp'";
+
+/// The most those buffers may take ([`crate::peak::SPILL_CAP`]): past it a
+/// query fails as out of memory, and the engine goes on.
+pub fn spill_cap_sql() -> String {
+    format!(
+        "SET GLOBAL max_temp_directory_size = '{}MiB'",
+        crate::peak::SPILL_CAP >> 20
+    )
+}
+
 /// Tycho's lockdown (`docs/DECISIONS.md`, "Engine and bridge"): what it
 /// can't send once the engine is locked goes first: the JSON extension's
-/// load, how a Parquet file's reads are joined, the CSV tables' database,
-/// and the view's (its filters' indexes, its sort's copy).
+/// load, how a Parquet file's reads are joined, the spill and its cap, the
+/// CSV tables' database, and the view's (its filters' indexes, its sort's
+/// copy).
 pub fn lockdown() -> Lockdown {
     Lockdown::new(DIRECTORY)
         .before(JSON_LOAD_SQL)
         .before(COLUMN_GAP_SQL)
+        .before(SPILL_SQL)
+        .before(spill_cap_sql())
         .before(crate::chunked::ATTACH_SQL)
         .before(crate::table::VIEW_ATTACH_SQL)
 }
@@ -148,5 +167,20 @@ mod web {
     /// When this start's engine was ready.
     fn engine_ready_ms() -> Option<f64> {
         READY_MS.get()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_spill_is_set_with_its_cap_before_the_lock() {
+        let steps = lockdown().steps();
+        let at = |sql: &str| steps.iter().position(|step| step == sql).unwrap();
+        let cap = at("SET GLOBAL max_temp_directory_size = '1792MiB'");
+        assert!(at("SET GLOBAL temp_directory = 'js_buffer://tmp'") < cap);
+        assert!(cap < at("SET enable_external_access = false"));
+        assert!(cap < at("SET lock_configuration = true"));
     }
 }
