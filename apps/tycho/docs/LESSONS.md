@@ -2820,3 +2820,16 @@ Results: no results note (Tycho records no measurements).
 - **"For good" was too strong.** One held read let go by itself after 80 s, on the build without the fix.
 
 Results: no results note (Tycho records no measurements).
+
+## DuckDB's memory, part A: measured (M45, 2026-12-28)
+
+**Surprises:**
+- **The limit we kept to was for a fault that's gone, and the real one was beside it.** No row is lost past 2 GiB in any browser. A checkpoint with no room left ends its database, every table in it.
+- **"Show all rows" was planned as a question of memory and came back one of time.** The index that took 1,685 MiB on the old DuckDB takes 653. What was left was in no check: a selection's sum aggregates the whole grouping again, 7 s for 1,000 rows.
+- **A cap isn't what the buffers stop at, nor a limit what the heap does.** At a 2,048 MiB cap the buffers reached 2,272, and at DuckDB's own limit of 3,174 its heap reached 4,085: together past the 6 GiB line. The case that showed it was one the first tables had left out.
+- **The benchmark's own file flattered it.** Pages of a sort kept as row numbers looked fast on 42 M rows that are one catalog 27 times over. An order that follows nothing in the file took 7 s a page, not 0.3.
+- **A busy machine showed as a difference between two ways.** One took 43 s where its twin took 33; run again, both took 33.
+- **The one build the spill costs is one Tycho refuses already.** Measured below the app, five medians finished without the spill and failed with it, and it was told to the owner as a loss. The cross-check asked what admission makes of them.
+- **The review found the script would have passed on a broken engine.** After a refusal nothing asked whether DuckDB still answered, which is one of the four things the part was judged by.
+
+Results: no results note (Tycho records no measurements); the tables are in [the note](../../../docs/research/tycho-memory.md).

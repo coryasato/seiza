@@ -1,8 +1,9 @@
 // A grouping's memory: where a grouping runs out of DuckDB's memory, by its
 // groups, its summaries, its keys' width, and the memory already held. The
 // measurement a grouping's warning was decided from (the plan and its runs:
-// docs/milestones.md, "When DuckDB runs out", the warning's measurement). By hand, in Chromium,
-// on `data/drop/groupings.parquet` (`just tycho drop-files groupings`). It
+// docs/milestones.md, "When DuckDB runs out", the warning's measurement). By
+// hand, in Chromium unless `--browser` names another, on
+// `data/drop/groupings.parquet` (`just tycho drop-files groupings`). It
 // judges nothing: it prints each run's outcome and peak, and the verdict is
 // read from them.
 //
@@ -53,14 +54,15 @@
 // URL for the release build.
 // Usage: just tycho groupings [url] [--pass 1|2] [--groups …] [--keys …]
 //        [--summaries …] [--held …] [--runs n] [--every ms] [--out file]
-//        [--limit MiB] [--spill MiB] [--check] [--native]
+//        [--limit MiB] [--spill MiB] [--check] [--native] [--browser name]
+// `--browser firefox` or `webkit` runs the cases there, with no `tab`.
 // `--native` runs no page: it works out what `--check` needs of the cases
 // chosen (up to a minute each), so the runs don't wait on it.
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
-import { chromium, type Browser, type Page } from '@playwright/test';
+import { chromium, firefox, webkit, type Browser, type Page } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
 import { ANSWER_MS, heldIn, sendBeforeLock, settled, statements, tabFootprint, watchWorker, within, type Settings } from './limits-side.ts';
 
@@ -83,6 +85,12 @@ const every = Number(flag('every') ?? 250);
 const runs = Number(flag('runs') ?? 1);
 const settings: Settings = { limit: flag('limit') === undefined ? null : Number(flag('limit')), spill: Number(flag('spill') ?? 0) };
 const check = process.argv.includes('--check');
+const BROWSERS = { chromium, firefox, webkit };
+const browserName = (flag('browser') ?? 'chromium') as keyof typeof BROWSERS;
+if (!(browserName in BROWSERS)) {
+  console.error(`--browser takes ${Object.keys(BROWSERS).join(', ')}`);
+  process.exit(2);
+}
 if ((settings.limit !== null && !(settings.limit > 0)) || !(settings.spill >= 0)) {
   console.error('--limit and --spill take MiB');
   process.exit(2);
@@ -408,10 +416,10 @@ if (process.argv.includes('--native')) {
 }
 const f = (n: number | null) => (n === null ? '–' : n.toFixed(0)).padStart(6);
 mkdirSync(join(import.meta.dirname, 'results/raw'), { recursive: true });
-const browser = await chromium.launch();
+const browser = await BROWSERS[browserName].launch();
 const outcomes = new Map<string, string[]>();
 try {
-  console.log(`${cases.length * held.length} cases × ${runs} runs, DuckDB's limit ${settings.limit ?? 'its own'}, the spill ${settings.spill || 'off'}, into ${out}`);
+  console.log(`${browserName}: ${cases.length * held.length} cases × ${runs} runs, DuckDB's limit ${settings.limit ?? 'its own'}, the spill ${settings.spill || 'off'}, into ${out}`);
   console.log(`${'case'.padEnd(34)} run outcome   before   peak  after   held   heap  spill   both    tab  secs   n  detail`);
   for (const heldMib of held) {
     for (const test of cases) {
@@ -425,7 +433,7 @@ try {
           outcomes.set(name, [...(outcomes.get(name) ?? []), 'failed']);
           continue;
         }
-        appendFileSync(out, `${JSON.stringify({ at: new Date().toISOString(), url: url.href, settings, ...result })}\n`);
+        appendFileSync(out, `${JSON.stringify({ at: new Date().toISOString(), url: url.href, browser: browserName, settings, ...result })}\n`);
         outcomes.set(name, [...(outcomes.get(name) ?? []), result.outcome]);
         console.log(
           `${name.padEnd(34)} ${String(run).padStart(3)} ${result.outcome.padEnd(8)} ${f(result.before)} ${f(result.peak)} ${f(result.after)} ${f(result.heldCounted)} ${f(result.heap)} ${f(result.spill)} ${f(result.both)} ${f(result.tab)} ${result.seconds.toFixed(1).padStart(5)} ${String(result.readings).padStart(3)}  ${result.detail ?? ''}`,

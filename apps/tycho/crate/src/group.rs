@@ -6073,6 +6073,128 @@ mod tests {
         println!("{}", serde_json::json!({ "cases": printed }));
     }
 
+    /// "Show all rows", each way to keep its rows, the SQL to measure it
+    /// with (`perf/row-ways.ts`, `just tycho row-ways`): over an asteroids
+    /// file registered as `TYCHO_ROW_WAYS_NAME`, the catalog
+    /// `TYCHO_ROW_WAYS_TIMES` over, a grouping by a key and the groups of
+    /// more than `more` rows. One JSON line a case: `create` (the grouping,
+    /// stored), `keep` (a small table of the kept keys, from it), and
+    /// `ways`, each its `index` as the view's filter job writes it and its
+    /// `reads`, two profiles' exact stage (find's count is the script's):
+    /// `every` (no condition), `exists` (the condition as built), `stored`
+    /// (a semi join to the grouping's table), and `keys` (one to `keep`'s).
+    /// Then `{"cases": n}`.
+    #[test]
+    #[ignore]
+    fn print_all_rows_cases() {
+        use crate::view_rows::{NoEngine, ROW, RowSource as _, ViewRows, ViewSettings};
+
+        let name = std::env::var("TYCHO_ROW_WAYS_NAME").unwrap();
+        let times: u64 = std::env::var("TYCHO_ROW_WAYS_TIMES")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let source: Vec<ColumnInfo> = [
+            ("spkid", "BIGINT"),
+            ("full_name", "VARCHAR"),
+            ("pdes", "VARCHAR"),
+            ("name", "VARCHAR"),
+            ("class", "VARCHAR"),
+            ("H", "DOUBLE"),
+            ("first_obs", "DATE"),
+        ]
+        .map(|(name, kind)| column(name, kind))
+        .to_vec();
+        let file = seiza_duckdb::tall_table::ParquetFile::new(name.clone());
+        let view = ViewRows::new(
+            NoEngine,
+            file.clone(),
+            source.iter().map(|column| column.name.clone()).collect(),
+            ViewSettings {
+                database: crate::table::VIEW_DATABASE.into(),
+                prefix: "all_".into(),
+                memory_budget: u64::MAX,
+            },
+        );
+        let index = |condition: &str| {
+            let job = view.filter_job(condition.to_owned()).unwrap();
+            job.create_sql().unwrap()
+        };
+        let table = format!("{}.grouping", crate::table::VIEW_DATABASE);
+        let keys = format!("{}.kept_keys", crate::table::VIEW_DATABASE);
+        // Few groups and many, every row kept; and a key with a NULL group,
+        // some of its groups kept, NULL's among them.
+        let cases = [("class", 1), ("pdes", 1), ("first_obs", 1000 * times)];
+        for (key, more) in cases {
+            let more_than = Values::One(Value::Number(more.into()));
+            let grouped = &Filters::from(vec![filter("count", Op::Gt, more_than)]);
+            let grouping = Grouping::new(vec![Key::column(key)], Vec::new(), Vec::new());
+            let scan = || Scan::parquet(&name, 0);
+            let checked = grouping.check(&source).unwrap();
+            let kept = where_sql(grouped, &checked.columns).unwrap();
+            let exists = grouping.all_rows_sql(scan(), &source, grouped).unwrap();
+            // The rows a semi join keeps, as `totals_sql` writes one.
+            let matches = key_match(&checked, &|at: usize| {
+                let (key, column): (&Key, &ColumnInfo) = checked.keys[at];
+                let name = quote_identifier(&column.name);
+                key.sql(&format!("{TOTALS_ROWS}.{name}"), column)
+            });
+            let semi = |groups: &str| {
+                format!(
+                    "SELECT {TOTALS_ROWS}.* FROM ({}) {TOTALS_ROWS} \
+                     SEMI JOIN ({groups}) {ALL_ROWS_GROUPS} ON {matches}",
+                    file.numbered_sql(None)
+                )
+            };
+            let keep = kept_groups(&checked, &table, kept.as_deref());
+            let joined = |groups: &str| {
+                let rows = semi(groups);
+                (
+                    format!(
+                        "CREATE TABLE {} AS SELECT {ROW} FROM ({rows}) ORDER BY {ROW}",
+                        format_args!("{}.all_v0", crate::table::VIEW_DATABASE)
+                    ),
+                    Scan::relation(&rows, 0),
+                )
+            };
+            let every = (index("true"), scan());
+            let exists = (index(&exists), scan().filtered(Some(exists.clone())));
+            let ways = [
+                ("every", every),
+                ("exists", exists),
+                ("stored", joined(&keep)),
+                ("keys", joined(&format!("SELECT * FROM {keys}"))),
+            ];
+            let ways: serde_json::Map<String, serde_json::Value> = ways
+                .into_iter()
+                .map(|(way, (index, scan))| {
+                    let reads = [("number", "H"), ("text", "full_name")].map(|(read, name)| {
+                        let column = source.iter().find(|column| column.name == name).unwrap();
+                        let sql = crate::profile::exact_sql(&scan, column);
+                        (read.to_owned(), serde_json::Value::from(sql))
+                    });
+                    let reads = serde_json::Map::from_iter(reads);
+                    let way_of = serde_json::json!({ "index": index, "reads": reads });
+                    (way.to_owned(), way_of)
+                })
+                .collect();
+            println!(
+                "{}",
+                serde_json::json!({
+                    "case": key,
+                    "more": more,
+                    "create": format!(
+                        "CREATE TABLE {table} AS {}",
+                        grouping.sql(scan(), &source).unwrap()
+                    ),
+                    "keep": format!("CREATE TABLE {keys} AS {keep}"),
+                    "ways": ways,
+                })
+            );
+        }
+        println!("{}", serde_json::json!({ "cases": cases.len() }));
+    }
+
     fn folded(of: u64, shown: u64, null_of: bool, null_shown: bool) -> Folded {
         Folded {
             of,

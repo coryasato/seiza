@@ -1,6 +1,8 @@
-// What the measurements of DuckDB's limits share (`limits.ts`,
-// `groupings.ts`): DuckDB's own limit and its spill set as a page starts,
-// and what a run takes of the tab, read from inside DuckDB's worker.
+// What the measurements of DuckDB's memory share (`limits.ts`,
+// `groupings.ts`, `row-ways.ts`): DuckDB's own limit and its spill set as a
+// page starts, SQL sent through the app's bridge below the app, native
+// DuckDB's answer to hold one to, and what a run takes of the tab, read from
+// inside DuckDB's worker.
 //
 // Both settings go through `?bench`'s bridge, ahead of the lockdown's
 // `SET allowed_directories` (after which the lock refuses a `SET`), so the
@@ -8,10 +10,17 @@
 // spill on, whatever `db.open` was told.
 
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { Browser, Page, Worker } from '@playwright/test';
+import { waitMark } from '../../../shared-web/perf/harness.ts';
+import { MEMORY_SQL } from './duckdb-side.ts';
 
 export const MIB = 1 << 20;
+/** How long a build may take. */
+export const LONG = 600_000;
 
 /** `memory_limit` in MiB, and the spill's cap in MiB (0: no spill). */
 export interface Settings {
@@ -146,4 +155,105 @@ export function tabFootprint(browser: Browser): () => Promise<number | null> {
     );
     return Math.max(0, ...sizes) || null;
   };
+}
+
+type Bridge = {
+  registerFile(name: string, source: File): Promise<unknown>;
+  query(sql: string, id: number, options?: { background?: boolean }): Promise<Uint8Array>;
+};
+export type CheckGlobal = { __tychoBridge?: Bridge };
+
+let nextId = 975_000;
+/** `sql`'s rejection's message, or null when it answers; thrown where it
+ *  does neither in `ms` (`LONG` for a build). */
+export const send = (page: Page, sql: string, background = false, ms = ANSWER_MS): Promise<string | null> =>
+  within(ms, 'DuckDB', page.evaluate(
+    ([sql, id, background]) =>
+      (globalThis as CheckGlobal).__tychoBridge!.query(sql as string, id as number, { background: background as boolean }).then(
+        () => null,
+        (error: unknown) => (error instanceof Error ? error.message : String(error)),
+      ),
+    [sql, nextId++, background] as const,
+  ));
+/** The one value `sql` selects, as text, read out of an `error()` DuckDB
+ *  raises with it (nothing here decodes Arrow). */
+export async function read(page: Page, sql: string, background = false, ms = ANSWER_MS): Promise<string> {
+  const message = await send(page, `SELECT error('limits-read:' || coalesce((${sql})::VARCHAR, '') || ':limits-end')`, background, ms);
+  const value = message?.match(/limits-read:([\s\S]*?):limits-end/)?.[1];
+  if (value === undefined) throw new Error(`couldn't read: ${message?.split('\n')[0] ?? 'it answered'}`);
+  return value;
+}
+const COUNTED = `coalesce((${MEMORY_SQL}), 0)`;
+/** What `sql::MEMORY_SQL` counts now, in MiB. */
+export const counted = async (page: Page) => Number(await read(page, COUNTED)) / MIB;
+export const words = (message: string) => message.split('\n').filter(Boolean).slice(0, 2).join(' | ').slice(0, 260);
+/** DuckDB's words once a failed checkpoint ended a database. */
+export const ENDED = /has been invalidated/;
+
+/** After a refusal: whether DuckDB reads, checkpoints, and writes again in
+ *  `database`, `drop`'s statements sent first; not ok where the refusal ended
+ *  the database, which the engine outlives. */
+export async function answersAfter(page: Page, database: string, drop: string[] = []): Promise<{ ok: boolean; said: string }> {
+  return asksAfter(page, database, drop).catch((error: Error) => ({ ok: false, said: `NO ANSWER (${words(error.message)})` }));
+}
+async function asksAfter(page: Page, database: string, drop: string[]): Promise<{ ok: boolean; said: string }> {
+  const checkpointed = await send(page, `CHECKPOINT ${database}`);
+  const reads = await read(page, '42').catch((error: Error) => error.message);
+  for (const sql of drop) await send(page, sql);
+  const writes = (await send(page, `CREATE OR REPLACE TABLE ${database}.after_refusal AS SELECT 1 AS x`)) ?? 'writes';
+  const ok = reads === '42' && writes === 'writes';
+  if (ENDED.test(checkpointed ?? '') || ENDED.test(writes)) return { ok: false, said: `DATABASE ENDED (${database}), ${reads === '42' ? 'the engine up' : `the engine doesn't read (${reads})`}` };
+  return { ok, said: `${checkpointed ? `its checkpoint refused (${words(checkpointed)})` : 'checkpoints'}, ${reads === '42' ? 'reads' : `doesn't read (${reads})`}, ${writes === 'writes' ? 'writes' : `doesn't write (${words(writes)})`}` };
+}
+
+/** Native DuckDB, for what an answer must be. */
+export async function native(sql: string): Promise<string> {
+  const { DuckDBInstance } = createRequire(join(import.meta.dirname, '../data/package.json'))('@duckdb/node-api') as typeof import('../data/node_modules/@duckdb/node-api');
+  const instance = await DuckDBInstance.create(':memory:', { memory_limit: '4GB', threads: '4', temp_directory: process.env.TMPDIR ?? '', max_temp_directory_size: '20GB' });
+  const connection = await instance.connect();
+  try {
+    return String((await connection.runAndReadAll(sql)).getRows()[0]![0]);
+  } finally {
+    connection.closeSync();
+    instance.closeSync();
+  }
+}
+export const digest = (relation: string) => `(SELECT count(*) || ' ' || coalesce(sum(hash(t)), 0) FROM ${relation} t)`;
+
+export interface Side {
+  page: Page;
+  worker: Worker;
+  footprint: () => Promise<number | null>;
+}
+/** A page of `url` with the engine locked under `settings`, `path` handed
+ *  over as `name` (registered whole) or left in the script's own input. */
+export async function openPage(browser: Browser, url: URL, settings: Settings, path?: string, name?: string): Promise<Side> {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await context.addInitScript(sendBeforeLock, statements(settings));
+  const page = await context.newPage();
+  page.setDefaultTimeout(0);
+  await page.goto(url.href);
+  await waitMark(page, 'tycho:engine-locked', 0, LONG);
+  await settled(page);
+  const worker = await watchWorker(page);
+  // A call that reaches the runtime, so the worker's heap is known.
+  await read(page, "(SELECT count(*) FROM glob('tycho/none'))");
+  if (path) {
+    if (!existsSync(path)) throw new Error(`${path} isn't there (the script's header says what builds it)`);
+    await page.evaluate(() => {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.id = 'limits-file';
+      input.hidden = true;
+      document.body.append(input);
+    });
+    await page.setInputFiles('#limits-file', path);
+    if (name) {
+      await page.evaluate((name) => {
+        const input = document.getElementById('limits-file') as HTMLInputElement;
+        return (globalThis as CheckGlobal).__tychoBridge!.registerFile(name, input.files![0]!).then(() => {});
+      }, name);
+    }
+  }
+  return { page, worker, footprint: tabFootprint(browser) };
 }

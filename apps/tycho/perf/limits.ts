@@ -41,13 +41,10 @@
 // jsonl-files text`. A case holds up to 4 GiB of the machine's memory, and
 // the spill's cap on top: run one at a time.
 
-import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { chromium, firefox, webkit, type Browser, type BrowserType, type Page, type Worker } from '@playwright/test';
-import { waitMark } from '../../../shared-web/perf/harness.ts';
-import { MEMORY_SQL } from './duckdb-side.ts';
-import { ANSWER_MS, MIB, heldIn, sendBeforeLock, settled, statements, tabFootprint, watchWorker, within, type Settings } from './limits-side.ts';
+import { chromium, firefox, webkit, type Browser, type BrowserType, type Page } from '@playwright/test';
+import { ENDED, LONG, MIB, answersAfter, counted, digest, heldIn, native, openPage, read, send, within, words, type CheckGlobal, type Settings, type Side } from './limits-side.ts';
 
 const url = new URL(process.argv.find((arg) => /^https?:/.test(arg)) ?? 'http://localhost:4173/');
 url.searchParams.set('bench', '');
@@ -74,60 +71,8 @@ const DROP = join(import.meta.dirname, '../data/drop');
 const RAW = join(import.meta.dirname, 'results/raw');
 mkdirSync(RAW, { recursive: true });
 const out = flag('out') ?? join(RAW, `limits-${new Date().toISOString().replaceAll(':', '-').slice(0, 19)}.jsonl`);
-const LONG = 600_000;
 const X3 = 'asteroids-x3.parquet';
 const X27 = 'asteroids-x27.parquet';
-const COUNTED = `coalesce((${MEMORY_SQL}), 0)`;
-
-type Bridge = {
-  registerFile(name: string, source: File): Promise<unknown>;
-  query(sql: string, id: number, options?: { background?: boolean }): Promise<Uint8Array>;
-};
-type CheckGlobal = { __tychoBridge?: Bridge };
-interface Side {
-  page: Page;
-  worker: Worker;
-  footprint: () => Promise<number | null>;
-}
-
-let nextId = 975_000;
-/** `sql`'s rejection's message, or null when it answers; thrown where it
- *  does neither in `ms` (`LONG` for a build). */
-const send = (page: Page, sql: string, background = false, ms = ANSWER_MS): Promise<string | null> =>
-  within(ms, 'DuckDB', page.evaluate(
-    ([sql, id, background]) =>
-      (globalThis as CheckGlobal).__tychoBridge!.query(sql as string, id as number, { background: background as boolean }).then(
-        () => null,
-        (error: unknown) => (error instanceof Error ? error.message : String(error)),
-      ),
-    [sql, nextId++, background] as const,
-  ));
-/** The one value `sql` selects, as text, read out of an `error()` DuckDB
- *  raises with it (nothing here decodes Arrow). */
-async function read(page: Page, sql: string): Promise<string> {
-  const message = await send(page, `SELECT error('limits-read:' || coalesce((${sql})::VARCHAR, '') || ':limits-end')`);
-  const value = message?.match(/limits-read:([\s\S]*?):limits-end/)?.[1];
-  if (value === undefined) throw new Error(`couldn't read: ${message?.split('\n')[0] ?? 'it answered'}`);
-  return value;
-}
-const counted = async (page: Page) => Number(await read(page, COUNTED)) / MIB;
-const words = (message: string) => message.split('\n').filter(Boolean).slice(0, 2).join(' | ').slice(0, 260);
-/** DuckDB's words once a failed checkpoint ended a database. */
-const ENDED = /has been invalidated/;
-
-/** Native DuckDB, for what an answer must be. */
-async function native(sql: string): Promise<string> {
-  const { DuckDBInstance } = createRequire(join(import.meta.dirname, '../data/package.json'))('@duckdb/node-api') as typeof import('../data/node_modules/@duckdb/node-api');
-  const instance = await DuckDBInstance.create(':memory:', { memory_limit: '4GB', threads: '4', temp_directory: process.env.TMPDIR ?? '', max_temp_directory_size: '20GB' });
-  const connection = await instance.connect();
-  try {
-    return String((await connection.runAndReadAll(sql)).getRows()[0]![0]);
-  } finally {
-    connection.closeSync();
-    instance.closeSync();
-  }
-}
-const digest = (relation: string) => `(SELECT count(*) || ' ' || coalesce(sum(hash(t)), 0) FROM ${relation} t)`;
 
 let failures = 0;
 function report(browser: string, pass: string, settings: Settings, ok: boolean, text: string, line: Record<string, unknown>): void {
@@ -136,38 +81,7 @@ function report(browser: string, pass: string, settings: Settings, ok: boolean, 
   appendFileSync(out, `${JSON.stringify({ at: new Date().toISOString(), browser, pass, settings, ok, ...line })}\n`);
 }
 
-/** A page with the engine locked under `settings`, `path` handed over as
- *  `name` (registered whole) or left in the script's own input. */
-async function open(browser: Browser, settings: Settings, path?: string, name?: string): Promise<Side> {
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-  await context.addInitScript(sendBeforeLock, statements(settings));
-  const page = await context.newPage();
-  page.setDefaultTimeout(0);
-  await page.goto(url.href);
-  await waitMark(page, 'tycho:engine-locked', 0, LONG);
-  await settled(page);
-  const worker = await watchWorker(page);
-  // A call that reaches the runtime, so the worker's heap is known.
-  await read(page, "(SELECT count(*) FROM glob('tycho/none'))");
-  if (path) {
-    if (!existsSync(path)) throw new Error(`${path} isn't there (the header says what builds it)`);
-    await page.evaluate(() => {
-      const input = document.createElement('input');
-      input.type = 'file';
-      input.id = 'limits-file';
-      input.hidden = true;
-      document.body.append(input);
-    });
-    await page.setInputFiles('#limits-file', path);
-    if (name) {
-      await page.evaluate((name) => {
-        const input = document.getElementById('limits-file') as HTMLInputElement;
-        return (globalThis as CheckGlobal).__tychoBridge!.registerFile(name, input.files![0]!).then(() => {});
-      }, name);
-    }
-  }
-  return { page, worker, footprint: tabFootprint(browser) };
-}
+const open = (browser: Browser, settings: Settings, path?: string, name?: string): Promise<Side> => openPage(browser, url, settings, path, name);
 
 /** A table of 64 MiB no compression shrinks: a hash of each number from
  *  `at` × 8 Mi on. */
@@ -193,20 +107,6 @@ async function heldWhole(page: Page, count: number, prefix = 'held'): Promise<st
   }
   return wrong.length ? wrong.join(', ') : null;
 }
-/** After a refusal: whether DuckDB reads, checkpoints, and writes again. */
-async function answersAfter(page: Page, database: string, drop: string[]): Promise<{ ok: boolean; said: string }> {
-  return asksAfter(page, database, drop).catch((error: Error) => ({ ok: false, said: `NO ANSWER (${words(error.message)})` }));
-}
-async function asksAfter(page: Page, database: string, drop: string[]): Promise<{ ok: boolean; said: string }> {
-  const checkpointed = await send(page, `CHECKPOINT ${database}`);
-  const reads = await read(page, '42').catch((error: Error) => error.message);
-  for (const sql of drop) await send(page, sql);
-  const writes = (await send(page, `CREATE OR REPLACE TABLE ${database}.after_refusal AS SELECT 1 AS x`)) ?? 'writes';
-  const ok = reads === '42' && writes === 'writes';
-  if (ENDED.test(checkpointed ?? '') || ENDED.test(writes)) return { ok: false, said: `DATABASE ENDED (${database}), ${reads === '42' ? 'the engine up' : `the engine doesn't read (${reads})`}` };
-  return { ok, said: `${checkpointed ? `its checkpoint refused (${words(checkpointed)})` : 'checkpoints'}, ${reads === '42' ? 'reads' : `doesn't read (${reads})`}, ${writes === 'writes' ? 'writes' : `doesn't write (${words(writes)})`}` };
-}
-
 const TEXT_COLUMNS = "{'id': 'BIGINT', 'model': 'VARCHAR', 'prompt': 'VARCHAR', 'reply': 'VARCHAR', 'score': 'DOUBLE', 'latency_ms': 'BIGINT', 'at': 'VARCHAR'}";
 const textReader = (csv: boolean, name: string, header: boolean) =>
   csv ? `read_csv('${name}', auto_detect = false, header = ${header}, delim = ',', quote = '"', escape = '"', columns = ${TEXT_COLUMNS})` : `read_json('${name}', format = 'newline_delimited', records = true, columns = ${TEXT_COLUMNS})`;

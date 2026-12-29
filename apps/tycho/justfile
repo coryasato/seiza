@@ -495,6 +495,23 @@ groupings url="http://localhost:5173/" *args:
 limits url="http://localhost:4173/" *args:
     node {{app_dir}}/perf/limits.ts {{url}} {{args}}
 
+# By hand, on the release build: how a view's rows are kept and ordered,
+# today's way beside others, below the app: "Show all rows" by its `EXISTS`,
+# by a semi join to the grouping's table, and to a table of its kept keys
+# (its index, a sort's copy, and the reads that carry its condition, alone
+# and beside a build), and, with --jobs order, a sort as row numbers. The
+# SQL is group.rs's ignored test print_all_rows_cases', piped in. Fails on a
+# wrong answer. --files x3,x27, --cases, --ways, --jobs, --orders,
+# --at limit:spill, --runs n; header of perf/row-ways.ts.
+row-ways url="http://localhost:4173/" *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd {{root}}
+    for times in 3 27; do
+      echo "{\"file\":\"x$times\"}"
+      TYCHO_ROW_WAYS_NAME=tycho/all-rows.parquet TYCHO_ROW_WAYS_TIMES=$times cargo test -q -p tycho print_all_rows_cases -- --ignored --nocapture
+    done | node {{app_dir}}/perf/row-ways.ts {{url}} {{args}}
+
 # By hand, in Chromium, on the release build: a pivot's SQL timed in each
 # way to write it (one aggregate a column, or a GROUP BY spread after), each
 # a background CREATE in tycho_view, with its peak beside the same grouping's
