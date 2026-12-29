@@ -1,8 +1,14 @@
 # A session temp folder for every project
 
-A plan, not built. It takes what this repo does with throwaway files and makes it work in any project Claude Code runs in, as a plugin. Written 2026-12-27 against Claude Code 2.1.358, for a fresh session to start from.
+Built and tried, not installed ("Where it stands"). It takes what this repo does with throwaway files and makes it work in any project Claude Code runs in, as a plugin. Written 2026-12-27 against Claude Code 2.1.358, for a fresh session to start from.
 
-**Starting that session:** read this file, then `shared-web/scripts/clean-temp.ts` and its test. Settle "Decisions for the owner" one at a time, run "Test these first", and only then build. Nothing here approves a change to `~/.claude/settings.json`: ask for each one.
+## Where it stands (2026-12-28)
+
+The plugin is version 0.1.0 in `~/Code/session-temp`, a repo of its own with nothing committed or pushed. Its README says what it does and its limits. All 39 tests pass, a code review's six findings are fixed, and it worked in real sessions loaded with `--plugin-dir`: a cleanup, one blocked by a running shell script, one in the sandbox, and one across a `/clear`. Nothing is installed, and seiza still runs its own version.
+
+**On hold for the owner's read of the code.** Their worry: the script deletes through Node, so Claude Code's own guards on `rm`, and the `rm` deny rules, never see what it deletes. Whether it gets the allow rule is open again. An ask rule, `Bash(session-temp-clean)`, would have it approved each time instead. Don't install anything or add either rule until they say so.
+
+**Left:** steps 5 to 7 of "Order of work". Nothing here approves a change to `~/.claude/settings.json`: ask for each one.
 
 ## The problem
 
@@ -67,21 +73,6 @@ A skill alone can't do this. It is instructions: it can't move temp files, and i
 
 **Recommendation:** build it as a plugin from the start, tried with `--plugin-dir`. The personal setup looks simpler, but it needs the same hook, script, and skill, and has no good answer for the command's path. Install at user scope only once it has held up in two or three projects.
 
-## A possible shape
-
-```
-session-temp/
-  .claude-plugin/plugin.json
-  hooks/hooks.json            # SessionStart → the script below
-  scripts/session-start       # reads session_id from stdin, writes to $CLAUDE_ENV_FILE
-  bin/session-temp-clean      # the cleanup command, no arguments
-  skills/session-temp/SKILL.md
-  test/
-  README.md
-```
-
-The names are placeholders. The marketplace is a git repo with `.claude-plugin/marketplace.json`; a private one uses the git credentials already on the machine. Third-party marketplaces don't update by themselves unless that's turned on, which suits a tool that deletes.
-
 ## What's known, and how
 
 | Fact | Source |
@@ -98,15 +89,18 @@ The names are placeholders. The marketplace is a git repo with `.claude-plugin/m
 
 Docs: `https://code.claude.com/docs/en/hooks.md`, `…/en/skills.md`, `…/en/permissions.md`, `…/en/plugins/components.md`, `…/en/plugins/manifest-reference.md`, `…/en/plugins/create-marketplace.md`, `…/en/plugins/security.md`. Read them again before building: this changes quickly.
 
-## Test these first
+## What the tests found (2026-12-28, Claude Code 2.1.358)
 
-The design stands on the first two. If either fails, stop and rethink.
+1. **The hook reaches the shell,** Node's `tmpdir()`, and the programs a command starts.
+2. **The exact rule runs unasked** in default and auto mode. Without it, the command is refused.
+3. **The IDs agree** after a start, compaction, `/clear`, `--resume`, and a fork. `/clear` keeps Claude's process and changes the ID.
+4. **Subagents and background commands** get the same `TMPDIR`.
+5. **In the sandbox the hook's `TMPDIR` wins, and the folder can't be written.** So the hook's line tries a write first, and leaves `TMPDIR` alone if that fails. `ps` can't run there either, so the cleanup refuses.
 
-1. **The hook reaches the shell.** `TMPDIR` set by the hook shows in a later Bash command, in Node's `tmpdir()`, and in a program it starts.
-2. **The exact rule runs unasked in auto mode** for a command from a plugin's `bin/`. (It does today for `just clean-temp`.)
-3. **The IDs agree.** The hook's `session_id` equals the shell's `CLAUDE_CODE_SESSION_ID` after a start, `/clear`, `--resume`, a fork, and compaction. Claude Code's own task folder was seen under a different ID from the shell's, so don't assume it.
-4. **Subagents and background commands** get the same `TMPDIR`. The docs don't say.
-5. **The sandbox.** With it on, Claude Code sets its own `TMPDIR`. Find out which one wins, and whether the folder is writable.
+And two things the plan didn't foresee:
+
+- **macOS hides the environment of its own programs from `ps`.** A run made only of `/bin/sh`, `bash`, or `sleep` shows no `TMPDIR`. The plugin also writes down each Bash command's process group, and counts what is alive in those. Today's `clean-temp.ts` has this gap, mostly covered since `just` and Node show theirs.
+- **macOS's `mktemp` ignores `TMPDIR`** unless it's given a full path.
 
 ## Edge cases
 
@@ -141,24 +135,28 @@ The design stands on the first two. If either fails, stop and rethink.
 - **A bare name can be shadowed** by another program of the same name earlier on `PATH`. Pick a distinctive one.
 - **An ask rule for edits** should cover the plugin's source. A shell command can still change a file that an edit rule covers, so changes are caught in review.
 
-## Decisions for the owner
+## Decisions (the owner's, 2026-12-28)
 
-1. **Plugin from the start,** or the personal setup first? (Recommended: plugin.)
-2. **Marketplace repo:** private or public? (Recommended: private until it has held up.)
-3. **Platforms:** macOS only at first? (Recommended: yes, and say so in its README.)
-4. **After a cleanup:** remove the folder, or empty and keep it? (Recommended: keep it. It's simpler and nothing breaks later.)
-5. **Abandoned folders:** list only, or offer to remove those over some age? (Recommended: list only.)
-6. **Every project, or only those that opt in?** (Recommended: every project, with a way to opt out.)
-7. **This repo afterwards:** drop its copy, or keep it? (Recommended: keep it. The repo is public, and `just clean-temp` works for someone without the plugin. The justfile's `TMPDIR` would win inside recipes, so check that the two agree on one folder.)
+1. **A plugin from the start.**
+2. **A private marketplace repo** at first. Public is decided again once it has held up.
+3. **macOS only** at first. Anywhere else the hook does nothing, the command refuses, and the README says so.
+4. **A cleanup empties the session's folder and keeps it,** so nothing later in the session breaks.
+5. **Other sessions' folders are judged by whether their session is open, not by age:**
+   - The hook records Claude's process ID and start time with the session's ID. A folder is in use while its recorded process lives and still has that session, or while any process has the folder as its `TMPDIR` or something in it open. Those are skipped. (An idle session may have no process on its folder, so the processes alone don't tell.)
+   - A dead folder with files in it is listed with its size, and a total. It is never deleted.
+   - Dead empty folders are removed, with `rmdir` alone, and reported as a count.
+   - Where it can't tell, the folder is listed as unknown and left alone.
+6. **Off by default; a project opts in.** So it isn't installed at user scope for everything.
+7. **In seiza the plugin replaces today's version, and seiza is where it's tested first.** Today's version is switched off but kept, so going back is easy. It's deleted only when the owner says the plugin is better.
 
 ## Order of work
 
-1. Use this repo's version for a few sessions, and note here anything that goes wrong.
-2. Settle the decisions, and run the tests above with a throwaway hook.
-3. Move the script and its tests over, made general. Every guarantee above keeps a test.
-4. Add the hook, the skill, and the manifest. Try it with `--plugin-dir` in this repo and in one that has no `just`.
-5. Review it as code that deletes files: a code review, and a read by the owner.
-6. Publish to the marketplace, install at user scope, and add the one allow rule, with the owner's OK.
-7. Update this repo's `CLAUDE.md` and `docs/DECISIONS.md`, then delete this file.
+1. ~~Use this repo's version for a few sessions.~~ Done: 14 cleanups in five sessions, about 160 GB freed, none failed.
+2. ~~Settle the decisions and run the tests.~~ Done.
+3. ~~Move the script and its tests over, made general.~~ Done.
+4. ~~Add the hook, the skill, and the manifest, and try it with `--plugin-dir`.~~ Done, in throwaway projects.
+5. Review it as code that deletes files: ~~a code review~~ (done, six findings fixed), and a read by the owner.
+6. Push it to a private repo, install it in seiza alone (`--scope local`), and add the one allow rule, each with the owner's OK.
+7. In the same change, switch this repo's version off: the justfile's `TMPDIR` line, which would win inside recipes, and `just clean-temp`. Point `CLAUDE.md` at the plugin. Keep the script and its tests until the owner says the plugin is better; then delete them, update `docs/DECISIONS.md`, and delete this file.
 
 **Done when:** in two projects, one of them without `just`, a session's temp files land in its own folder; the cleanup runs unasked and removes only that; a second session's running check is untouched; and turning the plugin off puts everything back as it was.
