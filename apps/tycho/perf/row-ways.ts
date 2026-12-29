@@ -18,14 +18,17 @@
 //   `EXISTS`;
 // - `stored`: a semi join to the grouping's stored table;
 // - `keys`: a semi join to a small table of the kept keys, the grouping's
-//   table dropped before it's read.
+//   table dropped before it's read;
+// - `slice`, for `range` alone and only when named: a semi join to the
+//   view's own index, already built, of the range's row numbers.
 // Its jobs:
 // - `index`: the view's index, as its filter job writes it;
 // - `copy`: a sort's copy over it (×3 alone: Tycho sorts no larger file);
 // - `number`, `text`: a profile's exact stage of `H` and of `full_name`;
 // - `find`: find's count of a term in every column;
-// - `range`: a sum over 1,000 rows in the file's middle, as a selection's
-//   summary reads a filtered view's (`FilteredRange::rows_between`);
+// - `range`: a sum over 1,000 rows in the file's middle (`--range` of them),
+//   as a selection's summary reads a filtered view's
+//   (`FilteredRange::rows_between`);
 // - `beside-number`, `beside-text`, `beside-find`: each of those three sent
 //   beside a build (three medians by 1.57 M keys, in the background lane).
 // Each is sent in the lane the app sends it in: the index and the profile's
@@ -48,7 +51,7 @@
 //
 // Usage: just tycho row-ways [url] [--files x3,x27] [--cases class,pdes,first_obs]
 //        [--ways exists,stored] [--jobs index,find] [--orders H]
-//        [--at own:2048] [--runs n] [--out file]
+//        [--range 1000] [--at own:2048] [--runs n] [--out file]
 // `--at limit:spill`: `limits.ts`'. A case takes 5 to 60 s, so name what's
 // asked rather than run it all, one run at a time: another beside it moves
 // the times. Needs `just tycho drop-files x3.parquet
@@ -68,7 +71,7 @@ const flag = (name: string) => {
 const NAME = 'tycho/all-rows.parquet';
 const TIMES: Record<string, number> = { x3: 3, x27: 27 };
 const CASES = ['class', 'pdes', 'first_obs'];
-const WAYS = ['every', 'exists', 'stored', 'keys'];
+const WAYS = ['every', 'exists', 'stored', 'keys', 'slice'];
 const BESIDE = ['beside-number', 'beside-text', 'beside-find'];
 const JOBS = ['index', 'copy', 'number', 'text', 'find', 'range', ...BESIDE, 'order'];
 const chosen = (name: string, all: string[], some = all) => {
@@ -82,14 +85,15 @@ const chosen = (name: string, all: string[], some = all) => {
 };
 const files = chosen('files', Object.keys(TIMES));
 const cases = chosen('cases', CASES);
-const ways = chosen('ways', WAYS);
+const ways = chosen('ways', WAYS, WAYS.slice(0, -1));
 const jobs = chosen('jobs', JOBS, JOBS.slice(0, -1));
 const orders = chosen('orders', ['H', 'full_name', 'shuffled']);
 const runs = Number(flag('runs') ?? 1);
+const RANGE = Number(flag('range') ?? 1000);
 const [limit, spill] = (flag('at') ?? 'own:0').split(':');
 const settings: Settings = { limit: limit === 'own' ? null : Number(limit), spill: Number(spill) };
-if (Number.isNaN(settings.limit) || Number.isNaN(settings.spill) || !(runs >= 1)) {
-  console.error('--at takes limit:spill in MiB (`own` for DuckDB’s limit), --runs a count from 1');
+if (Number.isNaN(settings.limit) || Number.isNaN(settings.spill) || !(runs >= 1) || !(RANGE >= 1)) {
+  console.error('--at takes limit:spill in MiB (`own` for DuckDB’s limit), --runs and --range a count from 1');
   process.exit(2);
 }
 const DROP = join(import.meta.dirname, '../data/drop');
@@ -134,10 +138,10 @@ const findSql = (rows: string) => {
   const half = flags.length / 2;
   return `SELECT coalesce(sum((${flags.slice(0, half).join(' + ')}) + (${flags.slice(half).join(' + ')})), 0)::BIGINT AS matches FROM (SELECT ${ROW} AS __seiza_at, * FROM (${rows}))`;
 };
-/** A thousand rows of a file of `rows`, from its middle. */
+/** `--range` rows of `file`, about its middle. */
 const rangeOf = (file: string) => {
-  const middle = Math.floor((TIMES[file]! * 1_567_523) / 2);
-  return `file_row_number >= ${middle} AND file_row_number < ${middle + 1000}`;
+  const from = Math.max(0, Math.floor((TIMES[file]! * 1_567_523 - RANGE) / 2));
+  return `file_row_number >= ${from} AND file_row_number < ${from + RANGE}`;
 };
 /** The range's sum over `kept`, whose one numbered scan reads those rows. */
 const rangeSql = (kept: string, file: string) => {
@@ -145,6 +149,9 @@ const rangeSql = (kept: string, file: string) => {
   if (kept.split(scan).length !== 2) throw new Error("couldn't find where the rows are numbered");
   return `SELECT count(*) AS n, sum(spkid) AS s FROM (${kept.replace(scan, `${scan} WHERE ${rangeOf(file)}`)})`;
 };
+/** The same sum, its rows those the view's index (`tycho_view.made`) has. */
+const sliceSql = (file: string) =>
+  `SELECT count(*) AS n, sum(spkid) AS s FROM (SELECT file_row_number AS ${ROW}, spkid FROM read_parquet('${NAME}', file_row_number = true) WHERE ${rangeOf(file)}) WHERE ${ROW} IN (SELECT ${ROW} FROM tycho_view.made WHERE ${rangeOf(file).replaceAll('file_row_number', ROW)})`;
 /** What's compared of a job's answer: never the mean, whose last digits
  *  follow the order its rows are added in. */
 const answerOf = (job: string, sql: string) => {
@@ -235,7 +242,8 @@ async function runWay(browser: Browser, file: string, test: Printed, way: string
   const side = await openPage(browser, url, settings, join(DROP, `asteroids-${file}.parquet`), NAME);
   const { page, worker } = side;
   try {
-    const { index, reads } = test.ways[way]!;
+    // The index a `slice` reads is today's.
+    const { index, reads } = test.ways[way === 'slice' ? 'exists' : way]!;
     const made: Record<string, number> = {};
     const make = async (name: string, sql: string) => {
       const [before, started] = [await counted(page), performance.now()];
@@ -250,13 +258,14 @@ async function runWay(browser: Browser, file: string, test: Printed, way: string
       await must(page, 'DROP TABLE tycho_view.grouping');
       await must(page, 'CHECKPOINT tycho_view');
     }
+    if (way === 'slice') await make('index', index.replace(/^CREATE TABLE \S+/, 'CREATE TABLE tycho_view.made'));
     const beside = job.startsWith('beside-');
     const what = job.replace('beside-', '');
     // The lane the app sends each in: "Show all rows"' index and a profile's
     // reads in the background, a sort's copy and find's count ahead of it.
     const background = what !== 'copy' && what !== 'find';
     const kept = keptOf(index);
-    const query = what === 'find' ? findSql(kept) : what === 'range' ? rangeSql(kept, file) : reads[what];
+    const query = what === 'find' ? findSql(kept) : what === 'range' ? (way === 'slice' ? sliceSql(file) : rangeSql(kept, file)) : reads[what];
     const [before, heapBefore] = [await counted(page), (await heldIn(worker)).heap / MIB];
     let refused: string | null = null;
     let buildRefused: string | null = null;
@@ -405,7 +414,7 @@ try {
         if (job === 'order' || (job === 'copy' && file !== 'x3')) continue;
         if (test.case === 'first_obs' && !(job === 'index' || (file === 'x3' && !job.startsWith('beside-')))) continue;
         // With no condition its rows are the case's only where all are kept.
-        for (const way of ways.filter((way) => way !== 'every' || test.more === 1)) for (let run = 0; run < runs; run++) await guarded(`${file} ${test.case} ${way} ${job}`, () => runWay(browser, file, test, way, job));
+        for (const way of ways.filter((way) => (way !== 'every' || test.more === 1) && (way !== 'slice' || job === 'range'))) for (let run = 0; run < runs; run++) await guarded(`${file} ${test.case} ${way} ${job}`, () => runWay(browser, file, test, way, job));
       }
     }
     if (jobs.includes('order')) for (const column of orders) await guarded(`${file} order ${column}`, () => order(browser, file, column));

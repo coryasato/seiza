@@ -2833,3 +2833,14 @@ Results: no results note (Tycho records no measurements).
 - **The review found the script would have passed on a broken engine.** After a refusal nothing asked whether DuckDB still answered, which is one of the four things the part was judged by.
 
 Results: no results note (Tycho records no measurements); the tables are in [the note](../../../docs/research/tycho-memory.md).
+
+## DuckDB's memory, part B: decided (M45, 2026-12-29)
+
+**Surprises:**
+- **The best way wasn't among the three measured.** Part A timed three ways for a grouped view to find its rows. Reading why a selection's sum was slow showed a fourth: the view had stored its own row numbers all along. It took no time and no table.
+- **One limit did two jobs.** Reading what the budget stops, to write its form, showed that a file stopped by it could be given no filter, and was told to close a view it might not have.
+- **DuckDB had changed the words a guard listens for.** Trying whether an ended database could be put back printed "IO Error" where the load's guard looks for "FATAL Error". The upgrade's checks never ran a load out of memory at its last checkpoint, and the guard's tests hold the old words.
+- **A comment said the lock refuses `ATTACH`, and it doesn't.** Not for a database in memory. The simplest way back had been ruled out by a line nobody had tried on 2.0.1.
+- **A form's fact was wrong, and the owner picked on it.** It said a CSV is read again after a restart. One that stopped partway is closed, by a rule of the owner's own, and a file at its limit is just the one that runs out of room. The cross-check found it by reading the new decision against the old one; asked again, the answer changed.
+
+Results: no results note (Tycho records no measurements); the tables are in [the note](../../../docs/research/tycho-memory.md), "Read for the decisions".

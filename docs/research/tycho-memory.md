@@ -75,7 +75,7 @@ Tables that don't compress, 64 MiB each, kept until DuckDB refused:
 - **The spill holds kept tables too, and `MEMORY_SQL` doesn't count them:** at a 2,048 MiB limit it says 1,975 where 5,184 are kept. A budget over the spill needs `temporary_storage_bytes` beside it.
 - **Past the cap the end is the same,** a checkpoint that ends the database.
 - **The buffers pass the cap** by up to 160 MiB here, 224 at most in any run ("The cap").
-- **An ended database's buffers aren't given back:** its tables can't be dropped.
+- **An ended database's buffers aren't given back** while it's attached: its tables can't be dropped. Detached, most are ("Read for the decisions").
 
 ## Where a grouping runs out, the spill off
 
@@ -289,13 +289,46 @@ No tab ended, and DuckDB answered after each refusal. The kept tables, the sort 
 
 **Of the device's memory, only Chromium says anything:** `navigator.deviceMemory` is 16 there, which is right, rounded to a power of two and [held between 2 and 32 (8 at most on Android)](https://groups.google.com/a/chromium.org/g/blink-dev/c/vXtAmrVZeDk); Firefox and WebKit have none. All three let a page declare a 4 GiB wasm memory, so growing one tells nothing. A figure by device would be Chromium's alone, and a guess elsewhere.
 
+## Read for the decisions
+
+2026-12-29, Chromium on the release build, one run a case, what the tables above left open.
+
+**Builds admitted at the line, the spill on.** Each beside as much held as admission lets it start with (`limits`, `--held`):
+
+| Build | Held | Off | own, 1,792 |
+|---|---:|---|---|
+| Three medians, 42 M rows, 1.57 M keys | 176 | 14.7 s, heap 1,812 | 13.6 s, 1,813 |
+| A sort's copy, 4.7 M rows | 1,152 | 6.9 s, 2,836 | 7.3 s, 2,838 |
+
+Every answer right, and no buffer used in either.
+
+**Groupings beside 2,048 MiB held, the cap 1,792** (`groupings`, `--held 2048`): a median over 10 M groups stored in 8.9 s, heap and buffers 4,101 at most (with the spill off it already runs close to the limit beside 1,400); 10 M with all four summaries refused after 9.7 s at 5,505 ("Allocation failure"), the engine answering.
+
+**A build's checkpoint has the cap for its room.** `asteroids-x3.parquet` copied again and again beside 2,252 MiB, as above: 12 copies kept where 2 were with the spill off. The thirteenth's checkpoint filled the cap and ended the database, in new words ("failed to offload data block", the setting named).
+
+**An ended database can be put back under the lock.** At a 512 MiB limit, `DETACH tycho_view` and `ATTACH ':memory:' AS tycho_view (COMPRESS)` were both taken with the configuration locked and external access off, in Chromium and WebKit. The new database stores and checkpoints, `tycho_csv`'s rows are untouched, and DuckDB's count falls to nothing; of 288 MiB of buffers, 96 to 128 stayed.
+
+**What DuckDB 2.0.1 says as a checkpoint ends a database is an `IO Error`,** not the `FATAL Error` of 1.32.0: "IO Error: Checkpoint failed for database "tycho_csv". The database has been invalidated. Original error: could not allocate block…", and at each read after, "IO Error: Database "tycho_csv" has been invalidated because checkpointing failed." `chunked::ended_by` and `out_of_memory` look for the old words alone, so a load whose last checkpoint ends its database is taken for whole.
+
+**"Show all rows", a fourth way: a selection's sum by the view's own index.** The index holds the row numbers kept, so a range's rows are a semi join to its slice, with no grouping and no table more (`row-ways`, `--ways slice`, `--range`). On ×27 over 1.57 M groups:
+
+| Rows summed | `EXISTS` | Keys | The view's index |
+|---|---|---|---|
+| 1,000 | 7.6 s, +113 MiB | 0.2 s, +89 | **0.0 s, +0** |
+| 1 M | 8.5 s, +184 | 0.5 s, +89 | **0.2 s, +32** |
+| 42.3 M, every one | 17.1 s, +1,209 | not run | 4.7 s, +1,556 |
+
+A row number is never NULL, so the join can be written as a condition (`IN`) wherever the rows are numbered, which a join to the keys can't. Its hash is the range's size: past some millions of rows it needs a bound. A profile's reads and find's count weren't timed this way.
+
 ## What this comes to
 
 Under the four lines:
 
 - **The budget's old reason is gone** (no row lost past 2 GiB in any browser), and there is a new one: **a checkpoint needs room, and one that has none ends the database.** Any new figure is chosen by the room left for the largest table's checkpoint.
-- **The spill is worth deciding on, at DuckDB's own limit alone, under a cap of 1,792 MiB:** 2,048 passes 6 GiB. It finishes 8 of 9 groupings that fail today, and refuses none that Tycho runs today: five medians over ×27 are refused with it and finish without, but admission refuses them already. What it does to the rest of what's admitted, close to the line, wasn't read. The two lower limits had larger caps, so a lower limit under this one wasn't tried. Kept tables go into the buffers with everything else, uncounted by `MEMORY_SQL`.
+- **The spill is worth deciding on, at DuckDB's own limit alone, under a cap of 1,792 MiB:** 2,048 passes 6 GiB. It finishes 8 of 9 groupings that fail today, and refuses none that Tycho runs today: five medians over ×27 are refused with it and finish without, but admission refuses them already. What it does to what's admitted close to the line was read after ("Read for the decisions"): nothing. The two lower limits had larger caps, so a lower limit under this one wasn't tried. Kept tables go into the buffers with everything else, uncounted by `MEMORY_SQL`.
 - **A reserve from known groups refuses more that works than it is worth,** unless a refusal can be passed over.
 - **"Show all rows" is a question of time now, not of memory.** The reserve an index and a sort's copy hold for it can go with no change to its SQL, once `peaks`' cases agree; an export's waits on them. A table of the kept keys, the view's own, takes a quarter to two thirds off its index and its profile over many groups and makes a selection's sum 30 times faster (×27); joining the grouping's table is as fast and ties the view to another's.
 - **A sort as row numbers is worth a milestone for files past `SORT_LIMIT` alone,** where there is no sort today: 1.6 GiB to build, and pages from 0.2 to 7 s by the column, the first up to 5 s. Under it, the copy's pages are far faster.
 - **No figure by browser:** the three are alike, and Safari itself with them. **None by device:** two of the three can't say what they run on.
+
+**Decided 2026-12-29:** [Tycho's decisions](../../apps/tycho/docs/DECISIONS.md), "Scope", under that date.

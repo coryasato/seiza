@@ -36,7 +36,7 @@ From M10 on, each milestone's spec, checks, and evidence is in [`docs/milestones
 | M28–M36 | Open from a URL, the ledger, the hardening, the instructions, trust, and the engine split into a core and plugins | Done 2026-12-12 to 2026-12-18 |
 | M37–M41 | Kept views and links, JSONL, nested values, and compressed files | Done 2026-12-20 to 2026-12-23 |
 | M42–M44 | The sweep by hand, mutation testing, and the release | Done 2026-12-25 to 2026-12-26 |
-| M45 | DuckDB's memory: the budget, the spill, and "Show all rows" | Open since 2026-12-28 ("Active milestone") |
+| M45 | DuckDB's memory: the budget, the spill, and "Show all rows" | Open since 2026-12-28, decided 2026-12-29 ("Active milestone") |
 | Next | Excel files, read and exported | After M45 ("The order") |
 
 **Closing a milestone:** every "done when" check passes; every part that changed the crate's Rust has its diff's mutants counted under it, none left alive unanswered (`perf/CLAUDE.md`, "Mutation testing, by hand"); new decisions are in `docs/DECISIONS.md`; a `docs/LESSONS.md` entry is written; and the milestone's spec and evidence move from here to the end of `docs/milestones.md`, its row above folded into its range. Tycho records no measurements (root `docs/DECISIONS.md`, "Measurement protocol", 2026-11-17); what it still checks is in M11.
@@ -58,7 +58,7 @@ From M10 on, each milestone's spec, checks, and evidence is in [`docs/milestones
 
 ### M45: DuckDB's memory
 
-Opened 2026-12-28, right after the DuckDB upgrade and ahead of Excel files (the owner's order: `docs/DECISIONS.md`, "Scope", 2026-12-27). Planned in four parts, five sessions to start with: measured (two), decided, the limits built, and "Show all rows" with the close. Parts C and D are written out at B3, from what A finds and the owner picks: until then their checks are the least each must hold.
+Opened 2026-12-28, right after the DuckDB upgrade and ahead of Excel files (the owner's order: `docs/DECISIONS.md`, "Scope", 2026-12-27). In four parts, seven sessions: measured (two), decided, the limits built (three), and "Show all rows" with the close. Decided 2026-12-29; Part C is next.
 
 **What it is:** how much DuckDB may hold and take, settled once on DuckDB 2.0.1: what Tycho lets a file and its views keep, what a build is admitted to, whether what doesn't fit is refused or spilled into the tab's memory, and what "Show all rows" costs. Measured first, then decided together, since each figure rests on the others.
 
@@ -69,11 +69,11 @@ Opened 2026-12-28, right after the DuckDB upgrade and ahead of Excel files (the 
 - **A memory warning before a grouping:** decided against, 2026-12-04 ("Scope"), and not reopened by itself.
 - **A sort built another way:** A6 times it; building it would be a milestone of its own.
 
-**What stands today:**
+**What stands until Part C is built:**
 
 | | Its value | What it does | Where |
 |---|---|---|---|
-| The budget | 1,536 MiB | Caps what is kept: a CSV's or a JSONL file's rows, and what views built. A load past it stops, its rows kept | `chunked::MEMORY_BUDGET` |
+| The budget | 1,536 MiB | Stops a CSV's or a JSONL file's load, its rows kept, and any filter's index or sort's copy; a grouping never meets it | `chunked::MEMORY_BUDGET` |
 | The peak's line | 2,918 MiB: DuckDB's limit less 256 | What is held and a build's estimated peak must fit under it, or the build is refused at its turn | `peak::PEAK_LINE` |
 | DuckDB's own limit | 3,174 MiB, its default | Past it a query fails, "Out of Memory Error" | `peak::DUCKDB_LIMIT`, a copy of the figure: nothing sets it |
 | The spill | Off | On, what doesn't fit DuckDB's limit goes to buffers in the tab's memory, outside the wasm heap | the engine's `NOTHING_KEPT` (`engines/duckdb/web/src/engine.ts`) |
@@ -105,32 +105,46 @@ No app code changes. What a case needs changed (the budget lifted, the spill on)
 
 #### Part B: decided (one session, the owner beside: B1 to B3)
 
-- [ ] **B1. The owner's forms,** one at a time, each with A's figures and a recommendation:
-  1. the budget: kept, raised, or gone in favor of the peak's line alone;
-  2. the spill: off, or on, and then DuckDB's limit, the cap, and whether for every host or for Tycho alone;
-  3. with it on, what admission does with a build that would spill: refuse as now, let it, or say so first;
-  4. a grouping's reserve where its groups are known;
-  5. "Show all rows"' condition;
-  6. whether any figure differs by browser or device;
-  7. what line 3 counts: DuckDB's heap and buffers alone, as its words say and A7's figures are read, or the whole tab, which passes 6 GiB in Chromium and Safari at the cap A7 found;
-  8. a checkpoint with no room left, which ends the database and every view's rows with it: the room kept for it, and what the app does and says when it happens all the same (today it drops the error);
-  9. whether a sort as row numbers gets a row in the roadmap (A6), for files past `SORT_LIMIT`.
-- [ ] **B2. Each is a decision** in `docs/DECISIONS.md` ("Scope"), or the engine's ("Engine and bridge") where the core changes, with what was dropped and why.
-- [ ] **B3. Parts C and D specced here** from them, a session each, or struck where nothing changes. The words a visitor reads (a load stopped, a build refused, a step that spills) are the owner's too.
+- [x] **B1. The owner's forms,** one at a time, each with A's figures and a recommendation. *2026-12-29,* each as recommended:
+  1. **The budget:** a file's rows up to 2,048 MiB; what views build capped by the peak's line alone.
+  2. **The spill:** on, for Tycho alone, at DuckDB's own limit, capped at 1,792 MiB.
+  3. **Admission:** the same line; a build that spills says so as it runs; what's spilled counts as held.
+  4. **A grouping's reserve:** as it is, its groups known or not.
+  5. **"Show all rows":** its condition stays; a selection's sum reads the view's own index, up to about 4 million rows; the reserve for the condition goes.
+  6. **By browser or device:** nothing differs.
+  7. **What line 3 counts:** DuckDB's heap and the buffers.
+  8. **A checkpoint with no room left:** the views' database is put back in place, saying why, and the file stays open; no more room set aside. Asked twice: the first form's facts were wrong for a file that stopped partway.
+  9. **A sort as row numbers:** in the roadmap, item 9.
 
-#### Part C: the limits, built (one session)
+  And the words, as drafted, with the memory meter's ("1,204 of 2,918 MiB"). What A had left open was run first ([the note](../../docs/research/tycho-memory.md), "Read for the decisions"): builds at the line with the spill on, groupings beside 2 GiB, the index's way for a sum, and what an ended database takes.
+- [x] **B2. Each is a decision** in `docs/DECISIONS.md` ("Scope", 2026-12-29), with what was dropped and why. None is the engine's: its core doesn't change.
+- [x] **B3. Parts C and D specced here,** the words a visitor reads in them the owner's.
 
-- [ ] **C1. The figures B1 set,** in `chunked.rs`, `peak.rs`, and the lockdown's steps, DuckDB's limit read or set in one place rather than copied. `just tycho peaks --estimate` passes for each kind of build whose reserve moved.
-- [ ] **C2. The two messages true:** "past ~2 GiB, DuckDB-Wasm drops rows without an error", in `check_chunk` and in `short`, goes, or stays because A2 saw it; and so does each guard that rests on the same fault, with the tests that hold its words (`chunked/tests.rs`, `jsonl/tests.rs`).
-- [ ] **C3. If the spill is on:** `sql::MEMORY_SQL` and the Engine tab say what is spilled or say they don't; `chunked::out_of_memory` knows the cap's words, inside a commit's error too ("failed to offload data block"); `lockdown` holds what a locked query may now write (`js_buffer://tmp`); the engine's gate has the case turned around, or a case each way; and the engine's `README.md`, "Limits", says so. A change to the core is run through `just observatory bytes`, its files a line in the drift note.
-- [ ] **C4. It holds:** `just duckdb check` if the core changed, and `just tycho check`; `lockdown`, `read`, `jsonl`, `group`, `views`, `recovery`, and `engine` in three browsers; `memory`, `sorts`, `builds`, `interplay`, and `heap` by hand; and the loads by hand past the old budget. At the figures as built, `just tycho limits` (kept tables, the sort, the medians) and `just tycho groupings` (A3's failures and 30 M groups with all four summaries) again, in three browsers, held to A1's lines. After the code review, the diff's mutants counted (`peak.rs`, `chunked.rs`).
+#### Part C: the limits, built (three sessions: C1 to C4, C5, then C6 and C7)
+
+- [ ] **C1. The spill on:** `SET GLOBAL temp_directory = 'js_buffer://tmp'` and `SET GLOBAL max_temp_directory_size = '1792MiB'` among `engine::lockdown`'s steps before the lock; `db.open`'s `spill` stays off in the core. The lock reads back; `just tycho lockdown` holds what a locked query may now write (`js_buffer://tmp`, and nothing else new) and that the origin's storage stays empty. The engine's `README.md`, "Limits", says a host may turn the spill on so; Tycho's own is D5's.
+- [ ] **C2. The figures:** a load stops at 2,048 MiB (`chunked::MEMORY_BUDGET`, named for the load alone; `perf/jsonl-limits.ts` reads it by name). A view's build meets the peak's line and no budget: `ViewSettings::memory_budget`, `full`, `FULL_MEMORY`, and `refusal_words` go, and a CSV's own check in `table::refuse_sort`, its sort refused at its turn as any build is. DuckDB's limit, the line, and the cap stand in one place, the limit read back from DuckDB rather than copied, or a check that holds the copy to it.
+  - **Admission stands alone:** a build whose reading of DuckDB's memory fails isn't let through, as it is today ("the engine's own budget check still stands", `Workbench::admit`).
+  - **What is held counts what is spilled** (`duckdb_memory()`'s `temporary_storage_bytes`), in admission, a load, and a table's size alike, natively tested, by a query of Tycho's own: the engine's `MEMORY_SQL` is as it was. The test for reads still under way (counted less the tables) leaves out the tables' own spill. The scripts that judge Tycho's lines read the same query (`peaks`, `sizes`, `memory`, `sorts`). *Read first:* whether a block is ever counted in both columns, and whether a canceled build gives its buffers back.
+- [ ] **C3. No message or guard for a fault that's gone:** "past ~2 GiB, DuckDB-Wasm drops rows without an error" goes from `check_chunk` and `short`, and with it `EMPTY_CHUNK_SUSPECT`, `rows_dropped`, and the second count of an index with no rows (`memory_past_half`, and the remote figure that counts it). The checks of a stored table's count that cost no query stay, not blaming memory. **DuckDB 2.0.1's words are known:** `ended_by` and `out_of_memory` take "IO Error: Checkpoint failed for database … has been invalidated" and the cap's "failed to offload data block", and each later statement's "Database … has been invalidated because checkpointing failed", with tests in DuckDB-Wasm's own words. That last is how a database ended in the middle of a load is heard, whose checkpoint's error is dropped there (`make_chunk`, `csv.rs`, `jsonl.rs`): its rows are never said to be kept. *Today a load whose last checkpoint ends its database is taken for whole.* The comment that the lock refuses `ATTACH` (`chunked::ATTACH_SQL`) says what was read.
+- [ ] **C4. What the page says:** the meter against the peak's line with its new note, in the list's foot and the Engine tab, counting what admission counts (a remote file's read-ahead too), its bar full past the line; a task that spills says "using 1.2 GiB more of the tab's memory" on its line and in the haze, from the reading its poll makes, which a totals read and an export then need too; the load's stop, without the old reason; and "Close a view" only where a view holds something. A read that isn't a task (find, a profile, a sum) shows in the meter alone, and at the cap fails in DuckDB's words as it does today. Each word is natively tested, `perf/views.ts` holds the meter's, and one check makes a grouping spill through the page and reads its line.
+- [ ] **C5. A build's checkpoint that ends `tycho_view` has it put back:** `view_rows::checkpoint` answers what happened, and every build and an admission's own checkpoint passes it on. Tycho then detaches the database and attaches an empty one (`table::VIEW_ATTACH_SQL`), nothing building meanwhile. DuckDB stays up and the file is neither read again nor closed. It's an event of the recovery's machine, no stop: its rule in `recovery.rs`' header, defined in every state, and its case in `rows/tests/recovering.rs` first, then the model test.
+  - **Whose table ran out:** its rows rest, with the words and "Try again", never built again unasked, so nothing loops. A filter's index and a sort's copy are given to their view before their checkpoint, so there the step had landed: its rows rest all the same, and a shared copy's every reader with them.
+  - **An admission's checkpoint, or a dropped table's,** has no build to name: the notice says the views are built again as they're opened, and the build waiting goes on.
+  - **A rebuild's** (a recovery under way, or this one's own) rests that view alone; a second in a row closes nothing.
+  - **Where the detach or the attach is refused,** the notice offers "Restart DuckDB".
+  - Nothing of the ended database is named after. `just tycho recovery` lands it in three browsers (Firefox takes the two statements for the first time) on a Parquet file, a CSV read whole, and one stopped at its limit, whose rows are all there after.
+- [ ] **C6. It holds:** `just tycho check`; `lockdown`, `read`, `jsonl`, `group`, `views`, `recovery`, and `engine` in three browsers; `memory`, `sorts`, `builds`, `interplay`, `sizes`, and `heap` by hand; `just tycho peaks --estimate`. **A file stopped at 2,048 MiB** takes a filter, which is refused there today, and a grouping, and pages beside them (the 4 GB JSON Lines file, and a CSV read past the old budget). At the figures as built, `just tycho limits` (kept tables, the sort, the medians, some with tables held) and `just tycho groupings` (A3's failures, 30 M groups with all four summaries, and some beside 2 GiB held) again, in three browsers, held to A1's lines. One run at a time: two would share the machine's memory.
+- [ ] **C7. After the code review, the diff's mutants** counted (`peak.rs`, `chunked.rs`, `holds.rs`, `recovery.rs`), and the decisions tagged "Superseded in part 2026-12-29" for this part archived as they were (2026-11-30, 2026-11-26, 2026-12-12, 2026-12-28). The files that state the old budget, the spill as off, or the old guards say what's built: `crate/CLAUDE.md`, `perf/CLAUDE.md`, and in `.claude/rules/tycho/`, `recovery.md`, `frame.md`, `build-checks.md`, `holds.md`, and `tasks.md`; and the comments in `limits.rs`, `peak.rs`, and `perf/sorts.ts`.
 
 #### Part D: "Show all rows", and the close (one session)
 
-- [ ] **D1. Its condition as B1 chose it,** in the one function it shares with the totals' semi join, with `peak::Condition` and `peak::Through` fitted again from `peaks`' `rows-all` cases. `group-check` and `export-check` pass, a NULL key's rows among them, and so do `group`, `views`, `export`, `kept`, and `recovery` in three browsers. *If it stays as it is:* the reads beside a build that carry it (the profile's exact stage and bins, find's count and place, the catalog's questions: `Workbench::rows_condition`) have an answer all the same: A5 read at most 1,670 MiB for one beside a build, some 200 over the same with no condition, inside the 256 the peak's line leaves. *If it's a table of the keys:* its index and a selection's sum on ×27 timed again, against A5's 16.5 s and 7.2 s.
-- [ ] **D2. The diff's mutants** counted after the code review, `group.rs`' among them.
-- [ ] **D3. `README.md` true:** "File size limits" (the 1.5 GiB, what a CSV and a JSONL file reach, "Past 2 GiB…") and every other figure of memory measured on 1.32.0 and not since, each read again or saying its version; `holds.md`, `tasks.md`, `read.md`, and `jsonl.md` with it.
-- [ ] **D4. The close,** by "Closing a milestone". Whether it is deployed by itself or with Excel files is asked then. The engine's `PLAN.md` ("What happens next") loses its first row.
+- [ ] **D1. A selection's sum over "Show all rows" reads the view's own index:** the source's rows between the slice's bounds whose numbers are in the slice, up to a number of rows whose hash stays under about 150 MiB (some 4 million; set from a run), and the condition past it. Any other filter's `CASE` isn't changed, nor any read of a remote file, its figure with it. A filter typed in the view is in the same index, and a sorted view reads its copy, as now. On ×27, 1,000 rows and a million against today's 7.6 and 8.5 s, every answer native DuckDB's (`just tycho row-ways --jobs range --ways exists,slice --range n`); and on the 1 GB CSV, not timed yet, where the bound may be another.
+- [ ] **D2. The profile's exact stage and find's count by the same way, timed first** (`row-ways`, a view of a million rows and one of all): taken where the view is under D1's bound and it is clearly faster, else left, and the decision says which.
+- [ ] **D3. The condition's reserve goes** from an index and a sort's copy (`peak::Condition`, `peak::Through`) as `peaks`' `rows-all` cases agree on 2.0.1, and from an export if its own do. `group-check`, `summary-check`, and `export-check` pass, a NULL key's rows among them, and so do `group`, `views`, `selection`, `export`, `kept`, and `recovery` in three browsers.
+- [ ] **D4. The diff's mutants** counted after the code review, `group.rs`' and `peak.rs`' among them; the decisions of 2026-12-02 on the condition and 2026-12-08 on the summary's read archived as they were.
+- [ ] **D5. `README.md` true:** "File size limits" (what a CSV and a JSONL file reach at 2,048 MiB, "Past 2 GiB…", the spill and what it takes of the tab) and every other figure of memory measured on 1.32.0 and not since, each read again or saying its version; `read.md`, `jsonl.md`, and `selection.md` with it.
+- [ ] **D6. The close,** by "Closing a milestone". Whether it is deployed by itself or with Excel files is asked then. The engine's `PLAN.md` ("What happens next") loses its first row.
 
 ---
 
@@ -245,10 +259,12 @@ After Excel files, recipes, and charts, since each may add to a view's written f
   - **To settle when it opens:** how a chunk reads the second key's values (one way, set aside in 2026-12-20: from the line's own JSON by the key's exact spelling, a second way to read a column, whose cost on a large file isn't measured); what the second column is called where the file has a key `ny_1` too; a key like this that first appears late in the file, which stops the read there today; and what "Copy as SQL" writes for such a column. An empty key and a key DuckDB can't name stay refused.
   - **When it's built,** the note goes from Share's JSONL item and the bar's preview (`export::not_reopened`), and the refusal's line from `README.md`.
 
-### 9. The rows: a sample, and find that stops
+### 9. The rows: a sample, find that stops, and a sort for large files
 
 - **A random sample of the rows,** a new step and a new kind of view: `docs/personas.md` names it among the reasons to export, and a filter can't make one. Left out of Export (`docs/DECISIONS.md`, "Scope", 2026-12-09); what is open is which rows, and whether they are kept as the view changes.
 - **Find as a task that can be stopped.** Find is one foreground query over every column of every row, with no Stop, and `clear all` doesn't cancel it (measured in "Open from a URL": seconds on a dropped file, 17 to 19 minutes and nearly the whole file fetched on a 1 GB remote one). Until this is built, find is refused on a remote file past 32 MB (`docs/DECISIONS.md`, "Scope", 2026-12-10). What it is: find as a task with Stop, over the columns shown, its bytes said first on a remote file; then that refusal leaves. After the release, by the owner's choice (`docs/DECISIONS.md`, "Scope", 2026-12-26).
+
+- **A sort for Parquet files past 256 MiB,** which draw no arrow today: the file's row numbers stored in the column's order, in place of a copy of its rows (`docs/DECISIONS.md`, "Scope", 2026-12-29; measured in [the note](../../docs/research/tycho-memory.md), "A sort as row numbers"). On the 1 GB file it takes 4 to 18 s to build and keeps 93 to 174 MiB. Under 256 MiB the copy stays, its pages far faster. Open: a column whose order follows nothing in the file, 7 s a page; the first page, up to 5 s; and a page read of its own, since a filter's would read nearly the whole file.
 
 ### 10. The rest of grouping, and more samples
 
@@ -310,6 +326,6 @@ Found outside a milestone's diff, or asked and now to be settled, and left for a
 
 ## Open questions
 
-Named, not numbered: a question leaves when it's answered, its answer in `docs/DECISIONS.md`. Read through 2026-12-26. DuckDB's memory budget, with a grouping's admission, and "Show all rows"' condition are M45's since 2026-12-28 ("Active milestone").
+Named, not numbered: a question leaves when it's answered, its answer in `docs/DECISIONS.md`. Read through 2026-12-26. DuckDB's memory budget, a grouping's admission, and "Show all rows"' condition were answered 2026-12-29 (`docs/DECISIONS.md`, "Scope").
 
 - **`cf` in `wrangler`'s place.** `wrangler` 4.176.0 says on every run that `cf` 1.0 is Cloudflare's recommended default CLI, to use beside it (the owner's note, 2026-12-26). It would touch every app's Worker (`deploy`, `wrangler dev` under the checks, the secrets, a rollback), so it's a session of its own for the whole repo, after the release. To read first: what `cf` replaces, whether `wrangler` has an end date, and what `npx cf migrate --dry-run` says of each `wrangler.toml`.

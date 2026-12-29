@@ -21,7 +21,7 @@ What's next for the DuckDB engine: the active milestone's "done when" checks, th
 
 ## Active milestone
 
-None. The core changes next if Tycho's M45, DuckDB's memory, turns the spill on (below).
+None.
 
 ---
 
@@ -36,7 +36,7 @@ The owner's order (2026-12-26; the memory session placed 2026-12-27):
 | 3 | The observatory's one re-measure, over the dependency upgrade, the engine split, and DuckDB together; and Kirkwood's catch-up | theirs |
 | 4 | The first screen, drawn again | Tycho's |
 
-**If M45 turns the spill on,** the core changes with it (`db.open`'s `spill`, for every host or as a value a host gives; the cap; the README's "Limits": a locked query may then write to `js_buffer://tmp`, in the tab's memory). It's before the observatory's re-measure, so that is still run once.
+**M45 turns the spill on for Tycho alone** (decided 2026-12-29), by two settings Tycho sends before the lock, so the core doesn't change and nothing is added to the observatory's re-measure. As it's built, the README's "Limits" says a host may turn the spill on so (`temp_directory`), a locked query then writing to `js_buffer://tmp`, in the tab's memory.
 
 **Beside any of these,** sessions that are no milestone may run, each with its own code review if it changes code: Kirkwood's dependency runs, the observatory's four jobs that don't wait (its PLAN, "Catching up"), and Tycho's "Between milestones".
 

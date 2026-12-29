@@ -502,7 +502,7 @@ limits url="http://localhost:4173/" *args:
 # and beside a build), and, with --jobs order, a sort as row numbers. The
 # SQL is group.rs's ignored test print_all_rows_cases', piped in. Fails on a
 # wrong answer. --files x3,x27, --cases, --ways, --jobs, --orders,
-# --at limit:spill, --runs n; header of perf/row-ways.ts.
+# --range rows, --at limit:spill, --runs n; header of perf/row-ways.ts.
 row-ways url="http://localhost:4173/" *args:
     #!/usr/bin/env bash
     set -euo pipefail

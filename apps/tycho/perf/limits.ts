@@ -25,7 +25,8 @@
 // - `sort`, `sort-twice`, `medians`, `medians-five`: a sort's copy of that
 //   file, of it twice over (about 3.4 GiB of peak), and three medians and
 //   five by 1.57 million keys over `asteroids-x27.parquet`, each at every
-//   setting of `--at`, a page of the file read once a second beside it.
+//   setting of `--at`, a page of the file read once a second beside it,
+//   over `--held` MiB of tables where it's given (none by default).
 // - `kept`: tables that don't compress (64 MiB each, checkpointed) made
 //   until DuckDB refuses, at every setting of `--at`: how much is kept, what
 //   `sql::MEMORY_SQL` counts of it, every table read back, and what is given
@@ -58,6 +59,8 @@ const BROWSERS: Record<string, BrowserType> = { chromium, firefox, webkit };
 const browsers = flag('browsers')?.split(',') ?? ['chromium'];
 const files = flag('files')?.split(',') ?? ['text-1g.csv', 'text-1g.jsonl'];
 const heldMib = Number(flag('held') ?? 2100);
+/** A build's own: none unless asked. */
+const besideMib = Number(flag('held') ?? 0);
 const times = Number(flag('times') ?? 2);
 const at: Settings[] = (flag('at') ?? 'own:0').split(',').map((text) => {
   const [limit, spill] = text.split(':');
@@ -270,6 +273,7 @@ async function buildAt(browser: Browser, name: string, settings: Settings, pass:
   const source = `tycho/${file}`;
   const { page, worker, footprint } = await open(browser, settings, join(DROP, file), source);
   try {
+    const held = await hold(page, besideMib);
     const total = Number(await read(page, `(SELECT count(*) FROM read_parquet('${source}'))`));
     const middle = Math.floor(total / 2);
     let building = true;
@@ -316,6 +320,7 @@ async function buildAt(browser: Browser, name: string, settings: Settings, pass:
       ok = here === truth;
       answer = ok ? 'right' : truth.startsWith('none') ? `UNCHECKED (${truth})` : `WRONG (${here}, native ${truth})`;
     }
+    const heldStill = await heldWhole(page, held);
     const after = await answersAfter(page, 'tycho_view', ['DROP TABLE IF EXISTS tycho_view.built']);
     const freed = await heldIn(worker);
     const slowest = Math.max(0, ...pages);
@@ -323,10 +328,10 @@ async function buildAt(browser: Browser, name: string, settings: Settings, pass:
       name,
       pass,
       settings,
-      ok && after.ok,
-      `${answer} in ${seconds.toFixed(1)} s; counted at most ${peak.toFixed(0)} MiB, heap ${(holds.heap / MIB).toFixed(0)}, spill ${(holds.mostBuffers / MIB).toFixed(0)}, both ${(holds.most / MIB).toFixed(0)}, tab ${tab.toFixed(0) || '–'}; spill once dropped ${(freed.buffers / MIB).toFixed(0)}; ${pages.length} pages beside it, the slowest ${slowest} ms${refusedPages.length ? `, and ${refusedPages.length} REFUSED (${words(refusedPages[0]!)})` : ''}` +
+      ok && !heldStill && after.ok,
+      `${besideMib ? `${besideMib} held${heldStill ? `, HELD LOST: ${heldStill}` : ''}; ` : ''}${answer} in ${seconds.toFixed(1)} s; counted at most ${peak.toFixed(0)} MiB, heap ${(holds.heap / MIB).toFixed(0)}, spill ${(holds.mostBuffers / MIB).toFixed(0)}, both ${(holds.most / MIB).toFixed(0)}, tab ${tab.toFixed(0) || '–'}; spill once dropped ${(freed.buffers / MIB).toFixed(0)}; ${pages.length} pages beside it, the slowest ${slowest} ms${refusedPages.length ? `, and ${refusedPages.length} REFUSED (${words(refusedPages[0]!)})` : ''}` +
         (refused ? `\n        refused: ${words(refused)}; after: ${after.said}` : ''),
-      { seconds, peak, tab, holds, freed, pages, refusedPages, refused, answer, after },
+      { held: besideMib, heldStill, seconds, peak, tab, holds, freed, pages, refusedPages, refused, answer, after },
     );
   } finally {
     await page.context().close();
