@@ -77,7 +77,7 @@ Has a spreadsheet and a job to do on it, often the same job each month: a report
   - those steps shared with a colleague, who runs them on their own copy
   - in and out quickly: drop the file, pick the steps, save, done
   - something to show whoever approves tools: what the page connects to, what it stores, and how to check both
-- **Where Tycho stops, to start with:** the workbook itself. Tycho reads a sheet's values and writes a new, plain one: formatting, formulas, charts, and other sheets are not carried over, and a cell isn't changed nor a formula written. None of that is ruled out: if this person's work turns out to need one, it is a need to add above.
+- **Where Tycho stops, to start with:** the workbook itself. Tycho reads a sheet's values and writes a new, plain one: formatting, formulas, charts, and other sheets are not carried over. None of that is ruled out: if this person's work turns out to need one, it is a need to add above. A cell isn't changed nor a formula written, until the owner asks for it or a planning session adds it as a need here (`DECISIONS.md`, "Scope", 2026-12-30).
 
 ## Why anyone exports
 

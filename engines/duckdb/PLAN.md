@@ -31,7 +31,7 @@ The owner's order (2026-12-26; the memory session placed 2026-12-27):
 
 | | What | Whose |
 |---|---|---|
-| 1 | Excel files, read and exported | Tycho's |
+| 1 | Excel files, read and exported (its M46, open since 2026-12-30) | Tycho's |
 | 2 | The observatory's one re-measure, over the dependency upgrade, the engine split, and DuckDB together; and Kirkwood's catch-up | theirs |
 | 3 | The first screen, drawn again | Tycho's |
 
