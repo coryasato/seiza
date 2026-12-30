@@ -146,6 +146,13 @@ type Listed = Rc<dyn Fn(&[u64]) -> String>;
 /// range can be past it, and a list that long is SQL to parse, not a read.
 pub const LISTED_MOST: u64 = 4096;
 
+/// The most rows read by the view's own index where its filter's condition
+/// reads the source again ([`Filtered::rereads`]), a range's or the whole
+/// view's ([`ViewRows::kept_index`]): their numbers are hashed, about 33
+/// bytes each, so past it the condition is written
+/// (`docs/DECISIONS.md`, "Scope", 2026-12-29).
+pub const SLICE_MOST: u64 = 4_000_000;
+
 impl RowSource for ParquetFile {
     fn numbered_sql(&self, rows: Option<Range<u64>>) -> String {
         let mut sql = format!(
@@ -273,6 +280,10 @@ pub struct Filtered {
     /// so one that names the source (a file registered again since)
     /// reads it under its name now ([`Filtered::where_now`]).
     condition: Condition,
+    /// Whether its condition reads the source again
+    /// ([`ViewRows::filter_job_over`]), a cost each read that writes it
+    /// pays: a range reads the index instead ([`SLICE_MOST`]).
+    rereads: bool,
     /// What the source's rows were as it was built ([`RowSource::rows_id`]):
     /// its row numbers are theirs, so it's read only while the source's
     /// are the same ([`ViewRows::holds_its_rows`]).
@@ -1041,7 +1052,9 @@ impl<Q: RowSource + Clone + 'static, R: Runner> ViewRows<Q, R> {
     /// `replace_rows` with its rows. The source's rows are written as it's
     /// sent, from the source as it is then.
     pub fn filter_job(&self, where_sql: String) -> Result<FilterJob<R>, String> {
-        self.filter_job_over(move |_| Ok(where_sql.clone()))
+        let mut job = self.filter_job_over(move |_| Ok(where_sql.clone()))?;
+        job.rereads = false;
+        Ok(job)
     }
 
     /// [`ViewRows::filter_job`] of a condition that names the source
@@ -1080,6 +1093,7 @@ impl<Q: RowSource + Clone + 'static, R: Runner> ViewRows<Q, R> {
                 ))
             }),
             condition,
+            rereads: true,
             table: self.table_name(),
             database: self.settings.database.clone(),
             building: Rc::new(Cell::new(None)),
@@ -1190,6 +1204,15 @@ impl<Q: RowSource + Clone + 'static, R: Runner> ViewRows<Q, R> {
             Kind::Copy(table) => RangeRows::table(&table, rows),
             Kind::Index(table) => {
                 let listed = listed_for(&self.query, &rows);
+                // Never over a source that reads by rows: what its reads
+                // fetch is figured from the condition's columns.
+                let sliced = !self.query.reads_by_rows()
+                    && rows.end.saturating_sub(rows.start) <= SLICE_MOST;
+                let where_sql = match &self.filter {
+                    Some(filter) if filter.rereads && sliced => slice_keeps_sql(&table, &rows),
+                    Some(filter) => filter.where_now(),
+                    None => String::new(),
+                };
                 RangeRows::Filtered(FilteredRange {
                     slice_sql: if listed.is_some() {
                         slice_rows_listed_sql(&table, &rows)
@@ -1198,14 +1221,27 @@ impl<Q: RowSource + Clone + 'static, R: Runner> ViewRows<Q, R> {
                     },
                     numbered: numbered_for(&self.query),
                     listed,
-                    where_sql: self
-                        .filter
-                        .as_ref()
-                        .map(Filtered::where_now)
-                        .unwrap_or_default(),
+                    where_sql,
                 })
             }
         })
+    }
+
+    /// The index that says which of the source's rows are in view, where a
+    /// read of all of them takes it rather than the filter's condition: one
+    /// that reads the source again, over at most [`SLICE_MOST`] rows, built
+    /// over the rows the source holds now. Never of a source that reads by
+    /// rows, as [`ViewRows::range_rows`] says.
+    pub fn kept_index(&self) -> Option<&str> {
+        self.filter
+            .as_ref()
+            .filter(|filter| {
+                filter.rereads
+                    && filter.rows <= SLICE_MOST
+                    && !self.query.reads_by_rows()
+                    && filter.rows_id == self.query.rows_id()
+            })
+            .map(|filter| filter.table.as_str())
     }
 
     /// Every row in view as one relation, in the view's order, for one
@@ -1465,9 +1501,10 @@ impl<Q: RowSource + Clone + 'static, R: Runner> ViewRows<Q, R> {
             Kind::Copy(table) => format!("SELECT rowid AS {AT}, * FROM {table}"),
             Kind::Index(_) => {
                 let numbered = self.query.numbered_sql(None);
-                let rows = match &self.filter {
-                    Some(filter) => kept_sql(&numbered, &filter.where_now()),
-                    None => numbered,
+                let rows = match (self.kept_index(), &self.filter) {
+                    (Some(index), _) => kept_sql(&numbered, &index_keeps_sql(ROW, index)),
+                    (None, Some(filter)) => kept_sql(&numbered, &filter.where_now()),
+                    (None, None) => numbered,
                 };
                 format!("SELECT {ROW} AS {AT}, * FROM ({rows})")
             }
@@ -1545,7 +1582,9 @@ impl RangeRows {
 /// index keeps the source's order, so they're the slice's rows; read this
 /// way, never by the page read's join of the slice, whose hash holds the
 /// whole range (1.5 GiB for every cell of a 1 GB file, against a few MiB:
-/// `docs/DECISIONS.md`, "Scope", 2026-12-08).
+/// `docs/DECISIONS.md`, "Scope", 2026-12-08). But where the filter's
+/// condition reads the source again, a range of up to [`SLICE_MOST`] rows
+/// is kept by the slice's own numbers in its place.
 #[derive(Clone)]
 pub struct FilteredRange {
     slice_sql: String,
@@ -1571,7 +1610,8 @@ impl FilteredRange {
         }
     }
 
-    /// The source's rows numbered `rows` that the filter keeps.
+    /// The source's rows numbered `rows` that the filter keeps (its range's
+    /// alone, where they're kept by the slice's numbers).
     pub fn rows_between(&self, rows: Range<u64>) -> String {
         kept_sql(&(self.numbered)(Some(rows)), &self.where_sql)
     }
@@ -1639,6 +1679,21 @@ fn with_texts(page: String, texts: &str) -> String {
 fn slice_bounds_sql(table: &str, rows: &Range<u64>) -> String {
     format!(
         "SELECT min({ROW}) AS lo, max({ROW}) AS hi FROM {table} WHERE rowid >= {} AND rowid < {}",
+        rows.start, rows.end
+    )
+}
+
+/// Whether a source's row, numbered in its column `row`, is in an index, as
+/// a filter's condition ([`ViewRows::kept_index`]).
+pub(crate) fn index_keeps_sql(row: &str, table: &str) -> String {
+    format!("{row} IN (SELECT {ROW} FROM {table})")
+}
+
+/// Whether a source's row is in an index's slice of `rows`, as a filter's
+/// condition: a row number is never NULL, so it's true or false.
+pub(crate) fn slice_keeps_sql(table: &str, rows: &Range<u64>) -> String {
+    format!(
+        "{ROW} IN (SELECT {ROW} FROM {table} WHERE rowid >= {} AND rowid < {})",
         rows.start, rows.end
     )
 }
@@ -1755,6 +1810,8 @@ pub struct FilterJob<R: Runner> {
     written: Written,
     /// The condition alone, for the index's reads after it's built.
     condition: Condition,
+    /// Whether the condition reads the source again ([`Filtered::rereads`]).
+    rereads: bool,
     table: String,
     /// The database it's written to, checkpointed once it answers.
     database: String,
@@ -1899,6 +1956,7 @@ impl<R: Runner> FilterJob<R> {
         Ok(Some(Filtered {
             where_sql,
             condition: self.condition,
+            rereads: self.rereads,
             rows_id,
             table: self.table,
             rows,
@@ -4313,6 +4371,7 @@ mod tests {
     /// (`filter_sql`, what a host follows it by) stays as it was built.
     #[gpui_kit::test]
     fn an_index_reads_its_condition_over_its_sources_new_name(cx: &mut TestAppContext) {
+        use super::kept_sql;
         use seiza_tall_table::{Sort, SortDirection};
 
         let fake = Fake::default();
@@ -4340,13 +4399,29 @@ mod tests {
         };
         // An export's.
         fresh(&view.whole_sql().unwrap());
-        // The selection's summary's.
-        match view.range_rows(0..10).unwrap() {
+        // The selection's summary's, of more rows than the index is read for.
+        match view.range_rows(0..super::SLICE_MOST + 1).unwrap() {
             super::RangeRows::Filtered(range) => fresh(&range.rows_between(0..10)),
             super::RangeRows::Ready(sql) => panic!("not a filter's range: {sql}"),
         }
-        // Find's count.
+        // Find's count reads the index alone.
+        assert_eq!(view.kept_index(), Some("view.v0"));
+        let counted = view.find_count_sql("x", &[0]).unwrap().unwrap();
+        let by_index = format!("{ROW} IN (SELECT {ROW} FROM view.v0)");
+        assert!(counted.contains(&kept_sql("NUMBERED-r1", &by_index)));
+        // Of more rows than it's read for, the condition.
+        view.filter.as_mut().unwrap().rows = super::SLICE_MOST + 1;
+        assert_eq!(view.kept_index(), None);
         fresh(&view.find_count_sql("x", &[0]).unwrap().unwrap());
+        view.filter.as_mut().unwrap().rows = super::SLICE_MOST;
+        assert!(view.kept_index().is_some());
+        // Nor on a source that reads by rows, or over other rows.
+        view.query_mut().by_rows = true;
+        assert_eq!(view.kept_index(), None);
+        view.query_mut().by_rows = false;
+        view.query_mut().made = 1;
+        assert_eq!(view.kept_index(), None);
+        view.query_mut().made = 0;
         // A sort's copy of the filter's rows.
         fake.answer("CREATE TABLE", count(40));
         cx.update(|cx| view.sort(&[Sort::new(1, SortDirection::Ascending)], cx))
@@ -4360,6 +4435,52 @@ mod tests {
             .unwrap();
         fresh(&create);
         assert_eq!(view.filter_sql(), Some("EXISTS (SELECT 1 FROM (NUMBERED))"));
+    }
+
+    /// A range of a view whose condition reads the source again
+    /// (`filter_job_over`): its rows by the index's slice, the condition
+    /// written nowhere, up to [`super::SLICE_MOST`] rows; past it, and on a
+    /// source that reads by rows, the condition, as any other filter's.
+    #[test]
+    fn a_range_whose_condition_reads_the_source_again_is_read_by_the_index() {
+        use super::{LISTED_MOST, RangeRows, SLICE_MOST, kept_sql};
+
+        let again = "EXISTS (SELECT 1 FROM (NUMBERED))";
+        let kept = |view: &ViewRows<Source, Fake>, rows: std::ops::Range<u64>| match view
+            .range_rows(rows)
+        {
+            Ok(RangeRows::Filtered(range)) => {
+                assert!(range.slice_sql().starts_with("SELECT min("));
+                range.rows_between(17..94)
+            }
+            _ => panic!("a filter's range reads its bounds first"),
+        };
+        for by_rows in [false, true] {
+            let fake = Fake::default();
+            let mut view = view(&fake);
+            view.query_mut().by_rows = by_rows;
+            fake.answer("CREATE TABLE", count(40));
+            let job = view.filter_job_over(move |_: &Source| Ok(again.into()));
+            let built = block_on(job.unwrap().run()).0.unwrap().unwrap();
+            let table = built.table().to_owned();
+            view.set_filter(Some(built));
+            let conditioned = kept_sql("NUMBERED 17..94", again);
+            let sliced = |to: u64| {
+                let slice = format!(
+                    "{ROW} IN (SELECT {ROW} FROM {table} WHERE rowid >= 10 AND rowid < {to})"
+                );
+                kept_sql("NUMBERED 17..94", &slice)
+            };
+            let most = 10 + SLICE_MOST;
+            for (to, by_index) in [(LISTED_MOST + 11, true), (most, true), (most + 1, false)] {
+                let expected = if by_index && !by_rows {
+                    sliced(to)
+                } else {
+                    conditioned.clone()
+                };
+                assert_eq!(kept(&view, 10..to), expected, "to {to}, by rows {by_rows}");
+            }
+        }
     }
 
     /// A filtered view whose source's rows are made again in place with

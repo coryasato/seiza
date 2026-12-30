@@ -349,6 +349,35 @@ fn cases(file: &str) -> (Vec<String>, Vec<Case>) {
     setup.push(create);
     let (create, csv_index) = index(&csv, 2);
     setup.push(create);
+    // "Show all rows"' index, over each source: every row of the days of
+    // more than 20, NULL's among them.
+    let days = Grouping::new(vec![Key::column("end_date")], Vec::new(), Vec::new());
+    let many = Filters::from(vec![Filter {
+        column: "count".into(),
+        period: None,
+        op: Op::Gt,
+        value: Values::One(filter::Value::Number(20.into())),
+    }]);
+    let mut all_rows = |source: &Source, view: crate::views::ViewId| {
+        let from = Scan::relation(&source.numbered_sql(None), ROWS);
+        let condition = days.all_rows_sql(from, &columns, &many).unwrap();
+        let rows = ViewRows::new(
+            NoEngine,
+            source.clone(),
+            names.clone(),
+            table::view_settings(0, view),
+        );
+        let create = rows.filter_job(condition).unwrap().create_sql().unwrap();
+        let table = create
+            .strip_prefix("CREATE TABLE ")
+            .and_then(|rest| rest.split(' ').next())
+            .unwrap()
+            .to_owned();
+        setup.push(create);
+        table
+    };
+    let parquet_days = all_rows(&parquet, 3);
+    let csv_days = all_rows(&csv, 4);
     let numbered = |source: &Source| -> Rc<dyn Fn(Option<Range<u64>>) -> String> {
         let source = source.clone();
         Rc::new(move |rows| source.numbered_sql(rows))
@@ -420,6 +449,12 @@ fn cases(file: &str) -> (Vec<String>, Vec<Case>) {
     };
     let filtered = |index: &str, source: &Source, rows: Range<u64>| {
         RangeRows::filtered(index, &where_sql, numbered(source), rows)
+    };
+
+    // As `ViewRows::range_rows` reads a condition that reads the file again.
+    let sliced = |index: &str, source: &Source, rows: Range<u64>| {
+        let keeps = crate::view_rows::slice_keeps_sql(index, &rows);
+        RangeRows::filtered(index, &keeps, numbered(source), rows)
     };
 
     // The file by number.
@@ -549,6 +584,38 @@ fn cases(file: &str) -> (Vec<String>, Vec<Case>) {
         "payloads",
         filtered(&csv_index, &csv, 10_000..28_000),
         every(10_000..28_000),
+        &columns,
+    );
+
+    // "Show all rows"': its index's slice bounds, then the rows the slice
+    // numbers.
+    let days_rows = 36_506;
+    case(
+        "all rows, a few cells",
+        "days",
+        sliced(&parquet_days, &parquet, 1_000..1_008),
+        some(1_000..1_008, &few),
+        &columns,
+    );
+    case(
+        "all rows, every cell",
+        "days",
+        sliced(&parquet_days, &parquet, 0..days_rows),
+        every(0..days_rows),
+        &columns,
+    );
+    case(
+        "all rows, rows past its last",
+        "days",
+        sliced(&parquet_days, &parquet, days_rows - 3..days_rows + 5),
+        some(days_rows - 3..days_rows, &few),
+        &columns,
+    );
+    case(
+        "all rows of a csv, across its chunks",
+        "days",
+        sliced(&csv_days, &csv, 10_000..30_000),
+        every(10_000..30_000),
         &columns,
     );
 

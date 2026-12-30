@@ -31,12 +31,9 @@ The owner's order (2026-12-26; the memory session placed 2026-12-27):
 
 | | What | Whose |
 |---|---|---|
-| 1 | DuckDB's memory: the budget, the spill, and "Show all rows" | Tycho's, open since 2026-12-28 ([its PLAN](../../apps/tycho/PLAN.md), M45) |
-| 2 | Excel files, read and exported | Tycho's |
-| 3 | The observatory's one re-measure, over the dependency upgrade, the engine split, and DuckDB together; and Kirkwood's catch-up | theirs |
-| 4 | The first screen, drawn again | Tycho's |
-
-**M45 turns the spill on for Tycho alone** (decided 2026-12-29), by two settings Tycho sends before the lock, so the core doesn't change and nothing is added to the observatory's re-measure. As it's built, the README's "Limits" says a host may turn the spill on so (`temp_directory`), a locked query then writing to `js_buffer://tmp`, in the tab's memory.
+| 1 | Excel files, read and exported | Tycho's |
+| 2 | The observatory's one re-measure, over the dependency upgrade, the engine split, and DuckDB together; and Kirkwood's catch-up | theirs |
+| 3 | The first screen, drawn again | Tycho's |
 
 **Beside any of these,** sessions that are no milestone may run, each with its own code review if it changes code: Kirkwood's dependency runs, the observatory's four jobs that don't wait (its PLAN, "Catching up"), and Tycho's "Between milestones".
 
@@ -63,4 +60,4 @@ Two ideas from Haybarn, in no milestone yet, neither needing it. Either is taken
 
 ## Open questions
 
-None of the engine's own. What Tycho asks of a newer DuckDB (its memory budget, "Show all rows"' condition) is its M45 (its `PLAN.md`, "Active milestone").
+None of the engine's own. What Tycho asked of a newer DuckDB (its memory's limits, "Show all rows"' condition) is settled in Tycho, with nothing changed here (its `docs/milestones.md`, M45).

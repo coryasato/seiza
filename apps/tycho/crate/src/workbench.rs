@@ -6589,15 +6589,15 @@ impl Workbench {
         let Some(read) = self.question_read(&ask, (&line, &words, origin, at), cx) else {
             return;
         };
-        let Some(scan) = self.source_scan(&read, cx) else {
-            return;
-        };
         let Load::Open { view, .. } = &self.load else {
             return;
         };
         // Its SQL names the table's own columns.
         let columns = view.sql_columns().to_vec();
         let filters = view.filters().clone();
+        let Some(scan) = self.source_scan(&filters, &read, cx) else {
+            return;
+        };
         let scan = match self.rows_condition(&filters, cx) {
             Ok(condition) => scan.filtered(condition),
             Err(why) => {
@@ -6741,18 +6741,27 @@ impl Workbench {
         }
     }
 
-    /// The shown table's source as the profile and the catalog read it,
-    /// unfiltered: a Parquet file by its SQL name, a CSV's tables, a
-    /// grouping's table.
+    /// The shown table's source as the profile and the catalog read the
+    /// rows `filters` keep of it, the condition left to them: a Parquet
+    /// file by its SQL name, a CSV's tables, a grouping's table; and the
+    /// view's index, where it's read for its condition
+    /// (`ViewRows::kept_index`). The index is the rows' the table shows, so
+    /// never for filters asked since, whose own is still to be built.
     #[cfg(target_family = "wasm")]
-    fn source_scan(&self, read: &crate::consent::Read, cx: &App) -> Option<crate::profile::Scan> {
+    fn source_scan(
+        &self,
+        filters: &crate::filter::Filters,
+        read: &crate::consent::Read,
+        cx: &App,
+    ) -> Option<crate::profile::Scan> {
         let Load::Open { table, .. } = &self.load else {
             return None;
         };
-        Some(tasks::scan_of(
-            table.read(cx).delegate().view().query(),
-            read,
-        ))
+        let rows = table.read(cx).delegate().view();
+        let index = rows
+            .kept_index()
+            .filter(|_| *filters == self.shown_filters());
+        Some(tasks::scan_of(rows.query(), read).indexed(index))
     }
 
     /// A reader's name for the file whose reads go through `door`
@@ -6898,14 +6907,16 @@ impl Workbench {
             ),
             Source::Chunks(_) | Source::Stored(_) => None,
         };
-        let Some(scan) = self.source_scan(&self.door(crate::consent::Door::Stage), cx) else {
+        let shown = self.shown_filters();
+        let stage = self.door(crate::consent::Door::Stage);
+        let Some(scan) = self.source_scan(&shown, &stage, cx) else {
             return;
         };
         // The filters applied, as the table's rows are: written by the one
         // function that writes them for the index. Filters the columns
         // can't write (a column retyped since) read nothing until they can
         // (`Profiling::key_of`).
-        let condition = self.rows_condition(&self.shown_filters(), cx);
+        let condition = self.rows_condition(&shown, cx);
         let Load::Open { table, .. } = &self.load else {
             return;
         };

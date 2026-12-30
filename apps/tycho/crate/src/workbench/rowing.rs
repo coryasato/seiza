@@ -525,8 +525,6 @@ impl Workbench {
             return;
         };
         let table = table.clone();
-        // Every group's rows read through their grouping's condition, over
-        // the file's.
         let all_rows = matches!(controller.of(), Some(Of::AllRows { .. }));
         // Its SQL is written at its turn, the file's name with it where the
         // condition reads the file again.
@@ -583,7 +581,7 @@ impl Workbench {
             Some(rows),
             crate::peak::Build::Index {
                 rows,
-                condition: all_rows.then_some(crate::peak::Condition { rows }),
+                condition: all_rows,
             },
             super::tasks::Work::Turn(turn),
             cx,

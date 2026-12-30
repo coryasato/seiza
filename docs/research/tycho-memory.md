@@ -1,6 +1,6 @@
 # DuckDB's memory in Tycho
 
-How much DuckDB may hold and take on DuckDB 2.0.1 (DuckDB-Wasm 1.33.1-dev136.0): the budget, the spill, a grouping's reserve, and "Show all rows". For Tycho's "DuckDB's memory" ([`apps/tycho/PLAN.md`](../../apps/tycho/PLAN.md), "Active milestone"). Every run on an Apple M1 with 16 GB, in Chromium on the release build, unless it says otherwise.
+How much DuckDB may hold and take on DuckDB 2.0.1 (DuckDB-Wasm 1.33.1-dev136.0): the budget, the spill, a grouping's reserve, and "Show all rows". For Tycho's "DuckDB's memory" ([`docs/milestones.md`](../../apps/tycho/docs/milestones.md), "DuckDB's memory"). Every run on an Apple M1 with 16 GB, in Chromium on the release build, unless it says otherwise.
 
 ## What each answer is judged by
 
@@ -337,6 +337,34 @@ A row number is never NULL, so the join can be written as a condition (`IN`) whe
 - **`groupings`:** of the failures measured with the spill off, those run again are stored, but for 30 M groups with all four summaries and 20 M of 64 characters, refused at the cap. The most is 6,101 MiB (30 M with all four, Firefox). Beside 2,048 MiB held, a median over 10 M groups is stored and all four summaries are refused. The slowest stored took 128 s (20 M with all four, Firefox; 39 and 48 in the others).
 - **A file at its load's limit** (a CSV and a JSON Lines file of 5 GB, stopped at 2,048 to 2,052 MiB after 1.3 M rows of long text): a filter, a grouping of 30,000 groups with six summaries, and 7 to 19 pages read beside it, all right, at most 2,556 MiB counted. The 4 GB JSON Lines file is read whole, at 1,910.
 
+## "Show all rows" by the view's index, as built
+
+2026-12-29, Chromium on the release build, "Show all rows" of `duplicates pdes` (1.57 M groups, every row kept). A range's sum of one number (`just tycho summary --views all-rows`), the median of three; "index" is the filter's `CASE` over the slice's row numbers, as fast as a semi join. In each cell the time, then what DuckDB counted over what was held.
+
+| Rows summed | ×27, the condition | ×27, the index | The 1 GB CSV, the condition | The CSV, the index |
+|---|---|---|---|---|
+| 1,000 | 13.6 s, 105 MiB | 0.1 s, 0 | 1.8 s, 283 | 0.05 s, 9 |
+| 1 M | 14.5 s, 186 | 0.3 s, 36 | 2.2 s, 490 | 0.08 s, 0 |
+| 4 M | 8.1 s, 293 | 0.4 s, 133 | 1.6 s, 661 | 0.34 s, 133 |
+| 8 M | 8.9 s, 391 | 0.8 s, 261 | 2.2 s, 843 | 0.7 s, 261 |
+
+×27's first two rows were slowed by the machine's other work (7.6 and 8.5 s above). **So the bound is 4 million rows on both:** the next step passes 150 MiB.
+
+**A profile's exact stage and find's count** (`row-ways`, one run a case, every answer native DuckDB's): "none" is the same view's own filter with no grouping's condition.
+
+| | None | The condition | The index |
+|---|---|---|---|
+| ×27, 1.36 M rows of the view's own filter: a number | 1.6 s, 21 MiB | 15.7 s, 109 | 2.2 s, 75 |
+| a text | 5.6 s, 11 | 20.8 s, 110 | 6.5 s, 62 |
+| find's count | 10.7 s, 3 | 27.2 s, 109 | 18.6 s, 57 |
+| ×3, all 4.7 M rows: a number | 0.5 s, 51 | 2.1 s, 136 | 0.8 s, 259 |
+| a text | 1.0 s, 109 | 2.6 s, 194 | 1.3 s, 317 |
+| find's count | 4.0 s, 1 | 5.0 s, 92 | 3.8 s, 209 |
+
+A sample drawn from a file with its row numbers is the same rows as without them, each rightly numbered (native, 106,496 of ×3's).
+
+**What a build over the condition takes** (`peaks --every 100` on the build as it is): a sort of ×3's "Show all rows" 1,621 MiB where All rows takes 1,590; ×27's index 665 over 13 groups and 629 over 1.57 M; ×3's 118 and 120 over 1.57 M groups, where an index alone is given 90; an export of ×3's to Parquet 19 and, over 1.57 M groups, 100, and a small file's CSV 36, where 32 is given. What followed the rows is gone; the groups are still held.
+
 ## What this comes to
 
 Under the four lines:
@@ -344,7 +372,7 @@ Under the four lines:
 - **The budget's old reason is gone** (no row lost past 2 GiB in any browser), and there is a new one: **a checkpoint needs room, and one that has none ends the database.** Any new figure is chosen by the room left for the largest table's checkpoint.
 - **The spill is worth deciding on, at DuckDB's own limit alone, under a cap of 1,792 MiB:** 2,048 passes 6 GiB. It finishes 8 of 9 groupings that fail today, and refuses none that Tycho runs today: five medians over ×27 are refused with it and finish without, but admission refuses them already. What it does to what's admitted close to the line was read after ("Read for the decisions"): nothing. The two lower limits had larger caps, so a lower limit under this one wasn't tried. Kept tables go into the buffers with everything else, uncounted by `MEMORY_SQL`.
 - **A reserve from known groups refuses more that works than it is worth,** unless a refusal can be passed over.
-- **"Show all rows" is a question of time now, not of memory.** The reserve an index and a sort's copy hold for it can go with no change to its SQL, once `peaks`' cases agree; an export's waits on them. A table of the kept keys, the view's own, takes a quarter to two thirds off its index and its profile over many groups and makes a selection's sum 30 times faster (×27); joining the grouping's table is as fast and ties the view to another's.
+- **"Show all rows" is a question of time now, not of memory.** The reserve that followed the rows is gone from an index, a sort's copy, and an export, and 128 MiB stay for the groups. A table of the kept keys, the view's own, takes a quarter to two thirds off its index and its profile over many groups and makes a selection's sum 30 times faster (×27); joining the grouping's table is as fast and ties the view to another's.
 - **A sort as row numbers is worth a milestone for files past `SORT_LIMIT` alone,** where there is no sort today: 1.6 GiB to build, and pages from 0.2 to 7 s by the column, the first up to 5 s. Under it, the copy's pages are far faster.
 - **No figure by browser:** the three are alike, and Safari itself with them. **None by device:** two of the three can't say what they run on.
 

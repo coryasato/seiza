@@ -10,7 +10,8 @@
 // groups a grouping keeps, on `asteroids-x3.parquet` (4.7 M rows) and
 // `asteroids-x27.parquet` (42 M), by `class` (13 groups) and by `pdes` (1.57
 // M), every row kept, and by `first_obs`, some of its days kept and NULL's
-// among them. The SQL is the crate's own (`crate/src/group.rs`'s ignored test
+// among them; and, only when named, `omb`: `pdes`' again with a filter of the
+// view's own, which keeps about one row in thirty. The SQL is the crate's own (`crate/src/group.rs`'s ignored test
 // `print_all_rows_cases`, piped in by the recipe, a file at a time), its ways
 // (`--ways`):
 // - `every`: no condition, what the rest add to (where every row is kept);
@@ -19,8 +20,10 @@
 // - `stored`: a semi join to the grouping's stored table;
 // - `keys`: a semi join to a small table of the kept keys, the grouping's
 //   table dropped before it's read;
-// - `slice`, for `range` alone and only when named: a semi join to the
-//   view's own index, already built, of the range's row numbers.
+// - `slice`, only when named and never for `index` and `copy`: the view's
+//   own index, already built. A range's rows are a semi join to its row
+//   numbers; every other job's, those whose number is in it, as the filter's
+//   `CASE`.
 // Its jobs:
 // - `index`: the view's index, as its filter job writes it;
 // - `copy`: a sort's copy over it (×3 alone: Tycho sorts no larger file);
@@ -70,7 +73,7 @@ const flag = (name: string) => {
 };
 const NAME = 'tycho/all-rows.parquet';
 const TIMES: Record<string, number> = { x3: 3, x27: 27 };
-const CASES = ['class', 'pdes', 'first_obs'];
+const CASES = ['class', 'pdes', 'first_obs', 'omb'];
 const WAYS = ['every', 'exists', 'stored', 'keys', 'slice'];
 const BESIDE = ['beside-number', 'beside-text', 'beside-find'];
 const JOBS = ['index', 'copy', 'number', 'text', 'find', 'range', ...BESIDE, 'order'];
@@ -84,7 +87,7 @@ const chosen = (name: string, all: string[], some = all) => {
   return given;
 };
 const files = chosen('files', Object.keys(TIMES));
-const cases = chosen('cases', CASES);
+const cases = chosen('cases', CASES, CASES.slice(0, -1));
 const ways = chosen('ways', WAYS, WAYS.slice(0, -1));
 const jobs = chosen('jobs', JOBS, JOBS.slice(0, -1));
 const orders = chosen('orders', ['H', 'full_name', 'shuffled']);
@@ -103,6 +106,10 @@ const out = flag('out') ?? join(RAW, `row-ways-${new Date().toISOString().replac
 
 interface Printed {
   case: string;
+  /** The column it groups by. */
+  key: string;
+  /** The view's own filter, as SQL. */
+  own: string | null;
   /** Its groups of more rows than this are kept. */
   more: number;
   create: string;
@@ -170,10 +177,14 @@ async function truthOf(file: string, test: Printed, job: string): Promise<string
   if (known) return known;
   const path = `read_parquet('${join(DROP, `asteroids-${file}.parquet`)}', file_row_number = true)`;
   const wanted = job === 'range' ? ['spkid'] : job === 'number' ? ['H'] : job === 'text' ? ['full_name'] : job === 'index' ? [] : COLUMNS;
+  // The read it's taken from keeps the view's own filter.
+  const filtered = test.own?.match(/"(\w+)"/)?.[1];
+  if (filtered && (job === 'number' || job === 'text')) wanted.push(filtered);
   const columns = [`file_row_number AS ${ROW}`, ...wanted.map(quoted)].join(', ');
   // Where the case keeps every row there's nothing to pick.
-  const every = Number(await native(`SELECT min(n) FROM (SELECT count(*) AS n FROM ${path} GROUP BY ${quoted(test.case)})`)) > test.more;
-  const rows = every ? `SELECT ${columns} FROM ${path}` : `SELECT ${[ROW, ...wanted.map(quoted)].join(', ')} FROM (SELECT ${columns}, count(*) OVER (PARTITION BY ${quoted(test.case)}) AS __n FROM ${path}) WHERE __n > ${test.more}`;
+  const every = Number(await native(`SELECT min(n) FROM (SELECT count(*) AS n FROM ${path} GROUP BY ${quoted(test.key)})`)) > test.more;
+  const own = test.own ? ` WHERE ${test.own}` : '';
+  const rows = every ? `SELECT ${columns} FROM ${path}${own}` : `SELECT ${[ROW, ...wanted.map(quoted)].join(', ')} FROM (SELECT ${columns}, count(*) OVER (PARTITION BY ${quoted(test.key)}) AS __n, ${test.own ?? 'true'} AS __own FROM ${path}) WHERE __n > ${test.more} AND __own`;
   let sql: string;
   if (job === 'index' || job === 'copy') sql = `SELECT ${digestOf(`(${rows})`)}`;
   else if (job === 'range') sql = `SELECT ${answerOf(job, `SELECT count(*) AS n, sum(spkid) AS s FROM (${rows}) WHERE ${rangeOf(file).replaceAll('file_row_number', ROW)}`)}`;
@@ -243,7 +254,8 @@ async function runWay(browser: Browser, file: string, test: Printed, way: string
   const { page, worker } = side;
   try {
     // The index a `slice` reads is today's.
-    const { index, reads } = test.ways[way === 'slice' ? 'exists' : way]!;
+    const { index } = test.ways[way === 'slice' ? 'exists' : way]!;
+    const { reads } = test.ways[way]!;
     const made: Record<string, number> = {};
     const make = async (name: string, sql: string) => {
       const [before, started] = [await counted(page), performance.now()];
@@ -264,7 +276,7 @@ async function runWay(browser: Browser, file: string, test: Printed, way: string
     // The lane the app sends each in: "Show all rows"' index and a profile's
     // reads in the background, a sort's copy and find's count ahead of it.
     const background = what !== 'copy' && what !== 'find';
-    const kept = keptOf(index);
+    const kept = keptOf(test.ways[way]!.index);
     const query = what === 'find' ? findSql(kept) : what === 'range' ? (way === 'slice' ? sliceSql(file) : rangeSql(kept, file)) : reads[what];
     const [before, heapBefore] = [await counted(page), (await heldIn(worker)).heap / MIB];
     let refused: string | null = null;
@@ -414,7 +426,7 @@ try {
         if (job === 'order' || (job === 'copy' && file !== 'x3')) continue;
         if (test.case === 'first_obs' && !(job === 'index' || (file === 'x3' && !job.startsWith('beside-')))) continue;
         // With no condition its rows are the case's only where all are kept.
-        for (const way of ways.filter((way) => (way !== 'every' || test.more === 1) && (way !== 'slice' || job === 'range'))) for (let run = 0; run < runs; run++) await guarded(`${file} ${test.case} ${way} ${job}`, () => runWay(browser, file, test, way, job));
+        for (const way of ways.filter((way) => (way !== 'every' || test.more === 1) && (way !== 'slice' || (job !== 'index' && job !== 'copy')))) for (let run = 0; run < runs; run++) await guarded(`${file} ${test.case} ${way} ${job}`, () => runWay(browser, file, test, way, job));
       }
     }
     if (jobs.includes('order')) for (const column of orders) await guarded(`${file} order ${column}`, () => order(browser, file, column));

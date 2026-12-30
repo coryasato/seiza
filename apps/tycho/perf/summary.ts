@@ -23,18 +23,26 @@
 //   rows between them (`join`, as a page read) or those rows filtered again
 //   by the filter's `CASE` (`case`: the index keeps the source's order, so
 //   they're the same rows);
+// - `all-rows`, only when named: "Show all rows" over 1.57 M groups (over
+//   GCAT's owners), its index as `filtered`'s, its rows read by the condition
+//   again (`case`, which aggregates the whole grouping), by a semi join to
+//   the index's slice (`slice`), and by the same as the filter's `CASE`
+//   (`listed`, the crate's);
 // - `grouped`: a grouping's stored table by `rowid`.
 // Each with these ranges (`rows × columns`, by place in the view):
 // - `few`: 8 rows of three columns (two numbers and a date);
 // - `column`: every row of a number column, and beside it the profile's
 //   exact stage of the same column (`profile.rs`, `exact_sql`, written
-//   again here), which a whole column's figures may be read from instead;
+//   again here), which a whole column's figures may be read from instead
+//   ("Show all rows"' by its index too, `by index`);
 // - `column-text`: every row of a text column;
 // - `rows-100k`: 100,000 rows of every column (a long drag, or a press and
 //   a Shift-press);
 // - `rows-half`: half the rows of every column;
 // - `all`: every cell (Cmd+A);
-// - `unlike`: half the rows of adjacent columns of unlike types.
+// - `unlike`: half the rows of adjacent columns of unlike types;
+// - `rows-<n>`: `n` rows of the number column about the view's middle, for
+//   each of `--rows`.
 // Each statement is timed alone three times in the engine's background (the
 // median printed), then once with DuckDB's counted memory polled every
 // `--every` ms; and `column` and `all` once more with a page read of the
@@ -45,8 +53,8 @@
 // `perf/results/raw/` (`--out` names another).
 //
 // Usage: node apps/tycho/perf/summary.ts [url] [--files gcat,gcat-csv,x3,x27,x6csv]
-//        [--views source,sorted,filtered,grouped] [--only <regex of range names>]
-//        [--every ms] [--out file] [--gcat-csv <path>]
+//        [--views source,sorted,filtered,grouped,all-rows] [--only <regex of range names>]
+//        [--rows 1000,1000000] [--every ms] [--out file] [--gcat-csv <path>]
 // `gcat-csv` needs `--gcat-csv <path>`: GCAT written as a CSV (native
 // DuckDB's `COPY`), kept outside the repo.
 
@@ -85,9 +93,14 @@ function unionAll(parts: string[]): string {
 const every = Number(flag('every') ?? 250);
 const only = flag('only') ? new RegExp(flag('only')!) : null;
 const views = list('views') ?? ['source', 'sorted', 'filtered', 'grouped'];
+const counts = (list('rows') ?? []).map(Number);
 const out = flag('out') ?? join(import.meta.dirname, 'results/raw', `summary-${new Date().toISOString().replaceAll(':', '-').slice(0, 19)}.jsonl`);
 if (!Number.isInteger(every) || every < 50) {
   console.error('--every takes whole ms from 50');
+  process.exit(2);
+}
+if (counts.some((count) => !Number.isInteger(count) || count < 1)) {
+  console.error('--rows takes counts of rows from 1');
   process.exit(2);
 }
 const COUNTED = (() => {
@@ -442,6 +455,12 @@ function ranges(data: Dataset, rows: number, columns: Column[]): Range[] {
     { name: 'rows-half', start: Math.floor(rows / 4), end: Math.floor(rows / 4) + half, columns },
     { name: 'all', start: 0, end: rows, columns },
     { name: 'unlike', start: 0, end: half, columns: columns.slice(at(data.unlike[0]), at(data.unlike[1]) + 1) },
+    ...counts
+      .filter((count) => count <= rows)
+      .map((count) => {
+        const start = Math.floor((rows - count) / 2);
+        return { name: `rows-${count}`, start, end: start + count, columns: named([data.number]) };
+      }),
   ];
   return all.filter((range) => !only || only.test(range.name));
 }
@@ -479,7 +498,8 @@ try {
         rows: number,
         columns: Column[],
         forms: Record<string, (range: Range) => Promise<{ sql: string; boundsMs?: number }>>,
-        kept: string | null,
+        /** Every row in view, by each way the profile may read them. */
+        kept: Record<string, string>,
         names: Dataset = data,
       ) => {
         for (const range of ranges(names, rows, columns)) {
@@ -524,57 +544,64 @@ try {
             console.log(`    DIFFERS between the forms: ${answers.map((answer) => answer.slice(0, 80)).join(' / ')}`);
           }
           // The profile's exact stage of the same column, over the same rows in view.
-          if (range.name === 'column' && kept !== null) {
-            const sql = profileExactSql(`SELECT ${quote(data.number)} AS v FROM (${kept})`);
+          for (const [way, rowsSql] of range.name === 'column' ? Object.entries(kept) : []) {
+            const sql = profileExactSql(`SELECT ${quote(data.number)} AS v FROM (${rowsSql})`);
             const at = await timed(page, sql, 3);
-            record({ what: 'profile-exact', view, column: data.number, ms: at.ms, before: at.before, peak: at.peak });
-            console.log(`  ${`${view}/column`.padEnd(26)} ${'profile'.padEnd(8)} ${''.padStart(14)} ${f(median(at.ms))} ${f(NaN)} ${f(at.before)} ${f(at.peak)} ${f(at.peak - at.before)}`);
+            record({ what: 'profile-exact', view, way, column: data.number, ms: at.ms, before: at.before, peak: at.peak });
+            console.log(`  ${`${view}/column`.padEnd(26)} ${way.padEnd(8)} ${''.padStart(14)} ${f(median(at.ms))} ${f(NaN)} ${f(at.before)} ${f(at.peak)} ${f(at.peak - at.before)}`);
           }
         }
       };
 
-      if (views.includes('source')) await run('source', opened.rows, opened.columns, { range: async (range) => ({ sql: opened.numbered(range.start, range.end) }) }, opened.from);
+      if (views.includes('source')) await run('source', opened.rows, opened.columns, { range: async (range) => ({ sql: opened.numbered(range.start, range.end) }) }, { profile: opened.from });
 
-      if (views.includes('filtered')) {
+      /** A filter's view: its index built by `lines` (the last one's), then
+       *  its rows by each of `forms`. */
+      const indexed = async (view: string, lines: string[], names: string[]) => {
+        for (const line of lines.slice(0, -1)) {
+          await command(page, line);
+          await idle(page);
+        }
+        const line = lines.at(-1)!;
         const since = (await log(page)).length;
-        await command(page, `filter ${data.filter}`);
+        await command(page, line);
         await idle(page);
         const index = await created(page, since, (sql) => new RegExp(`AS SELECT ${ROW} FROM`).test(sql));
         const keep = index?.match(/SELECT \*, (CASE WHEN [\s\S]+ END) AS __seiza_keep FROM/)?.[1];
         if (!index || !keep) {
           failures++;
-          console.log(`  filtered: no index built for "filter ${data.filter}"`);
-        } else {
-          const table = tableOf(index);
-          const rows = Number(await read(page, `SELECT count(*) FROM ${table}`));
-          const kept = (rowsSql: string) => `SELECT * EXCLUDE (__seiza_keep) FROM (SELECT *, ${keep} AS __seiza_keep FROM (${rowsSql})) WHERE __seiza_keep`;
-          console.log(`  filter ${data.filter}: ${rows.toLocaleString('en-US')} rows, index ${table}`);
-          const bounds = async (range: Range) => {
+          console.log(`  ${view}: no index built for "${line}"`);
+          return;
+        }
+        const table = tableOf(index);
+        const rows = Number(await read(page, `SELECT count(*) FROM ${table}`));
+        const kept = (rowsSql: string, by = keep) => `SELECT * EXCLUDE (__seiza_keep) FROM (SELECT *, ${by} AS __seiza_keep FROM (${rowsSql})) WHERE __seiza_keep`;
+        console.log(`  ${lines.join(', ')}: ${rows.toLocaleString('en-US')} rows, index ${table}`);
+        const slice = (range: Range) => `(SELECT ${ROW} FROM ${table} WHERE rowid >= ${range.start} AND rowid < ${range.end})`;
+        const relations: Record<string, (range: Range, between: string) => string> = {
+          join: (range, between) => `SELECT s.* FROM ${slice(range)} i JOIN (${between}) s ON s.${ROW} = i.${ROW}`,
+          case: (_, between) => kept(between),
+          slice: (range, between) => `SELECT * FROM (${between}) WHERE ${ROW} IN ${slice(range)}`,
+          listed: (range, between) => kept(between, `CASE WHEN ${ROW} IN ${slice(range)} THEN true ELSE false END`),
+        };
+        const forms = names.map((name) => [
+          name,
+          async (range: Range) => {
             const sql = `SELECT min(${ROW}) AS lo, max(${ROW}) AS hi FROM ${table} WHERE rowid >= ${range.start} AND rowid < ${range.end}`;
             const start = Date.now();
             const [lo, hi] = (await row(page, sql)).split('|').map(Number);
-            return { lo: lo!, hi: hi!, ms: Date.now() - start };
-          };
-          await run(
-            'filtered',
-            rows,
-            opened.columns,
-            {
-              join: async (range) => {
-                const { lo, hi, ms } = await bounds(range);
-                return {
-                  boundsMs: ms,
-                  sql: `SELECT s.* FROM (SELECT ${ROW} FROM ${table} WHERE rowid >= ${range.start} AND rowid < ${range.end}) i JOIN (${opened.numbered(lo, hi + 1)}) s ON s.${ROW} = i.${ROW}`,
-                };
-              },
-              case: async (range) => {
-                const { lo, hi, ms } = await bounds(range);
-                return { boundsMs: ms, sql: kept(opened.numbered(lo, hi + 1)) };
-              },
-            },
-            kept(opened.from),
-          );
-        }
+            return { boundsMs: Date.now() - start, sql: relations[name]!(range, opened.numbered(lo!, hi! + 1)) };
+          },
+        ]);
+        const whole = { name: 'whole', start: 0, end: rows, columns: [] };
+        await run(view, rows, opened.columns, Object.fromEntries(forms), {
+          profile: kept(opened.from),
+          ...(names.includes('listed') && { 'by index': relations.listed!(whole, opened.whole) }),
+        });
+      };
+
+      if (views.includes('filtered')) {
+        await indexed('filtered', [`filter ${data.filter}`], ['join', 'case']);
         await command(page, 'undo');
         await idle(page);
       }
@@ -587,7 +614,7 @@ try {
         if (!copy) console.log(`  sorted: no copy built for "sort ${data.sort}" (refused?)`);
         else {
           const table = tableOf(copy);
-          await run('sorted', opened.rows, opened.columns, { copy: async (range) => ({ sql: `SELECT * FROM ${table} WHERE rowid >= ${range.start} AND rowid < ${range.end}` }) }, null);
+          await run('sorted', opened.rows, opened.columns, { copy: async (range) => ({ sql: `SELECT * FROM ${table} WHERE rowid >= ${range.start} AND rowid < ${range.end}` }) }, {});
         }
         await command(page, 'undo');
         await idle(page);
@@ -612,8 +639,12 @@ try {
           console.log(`  group ${data.group}: ${rows.toLocaleString('en-US')} groups, ${columns.map((column) => column.name).join(', ')}`);
           const numbers = columns.filter((column) => kindOf(column.type) !== 'other');
           const groupData: Dataset = { ...data, few: numbers.slice(0, 2).map((column) => column.name), number: numbers.at(-1)!.name, text: columns[0]!.name, unlike: [columns[0]!.name, columns.at(-1)!.name] };
-          await run('grouped', rows, columns, { stored: async (range) => ({ sql: `SELECT * FROM ${table} WHERE rowid >= ${range.start} AND rowid < ${range.end}` }) }, null, groupData);
+          await run('grouped', rows, columns, { stored: async (range) => ({ sql: `SELECT * FROM ${table} WHERE rowid >= ${range.start} AND rowid < ${range.end}` }) }, {}, groupData);
         }
+      }
+
+      if (views.includes('all-rows')) {
+        await indexed('all-rows', [`duplicates ${data.text}`, 'rows all'], ['case', 'slice', 'listed']);
       }
     } catch (error) {
       failures++;

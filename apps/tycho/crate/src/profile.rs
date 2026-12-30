@@ -125,6 +125,23 @@ pub struct Scan {
     /// The sample of a source kept in several tables, as a relation of its
     /// own, and its rows ([`Scan::sampled`]); none for one DuckDB samples.
     sample: Option<(String, u64)>,
+    /// The source as `from` has it, each row's number beside it, and that
+    /// number's column; none for one whose rows aren't numbered.
+    numbered: Option<(String, &'static str)>,
+    index: Index,
+}
+
+/// The view's own index, where a read of its rows takes it in place of the
+/// condition ([`Scan::indexed`]). No part of what a scan reads, only of how,
+/// so two scans that differ in it alone are equal: an index built again
+/// under another name (`crate::recovery`) reads no profile again.
+#[derive(Debug, Clone, Default)]
+struct Index(Option<String>);
+
+impl PartialEq for Index {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 impl Scan {
@@ -136,11 +153,28 @@ impl Scan {
             condition: None,
             grouped: false,
             sample: None,
+            numbered: Some((
+                format!(
+                    "read_parquet({}, file_row_number = true)",
+                    string_literal(name)
+                ),
+                "file_row_number",
+            )),
+            index: Index::default(),
         }
     }
 
-    /// A relation's rows (a CSV's tables, as `RowSource::numbered_sql`
-    /// writes them), `rows` of them.
+    /// A CSV's tables, `rows` rows numbered as `RowSource::numbered_sql`
+    /// writes them.
+    pub fn numbered(sql: &str, rows: u64) -> Self {
+        let scan = Self::relation(sql, rows);
+        Self {
+            numbered: Some((scan.from.clone(), crate::view_rows::ROW)),
+            ..scan
+        }
+    }
+
+    /// A relation's rows, `rows` of them.
     pub fn relation(sql: &str, rows: u64) -> Self {
         Self {
             from: format!("({sql})"),
@@ -148,6 +182,8 @@ impl Scan {
             condition: None,
             grouped: false,
             sample: None,
+            numbered: None,
+            index: Index::default(),
         }
     }
 
@@ -172,6 +208,14 @@ impl Scan {
     /// The view's filters, as `filter::where_sql` writes them.
     pub fn filtered(mut self, condition: Option<String>) -> Self {
         self.condition = condition;
+        self
+    }
+
+    /// Read by the view's own `index`
+    /// (`ViewRows::kept_index`) in place of the condition, which still says
+    /// what the rows are.
+    pub fn indexed(mut self, index: Option<&str>) -> Self {
+        self.index = Index(index.map(str::to_owned));
         self
     }
 
@@ -201,14 +245,16 @@ impl Scan {
     /// the source sampled at `percent` if given. A `CASE`, never a `WHERE`
     /// on the source: see the module's note.
     fn rows_sql(&self, column: &str, percent: Option<f64>) -> String {
+        let (whole, keep) = self.read();
         let from = match (percent, &self.sample) {
-            (None, _) => self.from.clone(),
+            (None, _) => whole.to_owned(),
+            // Its windows' rows are numbered as the source's are.
             (Some(_), Some((sample, _))) => sample.clone(),
             (Some(percent), None) => {
-                format!("{} TABLESAMPLE {percent}% (system, {SEED})", self.from)
+                format!("{whole} TABLESAMPLE {percent}% (system, {SEED})")
             }
         };
-        format!("SELECT {column} AS v, {} AS k FROM {from}", self.keep())
+        format!("SELECT {column} AS v, {keep} AS k FROM {from}")
     }
 
     /// `value` as `v` for every row in view: the source read whole, the
@@ -237,7 +283,8 @@ impl Scan {
             .map(|(_, alias)| alias.as_str())
             .collect::<Vec<_>>()
             .join(", ");
-        let inner = format!("SELECT {list}, {} AS k FROM {}", self.keep(), self.from);
+        let (from, keep) = self.read();
+        let inner = format!("SELECT {list}, {keep} AS k FROM {from}");
         if self.unfiltered() {
             format!("SELECT {names} FROM ({inner})")
         } else {
@@ -245,11 +292,17 @@ impl Scan {
         }
     }
 
-    /// Whether a row is in view, as a value the scan can't push down.
-    fn keep(&self) -> String {
-        match &self.condition {
-            Some(condition) => keep_case(condition),
-            None => "true".into(),
+    /// The source, and whether a row of it is in view, as a value the scan
+    /// can't push down: by the view's index where it has one to read, else
+    /// by the condition.
+    fn read(&self) -> (&str, String) {
+        match (&self.condition, &self.index.0, &self.numbered) {
+            (Some(_), Some(index), Some((from, row))) => {
+                let keeps = crate::view_rows::index_keeps_sql(row, index);
+                (from, keep_case(&keeps))
+            }
+            (Some(condition), ..) => (&self.from, keep_case(condition)),
+            (None, ..) => (&self.from, "true".into()),
         }
     }
 }
@@ -1692,6 +1745,13 @@ impl Profiling {
                 );
             }
             let entry = self.entries.get_mut(&name).expect("inserted");
+            // The same rows by another index, or by none now: what's left
+            // reads that, and what failed over one that went is read again
+            // (one still out fails later: `answer`).
+            if entry.key.scan.index.0 != key.scan.index.0 {
+                entry.key = key.clone();
+                entry.failed = None;
+            }
             if entry.out || entry.failed.is_some() {
                 continue;
             }
@@ -1816,6 +1876,9 @@ impl Profiling {
         });
         match read {
             Ok(next) => entry.next = next,
+            // Over an index the rows are no longer read by, which may be why
+            // it failed: sent again by what they're read by now.
+            Err(_) if entry.key.scan.index.0 != due.key.scan.index.0 => {}
             Err(message) => entry.failed = Some(message),
         }
     }
@@ -3044,6 +3107,101 @@ mod tests {
             &column("H", "DOUBLE"),
         );
         assert!(!sql.contains("WHERE k"), "{sql}");
+    }
+
+    /// A view whose index is read for its condition: every stage by the
+    /// source's row numbers, the condition written nowhere; an unfiltered
+    /// view, and a source whose rows aren't numbered, as without one.
+    #[test]
+    fn a_views_index_is_read_in_place_of_its_condition() {
+        let h = column("H", "DOUBLE");
+        let index = Some("tycho_view.v0");
+        let again = || Some("EXISTS (SELECT 1)".to_owned());
+        let stages = |scan: &Scan| {
+            [
+                sample_sql(scan, &h, 1.5),
+                exact_sql(scan, &h),
+                bins_sql(scan, &h, 1.0, 2.0).unwrap(),
+                scan.kept_columns(&[("1".into(), "a".into())]),
+            ]
+        };
+        let file = || Scan::parquet("tycho/f.parquet", 10);
+        let csv = || Scan::numbered("SELECT 1", 10).sampled("SELECT 2", 5);
+        for (scan, row, from) in [
+            (
+                file(),
+                "file_row_number",
+                "read_parquet('tycho/f.parquet', file_row_number = true)",
+            ),
+            (csv(), "__seiza_row", "(SELECT 1)"),
+        ] {
+            let sql = stages(&scan.filtered(again()).indexed(index));
+            for sql in &sql {
+                assert!(!sql.contains("EXISTS"), "{sql}");
+                assert!(
+                    sql.contains(&format!(
+                        "CASE WHEN {row} IN (SELECT __seiza_row FROM tycho_view.v0) THEN"
+                    )),
+                    "{sql}"
+                );
+            }
+            for sql in &sql[1..] {
+                assert!(sql.contains(from), "{sql}");
+            }
+        }
+        // The sample's own source: the file's, numbered; a CSV's windows.
+        let sampled = |scan: Scan| stages(&scan.filtered(again()).indexed(index))[0].clone();
+        assert!(sampled(file()).contains("file_row_number = true) TABLESAMPLE 1.5%"));
+        assert!(sampled(csv()).contains("FROM (SELECT 2)"));
+        // Nothing to keep by, and rows with no number.
+        assert_eq!(stages(&file().indexed(index)), stages(&file()));
+        let stored = || Scan::grouped("SELECT 1", 10).filtered(again());
+        assert_eq!(stages(&stored().indexed(index)), stages(&stored()));
+        // How a scan is read is no part of what it reads.
+        let plain = file().filtered(again());
+        assert_eq!(plain.clone().indexed(index), plain);
+        assert_ne!(file().indexed(index), plain);
+    }
+
+    /// The same rows, their index built again under another name (or gone):
+    /// what was read stays, what's left is read by it, and a read that
+    /// failed over the one that went is sent again.
+    #[test]
+    fn an_index_built_again_reads_no_profile_again() {
+        let columns = vec![column("H", "DOUBLE")];
+        let key = |index| Key {
+            table: 1,
+            scan: Scan::parquet("tycho/f.parquet", 10)
+                .filtered(Some("EXISTS (SELECT 1)".into()))
+                .indexed(index),
+        };
+        let mut profiling = Profiling::default();
+        profiling.ask(vec!["H".into()]);
+        let (first, second) = (key(Some("v0")), key(Some("v1")));
+        let due = |profiling: &mut Profiling, key: &Key| {
+            profiling.due(Some(key), None, &columns, false, 0.0).0
+        };
+        let sent = due(&mut profiling, &first);
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].sql.contains("FROM v0)"), "{}", sent[0].sql);
+        // Out still: nothing more is sent for the same rows. It fails once
+        // they're read by another index: sent again by that one.
+        assert!(due(&mut profiling, &second).is_empty());
+        profiling.answer(&sent[0], &columns, Err("v0 is gone".into()));
+        let sent = due(&mut profiling, &second);
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].sql.contains("FROM v1)"), "{}", sent[0].sql);
+        // Failed over the index they're read by still, it stays failed.
+        profiling.answer(&sent[0], &columns, Err("v1 is gone".into()));
+        assert!(due(&mut profiling, &second).is_empty(), "it failed");
+        // The index gone, then back: read again, by what there is.
+        let sent = due(&mut profiling, &key(None));
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].sql.contains("EXISTS"), "{}", sent[0].sql);
+        profiling.answer(&sent[0], &columns, Err("it fails".into()));
+        let sent = due(&mut profiling, &first);
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].sql.contains("FROM v0)"), "{}", sent[0].sql);
     }
 
     #[test]

@@ -33,6 +33,11 @@
 //    marked (bins 11 to 19 that hold rows), the line "from the profile of the 71,431 rows
 //    in view"; `orbit`'s `is any of` Filter 2's checklist (6 of 9 values),
 //    two checked writing `in`'s list, Apply filtering the view by it.
+// 7. "Show all rows" of `duplicates end_date` (NULL's rows among them):
+//    `inclination_deg`'s profile, `distinct owner`, and find's count, each
+//    native DuckDB's, and every query of theirs read by the view's index,
+//    its condition in none; but a pasted `clear` and `distinct` under a filter,
+//    asked before the rows it asks of have an index, by their condition.
 // At 390×760 with touch: the panels' sheet's Columns tab opens
 // `launch_date`'s profile, read to exact, its range and median; the early
 // Escape again, over More's, Sort's, and Filter's sheets.
@@ -87,6 +92,7 @@ type CheckGlobal = {
   __stages?: string[];
   __said?: string[];
   __early?: string | null;
+  __reads?: string[];
 };
 
 /** What the panel drew of the open profile: its stage, bars, line, and
@@ -116,6 +122,27 @@ interface Outcome {
 }
 
 type Check = (what: string, ok: boolean, detail: string) => void;
+
+/** What the app sends DuckDB from now on that builds nothing, into
+ *  `__reads` (an init script, in place before the app). */
+function logReads(): void {
+  type Bridge = { query(sql: string, id: number, options?: unknown): Promise<Uint8Array> };
+  const g = globalThis as unknown as CheckGlobal;
+  g.__reads = [];
+  let bridge: Bridge | undefined;
+  Object.defineProperty(globalThis, '__tychoBridge', {
+    configurable: true,
+    get: () => bridge,
+    set(given: Bridge) {
+      const { query } = given;
+      given.query = (...args) => {
+        if (!/^\s*CREATE/i.test(args[0])) g.__reads!.push(args[0]);
+        return query.apply(given, args);
+      };
+      bridge = given;
+    },
+  });
+}
 
 const view = (page: Page) => page.evaluate(() => (globalThis as CheckGlobal).__tychoView ?? null);
 const filters = (v: View | null) => v?.filters ?? [];
@@ -512,6 +539,42 @@ async function wide(page: Page, browser: string, check: Check): Promise<void> {
     foot.foot === 'filter orbit in "Medium Earth", Geosynchronous' && kept?.column === 'orbit' && kept.op === 'in' && JSON.stringify(kept.value) === '["Medium Earth","Geosynchronous"]',
     `foot ${JSON.stringify(foot.foot)}; filters ${JSON.stringify(filters(applied))}`,
   );
+  await command(page, 'clear all');
+  await until(page, view, (v) => filters(v).length === 0, TIMEOUT);
+
+  // 7. Every group's rows, by the view's index.
+  const count = (p: Page) => p.evaluate(() => document.querySelector('[data-count]')?.textContent ?? '');
+  await command(page, 'duplicates end_date');
+  await until(page, count, (text) => /^[\d,]+ groups/.test(text), TIMEOUT);
+  await command(page, 'rows all');
+  const all = await until(page, count, (text) => text.startsWith('64,517 '), TIMEOUT);
+  await page.evaluate(() => void ((globalThis as CheckGlobal).__reads = []));
+  const line = 'of the 64,517 rows in view';
+  if (!(await page.$('#columns [data-profile="inclination_deg"]'))) await openProfile(page, 'inclination_deg');
+  const every = await exact(page, '#columns', (d) => d.line === line);
+  check(
+    '"Show all rows": a profile over its rows',
+    every?.line === line && every.figures.Distinct === '6,061' && every.figures.Median === '70' && every.figures.Mean === '68.73',
+    `${all}; ${showDrawn(every)}`,
+  );
+  const owners = await ask(page, 'distinct owner', 'typed', (e) => e?.command === 'distinct owner' && e.reply.includes('distinct'));
+  check('"Show all rows": `distinct owner`', owners?.reply.includes('1,914 distinct values') === true, showEntry(owners));
+  await command(page, 'find kosmos-25');
+  const found = await until(page, (p) => p.evaluate(() => document.querySelector('#find [role=status]')?.textContent ?? ''), (text) => /249/.test(text), TIMEOUT);
+  check('"Show all rows": find\'s count', /^(\d+ of )?249( matches)?$/.test(found), found);
+  // The profile's stages and bins, the question, and find's count (its page
+  // reads and steps name no condition).
+  const reads = await page.evaluate(() => (globalThis as CheckGlobal).__reads ?? []);
+  const byIndex = reads.filter((sql) => /(file_row_number|__seiza_row) IN \(SELECT __seiza_row FROM tycho_view\./.test(sql)).length;
+  const byCondition = reads.filter((sql) => /\bEXISTS\b/.test(sql));
+  check('"Show all rows": read by its index, never its condition', byIndex >= 4 && byCondition.length === 0, `${byIndex} of ${reads.length} reads by the index${byCondition.length ? `; by the condition: ${byCondition[0]!.slice(0, 300)}` : ''}`);
+  // Asked in the same line as a change of the filters: of the rows to come,
+  // whose index isn't built yet, never by the one still held.
+  await command(page, 'filter object_type = Payload');
+  await until(page, count, (text) => /^[\d,]+ of/.test(text) && !text.startsWith('64,517 '), TIMEOUT);
+  const chained = await ask(page, JSON.stringify({ actions: [{ clear: 'all' }, { distinct: { column: 'owner' } }] }), 'pasted', (e) => /distinct values/.test(e?.reply ?? '') || e?.replyKind === 'error');
+  check('"Show all rows": a question asked with a change of the filters, over the rows it makes', chained?.reply.includes('1,914 distinct values') === true, showEntry(chained));
+  await until(page, count, (text) => text.startsWith('64,517 '), TIMEOUT);
 }
 
 async function phone(page: Page, browser: string, check: Check): Promise<void> {
@@ -616,6 +679,7 @@ for (const { name, type } of ENGINES) {
   let outcomes: Outcome[] = [];
   try {
     const desk = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    await desk.addInitScript(logReads);
     outcomes = await runIn(desk, name, wide, '1440');
     await desk.close();
     const touch = await browser.newContext({ viewport: { width: 390, height: 760 }, hasTouch: true });

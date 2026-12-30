@@ -1,8 +1,8 @@
 // The selection's summary on native DuckDB, over GCAT: each kind of range
 // (a few cells, a whole column, rows of every column, every cell, unlike
 // columns with hidden ones skipped) over each source the view reads (the
-// file by number, a CSV's chunk tables, a filter's index, a sort's copy, a
-// grouping's table), a table of odd values (nulls, infinities, NaN, sums
+// file by number, a CSV's chunk tables, a filter's index, "Show all rows"'
+// index with no condition, a sort's copy, a grouping's table), a table of odd values (nulls, infinities, NaN, sums
 // past a double's 2^53, zoned times, nanoseconds), and a table whose exact
 // sums pass 38 digits, the crate's figures against
 // figures written here by hand.
@@ -149,6 +149,7 @@ const gcat = `read_parquet('${FILE.replaceAll("'", "''")}', file_row_number = tr
 const VIEWS: Record<string, string> = {
   file: `SELECT *, file_row_number AS hand_at FROM ${gcat}`,
   payloads: `SELECT *, row_number() OVER (ORDER BY file_row_number) - 1 AS hand_at FROM ${gcat} WHERE object_type = 'Payload'`,
+  days: `SELECT *, row_number() OVER (ORDER BY file_row_number) - 1 AS hand_at FROM (SELECT *, count(*) OVER (PARTITION BY end_date) AS hand_n FROM ${gcat}) WHERE hand_n > 20`,
   'by mass': `SELECT *, row_number() OVER (ORDER BY mass_kg ASC NULLS LAST, file_row_number) - 1 AS hand_at FROM ${gcat}`,
   // Every case reads all its groups: their order is the crate's alone.
   grouped: `SELECT owner, count(*) AS "count", count(*) * 100.0::DOUBLE / (SELECT count(*) FROM ${gcat}) AS share, \

@@ -6120,10 +6120,20 @@ mod tests {
         };
         let table = format!("{}.grouping", crate::table::VIEW_DATABASE);
         let keys = format!("{}.kept_keys", crate::table::VIEW_DATABASE);
-        // Few groups and many, every row kept; and a key with a NULL group,
-        // some of its groups kept, NULL's among them.
-        let cases = [("class", 1), ("pdes", 1), ("first_obs", 1000 * times)];
-        for (key, more) in cases {
+        // Few groups and many, every row kept; a key with a NULL group,
+        // some of its groups kept, NULL's among them; and many groups under
+        // a filter of the view's own.
+        let cases = [
+            ("class", "class", 1, None),
+            ("pdes", "pdes", 1, None),
+            ("first_obs", "first_obs", 1000 * times, None),
+            ("omb", "pdes", 1, Some(r#"("class" = 'OMB')"#)),
+        ];
+        for (case, key, more, own) in cases {
+            let and_own = |condition: &str| match own {
+                Some(own) => format!("({condition}) AND {own}"),
+                None => condition.to_owned(),
+            };
             let more_than = Values::One(Value::Number(more.into()));
             let grouped = &Filters::from(vec![filter("count", Op::Gt, more_than)]);
             let grouping = Grouping::new(vec![Key::column(key)], Vec::new(), Vec::new());
@@ -6140,8 +6150,9 @@ mod tests {
             let semi = |groups: &str| {
                 format!(
                     "SELECT {TOTALS_ROWS}.* FROM ({}) {TOTALS_ROWS} \
-                     SEMI JOIN ({groups}) {ALL_ROWS_GROUPS} ON {matches}",
-                    file.numbered_sql(None)
+                     SEMI JOIN ({groups}) {ALL_ROWS_GROUPS} ON {matches}{}",
+                    file.numbered_sql(None),
+                    own.map_or(String::new(), |own| format!(" WHERE {own}"))
                 )
             };
             let keep = kept_groups(&checked, &table, kept.as_deref());
@@ -6155,13 +6166,22 @@ mod tests {
                     Scan::relation(&rows, 0),
                 )
             };
-            let every = (index("true"), scan());
+            let every = (
+                index(own.unwrap_or("true")),
+                scan().filtered(own.map(str::to_owned)),
+            );
+            let exists = and_own(&exists);
             let exists = (index(&exists), scan().filtered(Some(exists.clone())));
+            // The view's own index, as `row-ways.ts` names it.
+            let listed = format!("{ROW} IN (SELECT {ROW} FROM tycho_view.made)");
+            let numbered = Scan::relation(&file.numbered_sql(None), 0);
+            let slice = (index(&listed), numbered.filtered(Some(listed)));
             let ways = [
                 ("every", every),
                 ("exists", exists),
                 ("stored", joined(&keep)),
                 ("keys", joined(&format!("SELECT * FROM {keys}"))),
+                ("slice", slice),
             ];
             let ways: serde_json::Map<String, serde_json::Value> = ways
                 .into_iter()
@@ -6179,7 +6199,9 @@ mod tests {
             println!(
                 "{}",
                 serde_json::json!({
-                    "case": key,
+                    "case": case,
+                    "key": key,
+                    "own": own,
                     "more": more,
                     "create": format!(
                         "CREATE TABLE {table} AS {}",

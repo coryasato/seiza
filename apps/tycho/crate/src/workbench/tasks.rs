@@ -326,8 +326,6 @@ struct WidthReads {
     footer: Option<(String, Vec<String>, crate::consent::Read)>,
     /// A file from a URL, whose rows are read by the build alone.
     remote: bool,
-    /// Sent in the background lane, as an export's reads are.
-    background: bool,
 }
 
 /// Which rows were measured: the open file's number and what they are
@@ -383,10 +381,6 @@ pub(super) struct Works {
     /// The rows last measured for a sort, and what one's texts and nested
     /// values hold: sorted again by another column, they aren't read again.
     sorted: Option<(Measured, u64)>,
-    /// The file's rows last measured for a build that reads them through a
-    /// grouping's condition ([`Workbench::through`]), what one's hold, and
-    /// whether every read of them answered.
-    through: Option<(Measured, u64, bool)>,
 }
 
 impl Workbench {
@@ -690,7 +684,7 @@ impl Workbench {
                     rows,
                     crate::peak::Build::Index {
                         rows: file_rows,
-                        condition: Some(crate::peak::Condition { rows: file_rows }),
+                        condition: true,
                     },
                     Work::AllRows {
                         view: id,
@@ -1444,8 +1438,7 @@ impl Workbench {
     /// The build of a sort's copy of `rows` rows that view `view` reads:
     /// every column of them, a row's texts and nested values holding
     /// `varying` bytes where they were measured, the source's own a row
-    /// until then; read through every group's rows' condition where the
-    /// view has one, which DuckDB evaluates over the file's rows.
+    /// until then.
     pub(super) fn sort_build(
         &self,
         view: ViewId,
@@ -1462,70 +1455,16 @@ impl Workbench {
                 Some(varying) => crate::peak::copied_row(columns, text, varying),
                 None => crate::peak::row_bytes(columns, text),
             },
-            condition: self.through(view, cx),
+            condition: self.conditioned(view),
         })
     }
 
-    /// The grouping's condition view `view`'s whole rows are read through
-    /// ("Show all rows"), which DuckDB evaluates over the file's rows, as
-    /// wide as the file has them: measured ([`Workbench::measure_through`]),
-    /// or the source's own bytes until then. None where it has none.
-    pub(super) fn through(&self, view: ViewId, cx: &App) -> Option<crate::peak::Through> {
-        use crate::view_rows::RowSource as _;
-
-        let (table, controller) = self.view_parts(view)?;
-        if !matches!(controller.of(), Some(Of::AllRows { .. })) {
-            return None;
-        }
-        let query = table.read(cx).delegate().view().query();
-        let (columns, text) = (controller.columns(), query.bytes_per_row());
-        let rows = (self.file_open, query.rows_id());
-        let known = self.works.through.as_ref().filter(|(of, ..)| *of == rows);
-        Some(crate::peak::Through {
-            rows: query.rows(),
-            row_bytes: known.map_or_else(
-                || crate::peak::row_bytes(columns, text),
-                |(_, varying, _)| crate::peak::copied_row(columns, text, *varying),
-            ),
-        })
-    }
-
-    /// Reads how wide the file's rows are for [`Workbench::through`], where
-    /// view `view` has such a condition and they aren't known: at places
-    /// across the file, never the view's rows, which a filter keeps some of
-    /// and the condition doesn't.
-    pub(super) async fn measure_through(
-        this: &WeakEntity<Self>,
-        view: ViewId,
-        background: bool,
-        cx: &mut AsyncApp,
-    ) {
-        use crate::view_rows::RowSource as _;
-
-        let asked = this.update(cx, |this, cx| {
-            this.through(view, cx)?;
-            let (table, _) = this.view_parts(view)?;
-            let query = table.read(cx).delegate().view().query();
-            let rows = (this.file_open, query.rows_id());
-            let known = this.works.through.as_ref();
-            if known.is_some_and(|(of, _, whole)| *whole && *of == rows) {
-                return None;
-            }
-            let places = crate::export::width::quarters(query.rows())
-                .into_iter()
-                .map(|place| query.numbered_sql(Some(place)))
-                .collect();
-            Some((rows, this.width_reads(view, background, cx)?, places))
-        });
-        let Ok(Some((rows, reads, places))) = asked else {
-            return;
-        };
-        if let Some((varying, whole)) = Workbench::read_width(reads, async || (places, true)).await
-        {
-            let _ = this.update(cx, |this, _| {
-                this.works.through = Some((rows, varying, whole));
-            });
-        }
+    /// Whether view `view`'s rows are read through their grouping's
+    /// condition ("Show all rows"), which every build over them evaluates
+    /// again (`peak::Build`).
+    pub(super) fn conditioned(&self, view: ViewId) -> bool {
+        self.view_parts(view)
+            .is_some_and(|(_, controller)| matches!(controller.of(), Some(Of::AllRows { .. })))
     }
 
     /// The peak of task `id`, the sort's copy `asked`, by what its rows
@@ -1536,9 +1475,7 @@ impl Workbench {
     /// rows it copies, and of a Parquet file's footer, the wider of the
     /// two; a remote file's of its footer alone, since its rows would be
     /// fetched for it. None where every column's width is known by its
-    /// type, or nothing could be read: its estimate stands. The file's
-    /// rows are measured too where a condition reads them
-    /// ([`Workbench::measure_through`]).
+    /// type, or nothing could be read: its estimate stands.
     async fn measure_sort(
         this: &WeakEntity<Self>,
         id: TaskId,
@@ -1547,7 +1484,6 @@ impl Workbench {
     ) -> Option<u64> {
         let view = this.update(cx, |this, _| Some(this.tasks.get(id)?.view));
         let view = view.ok()??;
-        Workbench::measure_through(this, view, false, cx).await;
         let (rows, known) = this
             .update(cx, |this, _| {
                 let rows = (this.file_open, asked.of.clone());
@@ -1559,7 +1495,7 @@ impl Workbench {
         let (varying, whole) = match known {
             Some(varying) => (varying, true),
             None => {
-                let reads = this.update(cx, |this, cx| this.width_reads(view, false, cx));
+                let reads = this.update(cx, |this, cx| this.width_reads(view, cx));
                 // The rows it copies, at places across them.
                 let places = async || {
                     let (mut places, mut whole) = (Vec::new(), true);
@@ -1600,14 +1536,9 @@ impl Workbench {
             columns,
             footer,
             remote,
-            background,
         } = reads;
         let ask = async |sql: String| {
-            let (_, answer) = if background {
-                engine.query_background(&sql)
-            } else {
-                engine.query(&sql)
-            };
+            let (_, answer) = engine.query(&sql);
             answer.await.ok()
         };
         let (mut varying, mut whole) = (None, true);
@@ -1639,7 +1570,7 @@ impl Workbench {
 
     /// What measures the rows view `view` reads, or none where no column of
     /// them varies in width.
-    fn width_reads(&self, view: ViewId, background: bool, cx: &App) -> Option<WidthReads> {
+    fn width_reads(&self, view: ViewId, cx: &App) -> Option<WidthReads> {
         let (table, controller) = self.view_parts(view)?;
         let all = controller.sql_columns();
         let columns: Vec<crate::export::Column> = all
@@ -1668,7 +1599,6 @@ impl Workbench {
             columns,
             footer,
             remote,
-            background,
         })
     }
 
@@ -2706,7 +2636,7 @@ impl Workbench {
                         },
                         crate::peak::Build::Index {
                             rows: file_rows,
-                            condition: Some(crate::peak::Condition { rows: file_rows }),
+                            condition: true,
                         },
                     ),
                     Err(why) => {
@@ -2974,7 +2904,7 @@ pub(super) fn scan_of(
     match source {
         Source::Parquet(parquet) => Scan::parquet(parquet.name(read), parquet.rows),
         Source::Chunks(chunks) => {
-            let scan = Scan::relation(&chunks.numbered_sql(None), chunks.rows());
+            let scan = Scan::numbered(&chunks.numbered_sql(None), chunks.rows());
             // A small source is never sampled.
             if chunks.rows() <= crate::profile::SMALL_ROWS {
                 return scan;

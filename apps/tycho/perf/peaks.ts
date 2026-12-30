@@ -138,7 +138,7 @@ const CASES: Case[] = [
   { name: 'sort-compresses-filtered', file: 'compresses.parquet', setup: ['filter id < 20000'], build: 'sort id desc' },
   { name: 'sort-compresses-rows-all', file: 'compresses.parquet', setup: ['duplicates class', 'rows all'], build: 'sort id desc' },
   // Rows wide in their last quarter alone, sorted; and the narrow ones of
-  // them, through a condition that reads the wide ones too.
+  // them, through a condition that reads the wide ones too and holds none.
   { name: 'sort-widens', file: 'widens.jsonl', setup: [], build: 'sort id desc' },
   { name: 'sort-widens-rows-all', file: 'widens.jsonl', setup: ['duplicates class', 'rows all', 'filter id < 45000'], build: 'sort id desc' },
   { name: 'sort-embeddings-random', file: 'embeddings-random.parquet', setup: [], build: 'sort id desc' },
@@ -154,7 +154,7 @@ const CASES: Case[] = [
   // The same beside Share's estimates, read one after another for 9 s and
   // holding up to 100 MiB, which give way to it (`Workbench::admit`). The
   // line leaves some 15 MiB past the sort, less than any of them holds.
-  { name: 'sort-x3-rows-many-soon', file: 'asteroids-x3.parquet', setup: ['duplicates pdes', 'rows all'], build: 'sort H', soon: true, line: 2880 },
+  { name: 'sort-x3-rows-many-soon', file: 'asteroids-x3.parquet', setup: ['duplicates pdes', 'rows all'], build: 'sort H', soon: true, line: 2192 },
   { name: 'index-x3-rows-many', file: 'asteroids-x3.parquet', setup: ['duplicates pdes', 'rows all'], build: 'filter H > 15' },
   { name: 'rows-all-x3', file: 'asteroids-x3.parquet', setup: ['duplicates class'], build: 'rows all' },
   { name: 'rows-all-x3-many', file: 'asteroids-x3.parquet', setup: ['duplicates pdes'], build: 'rows all' },
@@ -250,7 +250,7 @@ const CASES: Case[] = [
   { name: 'export-x3-filtered', file: 'asteroids-x3.parquet', setup: ['filter class = MBA'], build: 'export parquet' },
   { name: 'export-x3-sorted', file: 'asteroids-x3.parquet', setup: ['sort H'], build: 'export parquet' },
   { name: 'export-x3-rows-all', file: 'asteroids-x3.parquet', setup: ['duplicates class', 'rows all'], build: 'export parquet' },
-  // The condition holds each row once more, whatever the format.
+  // The condition holds its groups, past a CSV's own estimate.
   { name: 'export-compresses-rows-all', file: 'compresses.parquet', setup: ['duplicates class', 'rows all'], build: 'export csv' },
   // Sorted, the copy is read, and no condition.
   { name: 'export-compresses-rows-all-sorted', file: 'compresses.parquet', setup: ['duplicates class', 'rows all', 'sort id desc'], build: 'export csv' },
@@ -258,7 +258,7 @@ const CASES: Case[] = [
   { name: 'export-widens-jsonl', file: 'widens.jsonl', setup: [], build: 'export jsonl' },
   // Beside Share's estimates, which give way to it and stay off until it
   // ends: its write runs in their lane, so nothing else holds them back.
-  { name: 'export-x3-rows-many-soon', file: 'asteroids-x3.parquet', setup: ['duplicates pdes', 'rows all'], build: 'export parquet', soon: true, line: 966 },
+  { name: 'export-x3-rows-many-soon', file: 'asteroids-x3.parquet', setup: ['duplicates pdes', 'rows all'], build: 'export parquet', soon: true, line: 277 },
   { name: 'export-x3-grouped', file: 'asteroids-x3.parquet', setup: ['group pdes count avg(H)'], build: 'export parquet' },
   { name: 'export-x27-csv', file: 'asteroids-x27.parquet', setup: [], build: 'export csv' },
   { name: 'export-x27-parquet', file: 'asteroids-x27.parquet', setup: [], build: 'export parquet' },

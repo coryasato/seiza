@@ -18,7 +18,7 @@
 //! (up to 286 MiB over 1.57 M groups, on ×3 and ×27 alike), never more
 //! than its rows could need, and each of its medians by the rows. A view whose rows are kept by a
 //! grouping's condition ("Show all rows") costs every build over it that
-//! condition again, read over the file's rows ([`Condition`]). Each
+//! grouping's groups again ([`CONDITION`]). Each
 //! carries a margin over the largest measured.
 
 use seiza_duckdb::sql::ColumnInfo;
@@ -75,13 +75,13 @@ const SORT_TENTHS: u64 = 25;
 const INDEX_ROW: u64 = 20;
 
 /// What a grouping's condition ("Show all rows": the grouping again in an
-/// `EXISTS`, `crate::group::Grouping::all_rows_sql`) adds to an index's
-/// peak, fixed and a row it reads: measured on ×3 (4.7 M rows) 100 to 250
-/// MiB over the same index without it, 13 groups to 1.57 M, and on ×27
-/// (42 M rows) up to 1,035 MiB over it, 1.57 M groups (about 25 bytes a
-/// row: the join's side of the rows, past a few groups), so 128 MiB and 28.
-const CONDITION_FIXED: u64 = 128 * MIB;
-const CONDITION_ROW: u64 = 28;
+/// `EXISTS`, `crate::group::Grouping::all_rows_sql`) adds to a build's peak:
+/// its groups, held once more, whatever the rows. Measured for an index of
+/// ×3 (4.7 M rows) at 120 MiB over 1.57 M groups and 39 over 13, and for an
+/// export of it at 100 and 19; a sort's copy, and an index of ×27's 42 M
+/// rows, stay under their own estimates with it (from DuckDB 2.0 on: before,
+/// it followed the rows; `docs/DECISIONS.md`, "Scope", 2026-12-29).
+const CONDITION: u64 = 128 * MIB;
 
 /// A grouping's peak, fixed and for each column it reads: its groups drive
 /// it, not the rows it reads, and aren't known before it's built.
@@ -277,15 +277,12 @@ pub enum Build {
     Sort {
         rows: u64,
         row_bytes: u64,
-        condition: Option<Through>,
+        condition: bool,
     },
     /// A filter's index (or "Show all rows"'), reading `rows` rows,
     /// through a grouping's condition where its view has one (and
     /// "Show all rows"' own always).
-    Index {
-        rows: u64,
-        condition: Option<Condition>,
-    },
+    Index { rows: u64, condition: bool },
     /// A grouping or `duplicates`, holding `columns` columns
     /// (`crate::group::Grouping::columns_held`) of `rows` rows, `medians`
     /// medians among its summaries (`crate::group::Grouping::medians`); a
@@ -313,48 +310,17 @@ pub enum Build {
     /// rows as they're read, a Parquet file's writer holding a row group
     /// of its rows (`parquet`; none for the others), read through a
     /// grouping's condition where its view has one ("Show all rows") and no
-    /// sort's copy, which holds each row it reads once more, as a sort's
-    /// copy through it does (778 MiB over 4.7 M rows of ×3's). `jsonl`: a
-    /// JSONL file's lines; none for the others.
+    /// sort's copy. `jsonl`: a JSONL file's lines; none for the others.
     Export {
         parquet: Option<Group>,
         jsonl: Option<Lines>,
-        condition: Option<Through>,
+        condition: bool,
     },
 }
 
-/// A grouping's condition a build reads its rows through ("Show all
-/// rows"), which DuckDB evaluates over the file's `rows`, whatever the
-/// view's own filters keep.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Condition {
-    pub rows: u64,
-}
-
-impl Condition {
-    /// Its part of an index's peak ([`CONDITION_ROW`]).
-    fn index(self) -> u64 {
-        CONDITION_FIXED.saturating_add(self.rows.saturating_mul(CONDITION_ROW))
-    }
-}
-
-/// A grouping's condition that whole rows are read through, by a sort's copy
-/// or an export: the file's `rows`, each `row_bytes` wide as the file has
-/// them, not as the view's filters keep them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Through {
-    pub rows: u64,
-    pub row_bytes: u64,
-}
-
-impl Through {
-    /// Its part of the build's peak: the rows it reads held once more
-    /// (measured 0.94 to 1.01 times that over the same sort without it, on
-    /// ×3's 4.7 M rows sorted whole and filtered to 1.9 M; the sort's own
-    /// part carries the margin).
-    fn held(self) -> u64 {
-        self.rows.saturating_mul(self.row_bytes)
-    }
+/// A condition's part of a build's peak, where it reads through one.
+fn held_again(condition: bool) -> u64 {
+    if condition { CONDITION } else { 0 }
 }
 
 impl Build {
@@ -366,10 +332,10 @@ impl Build {
                 row_bytes,
                 condition,
             } => (rows.saturating_mul(row_bytes) / 10 * SORT_TENTHS)
-                .saturating_add(condition.map_or(0, Through::held)),
+                .saturating_add(held_again(condition)),
             Build::Index { rows, condition } => rows
                 .saturating_mul(INDEX_ROW)
-                .saturating_add(condition.map_or(0, Condition::index)),
+                .saturating_add(held_again(condition)),
             Build::Group {
                 rows,
                 columns,
@@ -419,7 +385,7 @@ impl Build {
                         .saturating_mul(JSONL_HELD)
                 }))
                 .saturating_add(parquet.map_or(0, Group::held))
-                .saturating_add(condition.map_or(0, Through::held)),
+                .saturating_add(held_again(condition)),
         }
     }
 }
@@ -651,7 +617,7 @@ mod tests {
             let build = Build::Sort {
                 rows,
                 row_bytes,
-                condition: all.then_some(Through { rows, row_bytes }),
+                condition: all,
             };
             build.estimate() / MIB
         };
@@ -667,7 +633,7 @@ mod tests {
             // Texts of 4.9 kB, 50 of them repeated.
             (100_000, ["BIGINT", "VARCHAR"], 4_776, false, 948),
             // Through a grouping's condition ("Show all rows").
-            (50_000, ["BIGINT", "BIGINT[]"], 6_160, true, 904),
+            (50_000, ["BIGINT", "BIGINT[]"], 6_160, true, 696),
         ] {
             let reserved = peak(rows, &types, 4, varying, all);
             assert!(
@@ -690,7 +656,7 @@ mod tests {
         let csv = Build::Export {
             parquet: None,
             jsonl: None,
-            condition: None,
+            condition: false,
         };
         assert_eq!(peak(csv), 32);
         // Parquet: measured 23 over ×3's rows, filtered, or sorted.
@@ -706,20 +672,25 @@ mod tests {
         let parquet = Build::Export {
             parquet: flat(4_702_569),
             jsonl: None,
-            condition: None,
+            condition: false,
         };
         assert_eq!(peak(parquet), 106);
-        // "Show all rows" of ×3: measured 789, every row held once more.
+        // "Show all rows" of ×3: measured 19, over 13 groups.
         assert_eq!(
             peak(Build::Export {
                 parquet: flat(4_702_569),
                 jsonl: None,
-                condition: Some(Through {
-                    rows: 4_702_569,
-                    row_bytes: x3,
-                }),
+                condition: true,
             }),
-            922
+            234
+        );
+        // A small file's as a CSV: measured 36, over the fixed part alone.
+        assert!(
+            peak(Build::Export {
+                parquet: None,
+                jsonl: None,
+                condition: true,
+            }) > 36
         );
         // JSONL: by its line's width, over DuckDB's heap's growth.
         for (line, measured) in [
@@ -736,7 +707,7 @@ mod tests {
                     rows: 20_000,
                     bytes: line,
                 }),
-                condition: None,
+                condition: false,
             };
             assert!(peak(jsonl) >= measured, "{line}: {} MiB", peak(jsonl));
         }
@@ -747,7 +718,7 @@ mod tests {
                 rows: 5,
                 bytes: 200_000,
             }),
-            condition: None,
+            condition: false,
         };
         assert_eq!(peak(few), 43);
     }
@@ -761,7 +732,7 @@ mod tests {
                     row: Row { bytes, items },
                 }),
                 jsonl: None,
-                condition: None,
+                condition: false,
             }
             .estimate()
                 / MIB
@@ -813,7 +784,7 @@ mod tests {
             let build = Build::Export {
                 parquet: Some(group(10_000_000, bytes, 0)),
                 jsonl: None,
-                condition: None,
+                condition: false,
             };
             assert!(refusal(0, build.estimate()).is_none(), "{bytes}");
         }
@@ -833,7 +804,7 @@ mod tests {
                     },
                 }),
                 jsonl: None,
-                condition: None,
+                condition: false,
             };
             assert!(few.estimate() <= 32 * MIB + 4 * table, "{table}");
         }
@@ -850,7 +821,7 @@ mod tests {
             peak(Build::Sort {
                 rows: 4_702_569,
                 row_bytes: x3,
-                condition: None,
+                condition: false,
             }),
             2040
         );
@@ -859,7 +830,7 @@ mod tests {
             peak(Build::Sort {
                 rows: 1_859_703,
                 row_bytes: x3,
-                condition: None,
+                condition: false,
             }) > 650
         );
         // The CSV's tables, 318 MiB over 9,405,186 rows; 3,719,418 sorted
@@ -869,14 +840,14 @@ mod tests {
             peak(Build::Sort {
                 rows: 3_719_418,
                 row_bytes: csv,
-                condition: None,
+                condition: false,
             }) > 1429
         );
         // ×27's index: measured 711 at most.
         assert_eq!(
             peak(Build::Index {
                 rows: 42_323_121,
-                condition: None
+                condition: false
             }),
             807
         );
@@ -886,64 +857,29 @@ mod tests {
     fn a_builds_estimate_counts_its_views_condition() {
         let peak = |build: Build| build.estimate() / MIB;
         let x3 = row_bytes(&asteroids(), 24);
-        let all = Condition { rows: 4_702_569 };
-        let through = Through {
-            rows: 4_702_569,
-            row_bytes: x3,
-        };
-        // ×3's "Show all rows" sorted: measured 2,523 by pdes (13 groups),
-        // 2,416 by H (1.57 M), where All rows sorted peaks at 1,697.
-        let sorted = peak(Build::Sort {
-            rows: 4_702_569,
-            row_bytes: x3,
-            condition: Some(through),
-        });
-        assert!(sorted > 2523, "{sorted}");
-        // Filtered to 1,859,703 first: measured 1,402, the condition's
-        // part still the file's rows.
-        assert!(
+        let sort = |rows, condition| {
             peak(Build::Sort {
-                rows: 1_859_703,
+                rows,
                 row_bytes: x3,
-                condition: Some(through),
-            }) > 1402
-        );
-        // Without the condition, the estimate it gave: 2,041.
-        assert!(
-            peak(Build::Sort {
-                rows: 4_702_569,
-                row_bytes: x3,
-                condition: None,
-            }) < 2523
-        );
-        // A filter's index of it: measured 198 (13 groups) and 299 (1.57
-        // M); "Show all rows" itself, 150 and 257.
-        assert!(
-            peak(Build::Index {
-                rows: 4_702_569,
-                condition: Some(all),
-            }) > 299
-        );
-        // ×27's "Show all rows": measured 665 (13 groups) and 1,685 (1.57
-        // M groups), where its estimate was 807.
-        assert!(
-            peak(Build::Index {
-                rows: 42_323_121,
-                condition: Some(Condition { rows: 42_323_121 }),
-            }) > 1685
-        );
-        // Each still starts with what its view holds (its index and its
-        // grouping's table: up to 8 MiB measured): a sort of ×3's "Show
-        // all rows", and ×27's own index over 1.57 M groups.
-        assert!(refusal(10 * MIB, sorted * MIB).is_none());
-        let x27 = Build::Index {
-            rows: 42_323_121,
-            condition: Some(Condition { rows: 42_323_121 }),
+                condition,
+            })
         };
-        assert!(refusal(10 * MIB, x27.estimate()).is_none());
-        // The margin's cost, decided: with another view's copy of ×3 held
-        // (151 MiB), the sort is refused, though it would peak near 2,673.
-        assert!(refusal(161 * MIB, sorted * MIB).is_some());
+        // ×3's "Show all rows" sorted: measured 1,621 by pdes (13 groups)
+        // and 1,583 by H (1.57 M), where All rows sorted peaks at 1,590.
+        let sorted = sort(4_702_569, true);
+        assert_eq!(sorted, sort(4_702_569, false) + 128);
+        assert!(sorted > 1621, "{sorted}");
+        // Filtered to 1,859,703 first: measured 524.
+        assert!(sort(1_859_703, true) > 524);
+        let index = |rows, condition| peak(Build::Index { rows, condition });
+        // An index of it, and its own: measured 118 and 120 over 1.57 M
+        // groups, past what an index alone is given.
+        assert!(index(4_702_569, false) < 118);
+        assert!(index(4_702_569, true) > 120);
+        // ×27's own: measured 665 (13 groups) and 629 (1.57 M).
+        assert_eq!(index(42_323_121, true), 935);
+        // Beside another view's copy of ×3 (151 MiB), the sort starts.
+        assert!(refusal(161 * MIB, sorted * MIB).is_none());
     }
 
     #[test]
@@ -1077,7 +1013,7 @@ mod tests {
         let sort = Build::Sort {
             rows: 4_702_569,
             row_bytes: 182,
-            condition: None,
+            condition: false,
         }
         .estimate();
         // About six copies of ×3 (151 MiB each) fit, where ten started.
@@ -1116,7 +1052,7 @@ mod tests {
                 Build::Sort {
                     rows: 8_318_832,
                     row_bytes: row_bytes(&asteroids(), 35),
-                    condition: None,
+                    condition: false,
                 }
                 .estimate()
             )

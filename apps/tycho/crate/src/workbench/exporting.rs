@@ -736,11 +736,7 @@ impl Workbench {
         };
         let view = machine.view();
         let engine = cx.global::<seiza_duckdb::Engine>().clone();
-        let through = self.export_through(view, cx).is_some();
         cx.spawn(async move |this, cx| {
-            if through {
-                Workbench::measure_through(&this, view, true, cx).await;
-            }
             // By what's known at its turn, not at its press.
             let estimate = this.update(cx, |this, cx| {
                 let estimate = this.export_peak(id, None, cx);
@@ -1208,13 +1204,14 @@ impl Workbench {
         }
     }
 
-    /// The condition an export of view `view` reads its rows through
-    /// ([`Workbench::through`]): none once they're a sort's copy, which it
-    /// reads as stored (`ViewRows::whole_sql`).
-    fn export_through(&self, view: ViewId, cx: &App) -> Option<crate::peak::Through> {
-        let (table, _) = self.view_parts(view)?;
-        let copied = table.read(cx).delegate().view().copy_table().is_some();
-        if copied { None } else { self.through(view, cx) }
+    /// Whether an export of view `view` reads its rows through a condition
+    /// ([`Workbench::conditioned`]): never once they're a sort's copy, which
+    /// it reads as stored (`ViewRows::whole_sql`).
+    fn export_conditioned(&self, view: ViewId, cx: &App) -> bool {
+        let copied = self
+            .view_parts(view)
+            .is_some_and(|(table, _)| table.read(cx).delegate().view().copy_table().is_some());
+        !copied && self.conditioned(view)
     }
 
     /// An export's peak (`peak::Build::Export`): a Parquet file's row
@@ -1266,7 +1263,7 @@ impl Workbench {
         crate::peak::Build::Export {
             parquet,
             jsonl,
-            condition: self.export_through(view, cx),
+            condition: self.export_conditioned(view, cx),
         }
     }
 

@@ -2882,3 +2882,15 @@ Results: no results note; `just tycho recovery`'s `ended` to `behind` are the ev
 - **A mutant that times out may be a test's fault.** Three in the export's machine only made its model test spin; the direct tests catch them in seconds.
 
 Results: no results note; the figures are in [the note](../../../docs/research/tycho-memory.md), "Read again at the figures as built".
+
+## DuckDB's memory, part D: "Show all rows" (M45, 2026-12-29)
+
+**Surprises:**
+- **The reserve's reason was half gone.** The decision said it goes once `peaks` agrees, and `peaks` agreed for the rows and not for the groups: an index of 4.7 M rows over 1.57 M groups took 120 MiB where 90 would have been left. A fixed figure stays, and what measured the rows' width for it, a read before every such sort and export, went with the rest.
+- **Speeding up the slow stage alone would have hidden half the wait.** The spec named a profile's exact stage. The sample before it reads the same condition, so the first bars would have come as late as ever.
+- **No browser check had ever summed, profiled, or searched a "Show all rows" view.** Each was checked under a plain filter, whose condition is cheap, so the slow one went unseen.
+- **The faster read answered for the wrong rows, and only the review saw it.** An index is the rows' on screen; a question is of the filters just asked. An assistant's `clear` and `distinct` in one action, the form Tycho's own instructions teach, counted the filtered rows and said so as exact: 1,869 owners over 27,626 rows where the truth was 1,914 over 64,517. The condition had never cared which index was built.
+- **A test had written a fault down as the rule.** A profile's read that fails over an index gone since stayed failed, and the new test asserted it. The case had been seen while the diff was read, and called too narrow.
+- **The way that needed least code was as fast as the best.** A semi join was timed first; the filter's own `CASE` with the index's numbers in it costs the same, and every reader already took one.
+
+Results: no results note (Tycho records no measurements); the tables are in [the note](../../../docs/research/tycho-memory.md), "'Show all rows' by the view's index, as built".

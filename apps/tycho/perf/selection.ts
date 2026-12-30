@@ -22,6 +22,10 @@
 // 3. A drag down and back: the figures the last range's.
 // 4. Under a sort (`sort mass_kg asc`) and a filter (`filter object_type =
 //    Payload`): a block, and the filter's whole column.
+//    And "Show all rows" (`duplicates end_date`, NULL's rows among them): a
+//    block and a whole column, then a block under a filter typed there,
+//    each read by the view's index, its condition in none of the summary's
+//    queries.
 // 5. A grouped view (`group owner sum(mass_kg)`) and a pivoted one (`group
 //    orbit across object_type sum(mass_kg)`): a whole column each.
 // Density:
@@ -36,7 +40,9 @@
 //    Compact; while it
 //    loads a block's count and its wait, a whole column's count growing
 //    with the live region unchanged; once loaded, its figures against
-//    the hand's.
+//    the hand's; and "Show all rows" of its `duplicates pdes`, which are
+//    every row, a block read by the index, and a whole column, past the
+//    rows that takes, by the condition.
 // 9. A reload: Compact still, the density a kept setting.
 // No console errors, in each browser.
 //
@@ -122,6 +128,7 @@ type Bridge = {
 type CheckGlobal = {
   __tychoBridge?: Bridge;
   __selectionLog?: string[];
+  __summaries?: string[];
   __tychoTable?: Table;
   __tychoTableLayout?: Layout;
   __tychoView?: { source: { name: string } } | null;
@@ -135,13 +142,16 @@ type CheckGlobal = {
 // ------------------------------------------------------------ the page
 
 /** The app's `CREATE`s into `__selectionLog` (an init script, in place
- *  before the app), for the relation a grouping reads. */
+ *  before the app), for the relation a grouping reads, and what its
+ *  summaries send into `__summaries`. */
 function logCreates(): void {
   const g = globalThis as unknown as {
     __tychoBridge?: Bridge;
     __selectionLog: string[];
+    __summaries: string[];
   };
   g.__selectionLog = [];
+  g.__summaries = [];
   let bridge: Bridge | undefined;
   Object.defineProperty(globalThis, "__tychoBridge", {
     configurable: true,
@@ -151,6 +161,9 @@ function logCreates(): void {
       given.query = (...args) => {
         if (args[1] < 900_000 && /^CREATE TABLE tycho_view\./.test(args[0]))
           g.__selectionLog.push(args[0]);
+        // A summary names each column by its place (`p0`, …).
+        if (args[1] < 900_000 && /^SELECT count\(\*\) AS n, .* AS p0\b/.test(args[0]))
+          g.__summaries.push(args[0]);
         return query.apply(given, args);
       };
       bridge = given;
@@ -884,6 +897,37 @@ async function run(type: BrowserType, name: string): Promise<Outcome[]> {
     }
   };
 
+  /** `body`'s summaries were sent, every one read by the view's index
+   *  (`index`) or by its condition. */
+  const readBy = async (
+    what: string,
+    index: boolean,
+    body: () => Promise<void>,
+  ) => {
+    await page.evaluate(() => {
+      (globalThis as CheckGlobal).__summaries = [];
+    });
+    await body();
+    const sent = await page.evaluate(
+      () => (globalThis as CheckGlobal).__summaries!,
+    );
+    const byIndex = sent.filter(
+      (sql) =>
+        /\b__seiza_row IN \(SELECT __seiza_row FROM tycho_view\./.test(sql) &&
+        !/\bEXISTS\b/.test(sql),
+    ).length;
+    const byCondition = sent.filter(
+      (sql) =>
+        /\bEXISTS\b/.test(sql) &&
+        !/__seiza_row IN \(SELECT __seiza_row FROM tycho_view\./.test(sql),
+    ).length;
+    check(
+      `${what}: read by ${index ? "its index" : "its condition"}`,
+      sent.length > 0 && (index ? byIndex : byCondition) === sent.length,
+      `${sent.length} sent, ${byIndex} by the index, ${byCondition} by the condition${sent.length > byIndex + byCondition ? `: ${sent[0]!.slice(0, 300)}` : ""}`,
+    );
+  };
+
   try {
     await page.goto(url.href);
     await waitMark(page, "tycho:engine-locked", 0, TIMEOUT);
@@ -1000,6 +1044,40 @@ async function run(type: BrowserType, name: string): Promise<Outcome[]> {
       await selectColumn(page, "mass_kg");
       await against("under a filter, a whole column", filtered);
       await command(page, "clear all");
+      await idle(page);
+    });
+
+    await step("all rows", async () => {
+      await command(page, "duplicates end_date");
+      await idle(page);
+      await command(page, "rows all");
+      await idle(page);
+      // A new view has no pins of its own.
+      for (const name of ["days_in_orbit", "launch_date", "mass_kg"])
+        await command(page, `pin ${name}`);
+      await idle(page);
+      const repeated = `SELECT * EXCLUDE (__n) FROM (SELECT *, count(*) OVER (PARTITION BY end_date) AS __n FROM (${whole})) WHERE __n > 1`;
+      await readBy('"Show all rows", a block and a column', true, async () => {
+        await press(page, await at(page, "mass_kg", 0));
+        await press(page, await at(page, "days_in_orbit", 19), true);
+        await against('"Show all rows", a block', viewOf(repeated, null, null));
+        await selectColumn(page, "mass_kg");
+        await against(
+          '"Show all rows", a whole column',
+          viewOf(repeated, null, null),
+        );
+      });
+      await command(page, "filter object_type = Payload");
+      await idle(page);
+      await readBy('"Show all rows" filtered', true, async () => {
+        await press(page, await at(page, "mass_kg", 0));
+        await press(page, await at(page, "mass_kg", 19), true);
+        await against(
+          '"Show all rows" filtered, a block',
+          viewOf(repeated, `object_type = 'Payload'`, null),
+        );
+      });
+      await page.click('#views li[data-view="0"] button');
       await idle(page);
     });
 
@@ -1292,6 +1370,20 @@ async function run(type: BrowserType, name: string): Promise<Outcome[]> {
           shownColumns[shownColumns.findIndex((c) => c.name === "H") - 1]!.name;
         await press(page, await at(page, before, 7), true);
         await against("the CSV once loaded, a block", [csvWhole]);
+        // Every `pdes` is there six times, so the view is every row again.
+        await command(page, "duplicates pdes");
+        await idle(page);
+        await command(page, "rows all");
+        await idle(page);
+        await readBy("the CSV's every group, a block", true, async () => {
+          await press(page, await at(page, "H", 0));
+          await press(page, await at(page, before, 7), true);
+          await against("the CSV's every group's rows, a block", [csvWhole]);
+        });
+        await readBy("the CSV's every group, a column", false, async () => {
+          await selectColumn(page, "H");
+          await against("the CSV's every group's rows, a column", [csvWhole]);
+        });
       });
 
     // 9. A reload.
