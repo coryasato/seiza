@@ -329,6 +329,14 @@ A row number is never NULL, so the join can be written as a condition (`IN`) whe
 - **A canceled build gives its buffers back:** a sort stopped partway went from 1,472 to 864 MiB of buffers in Chromium, 1,120 to 864 in Firefox, 1,440 to 832 in WebKit, the kept tables' own left. A grouping refused at the cap does too, and with every table dropped the buffers are 0.
 - **DuckDB says its limit to a tenth of a GiB** ("3.1 GiB"), so the crate's copy, 3,174 MiB, is held to that and no nearer (`perf/lockdown.ts`).
 
+## Read again at the figures as built
+
+2026-12-29, the release build, one run a case in Chromium, Firefox, and WebKit, the cap 1,792: no answer wrong, DuckDB answering after every refusal, heap and buffers under 6,144 in all.
+
+- **`limits`:** kept tables end their database after 4,672 MiB, the engine answering, as before the build (5,257 MiB of heap and buffers at most). A sort of ×3, the same twice over, and the medians over ×27 are right in all three, in 6 to 15 s with no buffer used; so are the sort beside 1,152 MiB held (2,837 at most) and the medians beside 176 (1,813).
+- **`groupings`:** of the failures measured with the spill off, those run again are stored, but for 30 M groups with all four summaries and 20 M of 64 characters, refused at the cap. The most is 6,101 MiB (30 M with all four, Firefox). Beside 2,048 MiB held, a median over 10 M groups is stored and all four summaries are refused. The slowest stored took 128 s (20 M with all four, Firefox; 39 and 48 in the others).
+- **A file at its load's limit** (a CSV and a JSON Lines file of 5 GB, stopped at 2,048 to 2,052 MiB after 1.3 M rows of long text): a filter, a grouping of 30,000 groups with six summaries, and 7 to 19 pages read beside it, all right, at most 2,556 MiB counted. The 4 GB JSON Lines file is read whole, at 1,910.
+
 ## What this comes to
 
 Under the four lines:

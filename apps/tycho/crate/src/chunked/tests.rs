@@ -1,5 +1,5 @@
 //! The chunked load's cases: its tables, their pages, the sizer, the
-//! budget, and the loop over a reader on a host of the test's own.
+//! limit, and the loop over a reader on a host of the test's own.
 
 use std::sync::Arc;
 
@@ -185,6 +185,23 @@ fn memory_running_out_is_told_in_each_way_duckdb_says_it() {
         "IO Error: Database \"tycho_csv\" has been invalidated because checkpointing failed. Original error: a disk's",
     ] {
         assert!(!out_of_memory(said), "{said}");
+    }
+}
+
+/// Both halves of DuckDB's sentence, or the database is still there: an
+/// error that shares its opening, or only quotes its end, isn't one.
+#[test]
+fn a_database_has_ended_only_where_duckdb_says_the_whole_of_it() {
+    for said in [ENDED_BY_CHECKPOINT, ENDED_SINCE] {
+        assert!(ended_database(said), "{said}");
+    }
+    for said in [
+        "IO Error: Checkpoint failed for database \"tycho_csv\". Try again",
+        "IO Error: Database \"tycho_csv\" is attached in read-only mode",
+        "Binder Error: no column \"The database has been invalidated\"",
+        "Binder Error: no column \"has been invalidated because checkpointing failed\"",
+    ] {
+        assert!(!ended_database(said), "{said}");
     }
 }
 

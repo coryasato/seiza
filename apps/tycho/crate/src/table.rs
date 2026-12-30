@@ -2251,6 +2251,22 @@ mod tests {
         });
     }
 
+    /// A Parquet file is judged by its size before anything is asked.
+    #[gpui_kit::test]
+    fn a_sort_of_a_parquet_file_past_the_limit_is_refused(cx: &mut TestAppContext) {
+        use crate::view_rows::RowSource as _;
+
+        for (bytes, refused) in [(super::SORT_LIMIT, false), (super::SORT_LIMIT + 1, true)] {
+            let file = super::Parquet::new("tycho/file-1.parquet", 100, Some(bytes), false, None);
+            let bench = bench_over(cx, Source::Parquet(file));
+            let said = bench.table.read_with(cx, |table, _| {
+                table.delegate().view().query().refuse_sort(100)
+            });
+            assert_eq!(said, super::parquet_sort_refusal(bytes));
+            assert_eq!(said.is_some(), refused);
+        }
+    }
+
     /// A table of 100 rows over a stored table whose count is column
     /// `count`, its view sharing copies as the workbench's do.
     fn bench(cx: &mut TestAppContext, count: usize) -> Bench {
@@ -3057,6 +3073,52 @@ mod tests {
             table.delegate().index_built(JobId(3), late)
         }));
         assert_eq!(bench.fake.dropped(), dropped + 1);
+    }
+
+    /// The views' database ended: an index waiting for its turn is never
+    /// sent, and one built and held stays the job's to forget.
+    #[gpui_kit::test]
+    fn an_index_still_building_as_the_database_ends_is_never_sent(cx: &mut TestAppContext) {
+        let bench = bench(cx, 9);
+        let held = bench.index(1, "mass > 1", 40, cx);
+        let waiting = bench.table.read_with(cx, |table, _| {
+            let rows = table.delegate();
+            let job = rows.view().filter_job("mass > 2".into()).unwrap();
+            rows.building_index(JobId(2), job.handle());
+            rows.cancel_builds();
+            job
+        });
+        let sent = bench.fake.sent.borrow().len();
+        let answer = cx.foreground_executor().block_on(waiting.run()).0;
+        assert!(matches!(answer, Ok(None)));
+        assert_eq!(bench.fake.sent.borrow().len(), sent);
+        assert_eq!(
+            bench
+                .table
+                .read_with(cx, |table, _| table.delegate().held_indexes()),
+            [held]
+        );
+    }
+
+    /// The view an index's end is told to: the one that reads it, or holds
+    /// it for a sort's copy, and no other.
+    #[gpui_kit::test]
+    fn a_view_reads_the_index_it_holds_and_the_one_it_shows(cx: &mut TestAppContext) {
+        let bench = bench(cx, 9);
+        let reads = |table_name: &str, cx: &mut TestAppContext| {
+            bench
+                .table
+                .read_with(cx, |table, _| table.delegate().reads_index(table_name))
+        };
+        assert!(!reads("view.v0", cx));
+        let shown = bench.index(1, "mass > 1", 40, cx);
+        assert!(reads(&shown, cx));
+        bench.land(Taking::Index(JobId(1)), &[], None, cx).unwrap();
+        assert!(reads(&shown, cx));
+        let held = bench.index(2, "mass > 2", 30, cx);
+        assert_ne!(held, shown);
+        assert!(reads(&held, cx) && reads(&shown, cx));
+        assert!(!reads("view.other", cx));
     }
 
     #[gpui_kit::test]

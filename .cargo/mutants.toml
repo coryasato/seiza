@@ -7,7 +7,7 @@
 #
 # Two live in every run, since no pattern can skip them: cargo-mutants 27.1.0
 # never matches a "delete field" mutant against this list.
-#   rows.rs:2235:21: delete field retrying from struct Refusal expression in
+#   rows.rs:2332:21: delete field retrying from struct Refusal expression in
 #   Machine::back_refused
 # It changes nothing: `retrying` isn't read again before `Machine::back` sets
 # it or drops the refusal.
@@ -34,7 +34,7 @@ exclude_re = [
     # Past the `COPY`, the bytes read are said only as a stored file is
     # saved to the one picked (`Machine::save`): a file built in DuckDB's
     # memory has none stored, so nothing reads what this would keep.
-    'export/machine\.rs:742:56: replace match guard self\.storage with true in Machine::running$',
+    'export/machine\.rs:753:56: replace match guard self\.storage with true in Machine::running$',
     # A `TIMESTAMP_NS`'s first day, and its last moment: at either, the time
     # is already written as the constant it would be held at.
     'filter\.rs:1079:32: replace < with <= in time_literal$',
@@ -48,23 +48,23 @@ exclude_re = [
     'group\.rs:262:45: replace < with <= in Period::label$',
     # A view whose task failed holds no pending entry (`Machine::plan`
     # settles them all), so a search of none finds none whatever it asks.
-    'rows\.rs:1690:62: replace == with != in Machine::reread$',
+    'rows\.rs:1780:62: replace == with != in Machine::reread$',
     # While other rows are asked than those on screen, the current entry
     # waits, so the loop above has given it the sort already: this line
     # writes what is there.
-    'rows\.rs:2138:46: replace == with != in Machine::sort_gone$',
+    'rows\.rs:2235:46: replace == with != in Machine::sort_gone$',
     # `Machine::back` and `Machine::step` leave a refusal only where the same
     # going back is asked again, so one still here is retrying, and for `to`.
-    'rows\.rs:2222:49: replace && with \|\| in Machine::back_refused$',
+    'rows\.rs:2319:49: replace && with \|\| in Machine::back_refused$',
     # From `at * 1` the step itself is looked at too, and it is one the Stop
     # ends (`ends(index)`, two lines up), never one that isn't.
-    'rows\.rs:2378:31: replace \+ with \* in Machine::stop_sort$',
+    'rows\.rs:2475:31: replace \+ with \* in Machine::stop_sort$',
     # A going back is always the first of `waiting`, and the loop's own arm
     # for it sets `now` to the same sort before anything reads it.
-    'rows\.rs:2392:28: replace match guard first\.came == Came::Back with false in Machine::stop_sort$',
+    'rows\.rs:2489:28: replace match guard first\.came == Came::Back with false in Machine::stop_sort$',
     # While a view's opening waits nothing has landed, so the rows on screen
     # and those before the opening are both unsorted.
-    'rows\.rs:2393:28: replace match guard first\.came == Came::Opened with false in Machine::stop_sort$',
+    'rows\.rs:2490:28: replace match guard first\.came == Came::Opened with false in Machine::stop_sort$',
     # From `index * 1` the column itself is looked at too, and it has
     # nothing said of it (`said[index].is_none()`, the line above).
     'written\.rs:281:27: replace \+ with \* in Written::of$',

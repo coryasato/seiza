@@ -439,6 +439,8 @@ fn an_export_whose_views_table_is_gone_fails_with_why() {
     let id = copying(&mut exports);
     on(&mut exports, id, Event::Copied(Ok(())));
     assert_eq!(lost(&mut exports, &[id]), (Vec::new(), Vec::new()));
+    // Nor would the machine, told itself.
+    assert_eq!(on(&mut exports, id, Event::RowsLost(WHY.into())), []);
     assert!(sends(&on(&mut exports, id, Event::Released(Ok(())))));
 }
 

@@ -748,6 +748,9 @@ mod tests {
         assert!(meter(LINE, LINE).full);
         let under = meter(LINE - MIB, LINE);
         assert!(!under.full && under.share < 1.0);
+        // To the nearest MiB.
+        assert_eq!(meter(1203 * MIB + MIB / 2, LINE).used, "1,204");
+        assert_eq!(meter(1203 * MIB + MIB / 2 - 1, LINE).used, "1,203");
     }
 
     #[test]

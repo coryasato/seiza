@@ -142,7 +142,9 @@ const TOTALS_MEDIAN_ROW: u64 = 32;
 /// `groupings.parquet`, so 64 MiB and 64 bytes a value; on the 1 GB CSV,
 /// whose text is cast from its chunks' tables, 1.57 M at 254 and 316 MiB,
 /// so 256 bytes a value there. A long text's (past 12 characters, held
-/// apart) isn't measured: its grouping ran out of memory first.
+/// apart) is more than is reserved, and is let spill (`docs/DECISIONS.md`,
+/// "Scope", 2026-12-29): 30 M of 64 characters at 2,992 MiB, some 105
+/// bytes a value.
 const TOTALS_DISTINCT_FIXED: u64 = 64 * MIB;
 const TOTALS_DISTINCT_VALUE: u64 = 64;
 const TOTALS_DISTINCT_CSV_VALUE: u64 = 256;

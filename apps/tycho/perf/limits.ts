@@ -12,7 +12,7 @@
 // - `load`: a CSV and a JSON Lines file (`data/drop/text-1g.*`) read as the
 //   crate's load does (8 MiB cut at a line's end, a table a chunk in
 //   `tycho_csv`, a `CHECKPOINT` after every fourth of a CSV's and each of a
-//   JSON Lines file's), with no budget, over `--held` MiB of tables already
+//   JSON Lines file's), with no limit of Tycho's, over `--held` MiB of tables already
 //   in `tycho_view` (2,100 by default, so each chunk's file is opened and
 //   stored past 2 GiB; 0 for a load that gets there by itself), until DuckDB
 //   refuses or the file has been read `--times` over (2). Then every chunk's

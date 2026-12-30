@@ -347,7 +347,7 @@ try {
     const said = await notice(page);
     notices.push(said);
     console.log(`  view ${n + 1} sorted by ${columns[n]}${said ? ` · notice: ${said}` : ''}`);
-    if (/memory|full|budget/i.test(said)) break;
+    if (/DuckDB's memory/.test(said)) break;
   }
   await idle(page);
   // Every view's sort settled, parked ones too: how long it takes, or
@@ -402,7 +402,15 @@ try {
     check("Close all's count is every view but All rows", ask.startsWith(`Close all ${all.length - 1} views?`), ask);
     await page.locator('#engine [data-close-all-ask] button', { hasText: 'Keep' }).click();
   }
-  const phantom = listed.filter((row) => /sort's copy(?!, building)/.test(row.what) && !(byView.get(row.id) ?? []).length);
+  // One that reads another view's copy has no table of its own (a duplicate
+  // whose sort was refused goes back to its opening's): the copy it's built
+  // on is the one held to be there.
+  const holds = (id: number) => (byView.get(id) ?? []).length > 0;
+  const reads = (id: number) => {
+    const copy = built.find((view) => view.id === id)?.copy?.replace(/^tycho_view\./, '');
+    return !!copy && open.includes(copy);
+  };
+  const phantom = listed.filter((row) => /sort's copy(?!, building)/.test(row.what) && !(/reads the sort's copy of/.test(row.what) ? reads(row.id) : holds(row.id)));
   check('every view the tab lists with a copy has a table', phantom.length === 0, phantom.map((row) => row.id).join(', '));
   const missing = [...byView.keys()].filter((id) => !listed.some((row) => row.id === id));
   check('every view with a table is in the tab', missing.length === 0, missing.join(', '));

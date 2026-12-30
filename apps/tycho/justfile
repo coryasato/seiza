@@ -632,7 +632,7 @@ nested-tree url="http://localhost:4173/" *args:
 # page: DuckDB's memory a byte of file, the first rows and the last, a chunk's
 # time, beside a CSV of the same rows; the whole file read for its keys before
 # any chunk; one chunk read each way a late key could be caught). Stops at the
-# crate's memory budget. Needs `just tycho jsonl-files`. --only load,keys,ways;
+# crate's load limit. Needs `just tycho jsonl-files`. --only load,keys,ways;
 # --files; --browsers; --checkpoint n; --runs n: the header of
 # perf/jsonl-limits.ts. Against the preview by default.
 jsonl-limits url="http://localhost:4173/" *args:
@@ -809,7 +809,7 @@ builds url="http://localhost:5173/" *args:
     node {{app_dir}}/perf/builds.ts {{url}} {{args}}
 
 # By hand, in Chromium, on data/drop/asteroids-x3.parquet: views made by
-# duplicating and sorting until DuckDB's budget refuses one (each made while
+# duplicating and sorting until an admission refuses one (each made while
 # the sort before it builds; --wait builds each first), then the Engine tab
 # against what DuckDB holds, each view's sort against its copy, and a sort
 # refused while its view is parked (--views n, 12 by default); --shared, the

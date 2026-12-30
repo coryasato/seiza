@@ -16,7 +16,8 @@
 // aren't the build's: a pivot's grows
 // from the grouping's reserve to its cells' once its values are read) and
 // printed beside its peak, and a peak over its
-// estimate fails, and so does a case refused at its admission (its peak
+// estimate fails (but a case known to spill past it, marked `spills`), and
+// so does a case refused at its admission (its peak
 // is nothing: a sort's or a filter's said in the notice, a grouping's,
 // `duplicates`', or "Show all rows"' on its view, read in the log). A view
 // that failed otherwise fails its case, with or without `--estimate`.
@@ -113,6 +114,12 @@ interface Case {
   soon?: true;
   /** The peak's line lowered to this many MiB (`?peak_line_mib=`). */
   line?: number;
+  /** Known to pass its estimate, what doesn't fit spilled
+   *  (`docs/DECISIONS.md`, "Scope", 2026-12-29): with `--estimate`, a pass
+   *  if it finishes with nothing said. */
+  spills?: true;
+  /** Polled this often at the least (ms): its task is a short one. */
+  every?: number;
 }
 const CASES: Case[] = [
   { name: 'sort-x3', file: 'asteroids-x3.parquet', setup: [], build: 'sort H' },
@@ -214,8 +221,8 @@ const CASES: Case[] = [
   // as integers and as 64-character text.
   { name: 'totals-g-distinct-10m', file: 'groupings.parquet', setup: [], build: 'group g1m_int count distinct(g10m_int)', totals: true },
   { name: 'totals-g-distinct-30m', file: 'groupings.parquet', setup: [], build: 'group g1m_int count distinct(g30m_int)', totals: true },
-  { name: 'totals-g-distinct-30m-text', file: 'groupings.parquet', setup: [], build: 'group g1m_int count distinct(g30m_t64)', totals: true },
-  { name: 'totals-csv-median', file: 'asteroids-x6.csv', setup: [], build: 'group class count median(H)', totals: true },
+  { name: 'totals-g-distinct-30m-text', file: 'groupings.parquet', setup: [], build: 'group g1m_int count distinct(g30m_t64)', totals: true, spills: true },
+  { name: 'totals-csv-median', file: 'asteroids-x6.csv', setup: [], build: 'group class count median(H)', totals: true, every: 100 },
   { name: 'totals-csv-distinct', file: 'asteroids-x6.csv', setup: [], build: 'group class count distinct(pdes)', totals: true },
   // An export (`peak.rs`, `Build::Export`): the `COPY` of the view's rows,
   // a Parquet writer's row groups by the width of the columns it writes,
@@ -503,7 +510,7 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
         const first = await totalsRunning().catch(() => false);
         const reading = await both(page).catch(() => null);
         if (reading) readings.push({ heap: worker ? await heapBytes(worker).catch(() => null) : null, at: (Date.now() - start) / 1000, ...reading, totals: totalsOver(first, await totalsRunning().catch(() => false)) });
-        const wait = every - (Date.now() - sent);
+        const wait = Math.min(every, test.every ?? every) - (Date.now() - sent);
         // wait: poll
         if (wait > 0) await new Promise((done) => setTimeout(done, wait));
       }
@@ -603,6 +610,7 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
     if (exports && !refused && !/^Sent /.test(notice)) return `${test.name}: not saved: ${notice.slice(0, 200)}`;
     if (!refused && notice.startsWith('the view failed')) return `${test.name}: ${notice.slice(0, 200)}`;
     if (estimate && !refused && estimated == null) return `${test.name}: no estimate read from its task`;
+    if (test.spills) return notice ? `${test.name}: ${notice.slice(0, 200)}` : null;
     const worst = Math.max(over, judged ?? 0);
     return estimated != null && worst > estimated / MIB ? `${test.name}: peak ${worst.toFixed(0)} MiB over its estimate of ${(estimated / MIB).toFixed(0)}` : null;
   } finally {

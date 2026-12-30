@@ -5,11 +5,12 @@
 // and the same asteroid files.
 //
 // Three shapes, each at 100 MB and at 1 GB of JSON Lines (and at 4 GB only
-// when an argument names that size: `text-4g` is the file a load stops in
-// at its memory limit, and a bare `4g` writes all three shapes, 12 GB; a
-// shape's name alone writes its two smaller files). A file whose source
-// runs out first (the flat shape's asteroid rows) is shorter than its size,
-// and its entry records the rows written:
+// when an argument names that size: `text-4g` is read whole, just under the
+// load's limit, and joined to `text-1g` it stops there
+// (`.claude/rules/tycho/jsonl.md`); a bare `4g` writes all three shapes,
+// 12 GB; a shape's name alone writes its two smaller files). A file whose
+// source runs out first (the flat shape's asteroid rows) is shorter than its
+// size, and its entry records the rows written:
 // - `flat`: the asteroid rows (`fixtures/asteroids.csv` for the small one,
 //   `drop/asteroids-x6.csv` for the large), eighteen flat keys, a missing
 //   value written as `null`; and the same rows as a CSV beside each
@@ -84,7 +85,7 @@ for (const [shape, { select, source, needs }] of Object.entries(SHAPES)) {
   for (const [size, target] of Object.entries(SIZES) as [keyof typeof SIZES, number][]) {
     const name = `drop/${shape}-${size}.jsonl`;
     // A 4 GB file is written only when an argument names its size (`4g`,
-    // `text-4g`): the file a load stops in at its memory limit. A shape's
+    // `text-4g`): a load just under its memory limit. A shape's
     // name alone (`flat`) writes its 100 MB and 1 GB files.
     if (!wanted(name) || (size === '4g' && !only.some((part) => part.includes('4g') && name.includes(part)))) continue;
     const from = needs?.(size);

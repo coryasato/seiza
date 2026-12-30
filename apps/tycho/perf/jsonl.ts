@@ -477,7 +477,7 @@ type CheckGlobal = {
   __tychoPin?: (n: number) => void;
   /** Each chunk's `CREATE` waits this long first, while set. */
   __checkSlowChunks?: number;
-  /** DuckDB's memory is answered as past the load's budget, while set. */
+  /** DuckDB's memory is answered as past the load's limit, while set. */
   __checkFull?: boolean;
   /** The chunks' names registered with DuckDB and not dropped: a
    *  compressed file's, each of which holds its bytes in the tab. */

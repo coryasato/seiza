@@ -629,8 +629,11 @@ async function chipsScenario(run: Run): Promise<void> {
   await newView(page, 'all rows');
   const full = await filled(page);
   const start = await pageNow(page);
-  await command(page, 'filter H > 15');
+  // A text filter: a number's index is in before the sort is typed, and
+  // lands by itself.
+  await command(page, 'filter pdes contains 1');
   await command(page, 'sort spkid desc');
+  const sortAsked = await pageNow(page);
   // wait: to convert (the sort waiting on its filter's index)
   await page.waitForTimeout(800);
   let stoppedAt = await pageNow(page);
@@ -642,8 +645,7 @@ async function chipsScenario(run: Run): Promise<void> {
     check("a sort waiting on its filter's index: × keeps the filter", sort === 'none' && filters === 1, `sort ${sort}, ${filters} filter(s)`);
   } else run.skip("a sort waiting on its filter's index", 'it landed before its ×');
   // Then a filter's row's Stop, over the one landed: a text filter, which
-  // reads long enough to be stopped (`H > 15`'s index is in by the sort's
-  // ×, which waits for it). A skip of it fails under `--no-skip`.
+  // reads long enough to be stopped. A skip of it fails under `--no-skip`.
   await settle(page);
   const landedFilters = await filterColumns(page);
   await command(page, 'filter full_name contains a');
@@ -655,7 +657,11 @@ async function chipsScenario(run: Run): Promise<void> {
     check("a filter's row's Stop gives back the filters on screen", (await filterColumns(page)) === landedFilters, `filters ${(await filterColumns(page)) || 'none'}, were ${landedFilters || 'none'}`);
   } else run.skip("a filter's row's Stop", `its index was in before it${stoppedFilter === 'removed' ? ', the click removing it' : ''}`, true);
   // To the sort's ×: the filter may land after it, its first page drawn short.
-  await kept(run, "a filter and the sort waiting on it", full, start, stoppedAt);
+  // An index in before the sort was asked landed alone, its first page
+  // drawn short by design: nothing waited on it.
+  const index = (await buildLog(page)).find((call) => call.at >= start && call.what.startsWith('CREATE'));
+  if (index?.done && index.done < sortAsked) run.skip('I7 a filter and the sort waiting on it', 'the index was in before the sort was asked');
+  else await kept(run, 'a filter and the sort waiting on it', full, start, stoppedAt);
   // A sort's Stop over `undo`'s build: two sorts landed, `undo` (the
   // first's copy, dropped when the second landed, asked again), and the
   // chip's × while it builds. The build is the going back's, not the first

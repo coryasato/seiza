@@ -2871,3 +2871,14 @@ Results: no results note (Tycho records no measurements); what was read first is
 - **The code review found what the scenarios stopped short of.** `unkept` pressed "Restart DuckDB" over a sort, which comes back; a grouping there was lost for good, its task refused and called failed. Two more were a notice that stays: "can't keep what a view builds" held back a remote file's question for as long as it was up.
 
 Results: no results note; `just tycho recovery`'s `ended` to `behind` are the evidence.
+
+### The third session: the long checks (2026-12-29)
+
+**Surprises:**
+- **A limit lifted lets the next one be met.** A long text's distinct count had a comment saying its totals couldn't be measured, since the grouping before them always ran out of memory. With the spill on it doesn't, and the totals took 1,100 MiB more than their reserve. They spill, and are right.
+- **The file made to be stopped wasn't.** The 4 GB JSON Lines file stopped at the old budget and is read whole under the new one. It takes a gigabyte more to meet the limit.
+- **Two of the failures were the checks' own.** One held a view to a copy of its own where it rightly read another's; one waited on a filter that had already landed. Each looked like the app losing rows or a copy until the build's log was read beside the frames.
+- **A check can pass having checked nothing.** The first run at the load's limit reported its grouping right with no page read beside it, and the next made no grouping at all. It fails on both now.
+- **A mutant that times out may be a test's fault.** Three in the export's machine only made its model test spin; the direct tests catch them in seconds.
+
+Results: no results note; the figures are in [the note](../../../docs/research/tycho-memory.md), "Read again at the figures as built".
