@@ -1,6 +1,6 @@
 # Tycho: Excel files read and written, tried
 
-Research for Tycho's Excel files (`apps/tycho/PLAN.md`): whether DuckDB's Excel extension or a reader in Rust gives a workbook's right cells, and what each costs to load. **Everything here is a finding with its evidence, or a proposal that follows from one;** the owner decides by forms, and the decisions go in `apps/tycho/docs/DECISIONS.md`. Where one differs from this file, the decision holds.
+Research for Tycho's Excel files (`apps/tycho/PLAN.md`): whether DuckDB's Excel extension or a reader in Rust gives a workbook's right cells, and what each costs to load. **Everything here is a finding with its evidence, or a proposal that follows from one;** the owner decided by forms on 2026-12-30, and the decisions are in `apps/tycho/docs/DECISIONS.md`, "Scope". Where one differs from this file, the decision holds.
 
 The reading and the loading were tried first, then a view written and a full sheet (both 2026-12-30).
 
@@ -83,6 +83,16 @@ Found in their own files, each read in the XML before it was judged:
 - **Its rows reach DuckDB as CSV,** in pieces, read with each column's type said (`auto_detect = false`), so nothing is guessed twice: every cell the same after, in three browsers, on the three workbooks tried. The types come from the kinds each column held, so they are known only once the sheet has been read to its end.
 - **Where it runs.** In a worker of its own, the page's policy refuses it: Trusted Types want a policy of its own named, one more word in `trusted-types`. **Inside DuckDB's worker, as a plugin's fragment, it runs under the policy as it is,** in three browsers; there it holds DuckDB's queries while it reads.
 - **It touches nothing of the start, the lock, or the open file:** no byte before a workbook is chosen, and a workbook that fails to read has replaced nothing.
+
+## The header row
+
+*Tried 2026-12-30, for the owner's form: a rule over the cells by hand (`xlsx-expected.ts`), in a scratch script.*
+
+**The rule:** of the first 50 rows, each with a cell is looked at in turn. One with fewer filled cells than 0.8 of the median of the 20 rows under it (those with a cell) is passed over. The first that isn't is the header if its cells are all text, or if some are and the rest are years (1900 to 2099) or dates that rise from left to right; otherwise it is data, and the sheet has no header. A row with nothing under it is the header.
+
+**38 of 39 workbooks, and 10 of 11 more shapes.** The misses: `merged.xlsx`, whose header is two rows, the upper one merged (it takes the upper), and a table of text alone with no header (its first row becomes the names). The shapes: years across; months across, as dates; a title, a row holding only a year, then the header; two lines of a name and its value, a blank row, then four columns; one such line, a blank row, then three columns; data whose second column is a year, with no header; text alone with no header; a row of units under the header; a header over rows mostly empty; one column; a long note, then the table.
+
+**DuckDB's extension over the same sheets as raw text** (`all_varchar`, native) gives each cell's stored number, dates and times as their serial numbers and errors as their text, so with each column's kind known SQL can convert them: right for every value converted in `formats`, `dates-1904`, and `types`. A date inside a column of text can't be told from a number there.
 
 ## How the extension would load
 

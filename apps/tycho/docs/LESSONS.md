@@ -2919,3 +2919,12 @@ Results: no results note (Tycho records no measurements); the tables are in [the
 - **The writer's library had just what a browser needs:** a streaming mode, rows in and zipped bytes out, so its memory stays at 12 MiB for any sheet.
 
 Results: no results note (Tycho records no measurements); the tables are in [the note](../../../docs/research/tycho-excel.md).
+
+## Excel files, part B: decided (M46, 2026-12-30)
+
+**Surprises:**
+- **A form said what a CSV does today, and it was wrong.** "Read as numbers empties the cells that aren't" read as fact; a CSV's column goes back to text at the first stray. It was caught by grepping the decisions after the answer, and the form asked again. What a form says of the build is checked before it's asked.
+- **DuckDB's Excel reader is right when it isn't asked to guess.** As raw text it gives each cell's stored number, and with each column's kind known the dates come out right in SQL. That was no use to Tycho, which has to know the kinds first, and the owner took a simpler way for the copied SQL: the one a Parquet file gets.
+- **A promise already on the page broke by a decision about bytes.** "Files from your device no longer need the network" stops being true the day a part is fetched on first use. No form had it; it came from reading the trust section's words for Part D.
+- **"All rows" isn't all the rows.** It takes filters and hidden columns like any view, so a step that needs the whole sheet names "New view of all rows".
+- **"Each sheet remembers its views" was one line to decide and four places in the store that forbid it.** A view missing from the open list is written as closed, so the first switch would have deleted every other sheet's kept views. The fresh session found it by reading the code against the decision, which the session that wrote it hadn't.
