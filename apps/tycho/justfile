@@ -629,10 +629,40 @@ xlsx-rust *args: xlsx-module
 # The bench's crate built: native, and as wasm for a module worker (pkg/) and
 # for a classic one (pkg-plain/), all gitignored.
 xlsx-module:
-    cd {{app_dir}}/perf/xlsx-rust && cargo build --locked --bin xlsx
+    cd {{app_dir}}/perf/xlsx-rust && cargo build --locked --release --bin xlsx
     cd {{app_dir}}/perf/xlsx-rust && cargo build --locked --release --lib --target wasm32-unknown-unknown
     cd {{app_dir}}/perf/xlsx-rust && wasm-bindgen --target web --out-dir pkg target/wasm32-unknown-unknown/release/xlsx_rust.wasm
     cd {{app_dir}}/perf/xlsx-rust && wasm-bindgen --target no-modules --out-dir pkg-plain target/wasm32-unknown-unknown/release/xlsx_rust.wasm
+
+# By hand: how a view is written as a workbook, by DuckDB's Excel extension
+# (as it comes, and at its best) and by rust_xlsxwriter in the bench's crate:
+# each value of data/xlsx-values.ts in a workbook of its own, its cell as the
+# file's XML holds it against the one by hand, then the shapes a view can
+# have. On native DuckDB, in seconds. --only values,shapes,estimate; --dir <folder>
+# to keep the files; --quiet: the header of perf/xlsx-write.ts. `estimate`
+# skips a file that isn't in data/drop/ (asteroids-x3.parquet,
+# groupings.parquet, text-100m.csv).
+xlsx-write *args: data-deps
+    cd {{app_dir}}/perf/xlsx-rust && cargo build --locked --release --bin xlsx
+    node {{app_dir}}/perf/xlsx-write.ts {{args}}
+
+# The large workbooks an `.xlsx`'s reading is timed on (data/xlsx_full.ts),
+# each a full sheet, into data/drop/ (gitignored) with a CSV of its rows
+# beside it: 1.4 GB in half a minute. Names: 10, 50, strings.
+xlsx-full-files *names: data-deps
+    cd {{app_dir}}/perf/xlsx-rust && cargo build --locked --release --bin xlsx
+    node {{app_dir}}/data/xlsx_full.ts {{names}}
+
+# By hand, on the release build: a full sheet read into DuckDB and written
+# out of it, by the bench's Rust module in a worker of its own and by the
+# extension: seconds, the tab's memory, the page's longest pause, every row
+# held to native's. Needs `just tycho xlsx-module` and `just tycho
+# xlsx-full-files` (read, stop) or drop/asteroids-x3.parquet (write's x3-…).
+# --only read,write,stop; --browsers; --ways rust,extension; --files;
+# --rows; --routes; --second: the header of perf/xlsx-full.ts. One at a time,
+# with nothing else running. Against the preview by default.
+xlsx-full url="http://localhost:4173/" *args: data-deps
+    node {{app_dir}}/perf/xlsx-full.ts {{url}} {{args}}
 
 # By hand, on the release build: how what reads a workbook could be loaded
 # (the extension before the lock, fetched ahead, missing, or never answering;

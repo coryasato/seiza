@@ -80,7 +80,7 @@ async function inBrowser(name: string): Promise<{ read: Read; close(): Promise<v
 for (const browser of browsers) {
   const engine =
     browser === 'native'
-      ? { read: async (name: string, sheet?: string) => execFileSync(flag('bin') ?? join(CRATE, 'target/debug/xlsx'), [join(DIR, name), ...(sheet ? [sheet] : [])], { encoding: 'utf8', maxBuffer: 1 << 28 }), close: async () => {} }
+      ? { read: async (name: string, sheet?: string) => execFileSync(flag('bin') ?? join(CRATE, 'target/release/xlsx'), [join(DIR, name), ...(sheet ? [sheet] : [])], { encoding: 'utf8', maxBuffer: 1 << 28 }), close: async () => {} }
       : await inBrowser(browser);
   let wrong = 0;
   try {

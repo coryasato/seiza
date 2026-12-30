@@ -2908,4 +2908,14 @@ Results: no results note (Tycho records no measurements); the tables are in [the
 - **Fetching the extensions ahead beats today's start with one more extension in it,** where the browser's cache answers the worker. WebKit's doesn't.
 - **A 3 KB workbook takes DuckDB 150 ms to describe in Chromium, 6 in Firefox, and 360 in WebKit.** The bench looked broken for ten minutes before the bind was timed by itself.
 
+### The second session: a view written, and a full sheet (2026-12-30)
+
+**Surprises:**
+- **One control character in a text, and Excel opens the workbook empty.** DuckDB's extension writes it unescaped, and nothing fails as it is written.
+- **A check that read the file's XML passed what Excel changes.** The spaces at a text's ends were there in the XML, and Excel drops them unless the file asks it not to. It was found by reading Excel's own cells; the bench's reader now drops them too.
+- **Google Sheets refused a workbook that Excel, LibreOffice, and Numbers opened,** the Rust writer's, whose zip was in the form for files past 4 GiB "to be safe". The same workbook without it opened. Every program a visitor might use has to be tried: three of four said the file was fine.
+- **The review found four values our own writer had wrong or left unsaid,** all at an edge the hand-written list hadn't reached: a type's last value (`24:00:00`, the end of 9999), and a number that is long only in zeros. An edge of DuckDB's type and an edge of the sheet's are two lists, and only the second had been written.
+- **The full sheet, feared at 16 s and more, reads in 8 to 10.** The estimate had the second pass in it, which can wait until the rows are shown.
+- **The writer's library had just what a browser needs:** a streaming mode, rows in and zipped bytes out, so its memory stays at 12 MiB for any sheet.
+
 Results: no results note (Tycho records no measurements); the tables are in [the note](../../../docs/research/tycho-excel.md).

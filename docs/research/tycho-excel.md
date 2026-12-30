@@ -2,17 +2,19 @@
 
 Research for Tycho's Excel files (`apps/tycho/PLAN.md`): whether DuckDB's Excel extension or a reader in Rust gives a workbook's right cells, and what each costs to load. **Everything here is a finding with its evidence, or a proposal that follows from one;** the owner decides by forms, and the decisions go in `apps/tycho/docs/DECISIONS.md`. Where one differs from this file, the decision holds.
 
-**Read so far: the reading and the loading** (2026-12-30). A view written as a workbook, and a full sheet's time and memory, are the next session's.
+The reading and the loading were tried first, then a view written and a full sheet (both 2026-12-30).
 
-Tried on the release build of `a4b50882` (DuckDB 2.0.1, DuckDB-Wasm 1.33.1-dev136.0, the Excel extension `81bb84b115`), headless, in Playwright's Chromium, Firefox, and WebKit on macOS (Apple silicon), and on native DuckDB 2.0.1. The scripts: `just tycho xlsx-read`, `xlsx-rust`, `xlsx-load`. Nothing of the app or the engine was changed.
+Tried on the release build of `a4b50882` (DuckDB 2.0.1, DuckDB-Wasm 1.33.1-dev136.0, the Excel extension `81bb84b115`), headless, in Playwright's Chromium, Firefox, and WebKit on macOS (Apple silicon), and on native DuckDB 2.0.1. The scripts: `just tycho xlsx-read`, `xlsx-rust`, `xlsx-load`, `xlsx-write`, `xlsx-full`. Nothing of the app or the engine was changed.
 
 ## The lines it is judged by
 
 The owner's, fixed before a workbook was read; the milestone's plan holds them whole. In short: (1) no wrong value with nothing said, right being the stored value with the kind its format gives it; (2) a visitor who opens no workbook pays at most 200 KiB and 100 ms, and no start can fail on it; (3) the open file is lost only once the workbook is open; (4) between two that pass, right beats warned over ten common cases, then less code kept in Tycho, then fewer bytes; (5) a full sheet within 30 s and 2 GiB.
 
-## The answer so far
+## The answer
 
-**DuckDB's extension fails the first line, and Tycho can't catch it without reading the workbook's XML itself. The Rust reader passes it.** *Proposed: the Rust reader for reading.* What is left to hold it to is the full sheet.
+**DuckDB's extension fails the first line, and Tycho can't catch it without reading the workbook's XML itself. The Rust reader passes it.** It reads a full sheet in 8 to 10 s, inside the fifth line. *Proposed: the Rust reader for reading.*
+
+**For writing, both can be made to pass, and the Rust writer needs less of Tycho.** The extension as it comes changes values and can write a file Excel opens empty; at its best it still loses the spaces at a text's ends, unsaid. *Proposed: `rust_xlsxwriter`, in one module with the reader* ("What each pair comes to", below).
 
 ## The workbooks
 
@@ -75,8 +77,8 @@ Found in their own files, each read in the XML before it was judged:
 - **`calamine` 0.41.0,** MIT, and 50-odd crates under it; `deny.toml`'s bans, sources, and advisories pass.
 - **175 KiB as brotli 11** (524 raw), with a CSV writer and this bench's own code in it, against the extension's 152 (652 raw). It holds readers of `.xls`, `.xlsb`, and `.ods` that can't be left out by a feature. Only a visitor who opens a workbook fetches it.
 - **What Tycho would keep beside it:** some 250 lines in the bench: what a number's format says it is (a date, a time, a length, zeros), a serial number as a calendar date, and the rows as CSV. calamine says "date or time" and no more.
-- **A formula with no saved result takes a second pass over the sheet:** calamine gives a cell's style or its formula, not both in one read. The bench always makes it.
-- **100,000 rows by 10 columns** (5.4 MiB zipped, 11.5 of CSV): 1.6 s with both passes, 18 MiB of the module's memory, one run in Node. Ten times that is some 16 s, inside the 30 s line but not by much for a slower browser: to be measured on a full sheet, where the build's `opt-level = "z"` and the second pass are what could give.
+- **A formula with no saved result takes a second pass over the sheet:** calamine gives a cell's style or its formula, not both in one read. It needs to be made only where the first pass met a cell with nothing in it, and after the rows are shown, since such a cell is empty either way.
+- **A full sheet:** "A full sheet read", below.
 - **A small workbook is a table in 25 to 50 ms** (`types.xlsx`, `mixed.xlsx`), three browsers. The extension takes 150 ms in Chromium, 6 in Firefox, and 360 in WebKit to say the columns of a file of 3 KB, by its many small reads of the file (inferred: a query that reads nothing answers in 1 ms), and its best way asks once a column more.
 - **Its rows reach DuckDB as CSV,** in pieces, read with each column's type said (`auto_detect = false`), so nothing is guessed twice: every cell the same after, in three browsers, on the three workbooks tried. The types come from the kinds each column held, so they are known only once the sheet has been read to its end.
 - **Where it runs.** In a worker of its own, the page's policy refuses it: Trusted Types want a policy of its own named, one more word in `trusted-types`. **Inside DuckDB's worker, as a plugin's fragment, it runs under the policy as it is,** in three browsers; there it holds DuckDB's queries while it reads.
@@ -135,3 +137,111 @@ Under the same file: locked 0.7 s after the stop in Chromium, 1.2 in Firefox, 1.
 | A setting of the visitor's | Nothing | Untouched | Needs the settings panel, which isn't built |
 
 **With two files open together in mind** ("More than one file"): a restart would drop both, a second engine can't join a table of one to the other's, and the module's rows are tables of the one engine like any CSV's.
+
+## A view written
+
+`just tycho xlsx-write`: 73 values of every type Tycho shows (`apps/tycho/data/xlsx-values.ts`), each with its cell by hand, each written to a workbook of its own on native DuckDB, its cell then read from the file's XML by a small reader of the bench's (`perf/xlsx-cells.ts`), so neither way is judged by a reader that was tried.
+
+**The three ways:** the extension as it comes (`COPY … (FORMAT xlsx)`); the extension at its best, the values asked about first and what a cell can't hold cast to text in the `SELECT`; and `rust_xlsxwriter` 0.107.0, its rows handed over as a CSV that DuckDB writes, with each column's kind.
+
+| | The extension as it comes | At its best | The Rust writer |
+|---|---|---|---|
+| Right | 48 | 52 | 52, four of them counted: three finer than a sheet shows, one with its zone gone |
+| Kept as text | 3 | 17 | 17, counted |
+| Changed | 20 | 4 | 3, counted |
+| An empty text written as nothing | 0 | 0 | 1, counted |
+| A file no XML reader takes whole | 2 | 0 | 0 |
+
+Eight of the 73 came from the code review, after the real programs had been tried with the first 65. Four of them, and the zone, were wrong or uncounted in the bench's own Rust until then: a whole number past a double (written `INF`), a round decimal of 16 digits (text for no reason), `24:00:00`, and the last instant of 9999. **So the values by hand are what holds a writer, and the app's check starts from these.**
+
+- **Long numbers.** The extension writes every digit in the XML, and each program reads them as a double: LibreOffice saved 9007199254740993 again as …990. Past 15 digits both others write text. The extension types a whole column, so **one long number makes its column text;** the Rust writer changes that cell alone.
+- **Dates before March 1900** come a day late from the extension, since Excel counts a 29 February 1900 that never was, and one before 1900 is a negative number, which Excel can't show. An infinite date is day 2,147,509,216.
+- **NaN and the infinities** are written by the extension as numbers no program reads (LibreOffice: 0).
+- **A control character** is written by the extension as it is. **Excel opens that workbook with nothing in it** (whether it offered a repair first wasn't noted); LibreOffice drops every cell after it, and the formats too, so dates turn to numbers. It takes some thirty `replace`s in the `SELECT` to avoid. The Rust writer escapes it.
+- **Spaces at a text's ends** are lost in Excel from the extension, which never asks for them to be kept (`xml:space`): the one loss no cast was tried for that is neither said nor seen.
+- **A text past 32,767 characters** is written whole by the extension, and Excel cuts it. The bench's Rust cuts it and counts it. The limit is in UTF-16 units, two to an emoji, which DuckDB's `left` doesn't count, so the extension at its best cuts such a text shorter than it must.
+- **Times to the microsecond** are held in the cell's number, and Excel shows the millisecond, rounded: 23:59:59.999999 shows as the next day. Nanoseconds are lost.
+- **A zoned time** is written in UTC by both, its zone gone; the Rust writer counts it.
+- **`24:00:00`,** a time DuckDB allows, shows as midnight from the extension as it comes, and the last 20 microseconds of 9999-12-31 round to a day no sheet has. Both others write text.
+- **An empty text** is dropped by the Rust writer, so it reads as NULL does. The extension keeps the two apart.
+- **Text that starts with `=`,** a zip code, `TRUE`, line ends, Japanese, emoji, and a nested value as its text: right in both.
+- **How dates look in Excel.** The extension's are `05/01/26` for 5 January, day first, and its date-times show `####` until the column is widened. The Rust writer's format and widths are ours to say: `2026-01-05`.
+
+**The shapes a view can have:** no rows, a column of NULLs, odd names, 16,384 columns, and a full sheet of rows are right in both. One row more is refused by both. **One column more is refused by the Rust writer, and written by the extension.**
+
+**In the real programs,** the extension's at its best beside the Rust writer's, each of the first 65 values in one row:
+
+| | The extension at its best | The Rust writer |
+|---|---|---|
+| Excel for Mac (its cells read by script) | Opens with no repair; the spaces lost | Opens with no repair; every cell as written |
+| LibreOffice 26.8 | As written | As written |
+| Numbers | As written | As written |
+| Google Sheets | As written, but a carriage return dropped and `_x000D_` typed as text read as one | The same two, once its zip was in the plain form |
+
+**Google Sheets refused the Rust writer's first file,** whose zip was in the form for parts past 4 GiB (`use_zip_large_file(true)`); the same workbook without it opened, the one thing changed. So the large form is for a sheet whose XML may pass 4 GiB and no other (fifty columns of a full sheet are 1.8 GB), and such a workbook is one Google may refuse.
+
+Excel offered to repair some of the three files made to break it (a control character, a text too long, a column too many), all the extension's; which of them wasn't noted.
+
+**An existing file isn't shortened by the extension** under `USE_TMP_FILE false`: a shorter workbook written over a longer one keeps the longer one's end. An export's file is always new, so it doesn't arise.
+
+### Its time, its memory, and its size
+
+`just tycho xlsx-full --only write`, one run each, to a file of the browser's storage. **Safari's engine writes there too, both ways, the file clean:** what wasn't tried before. Each sheet's checksum is native's.
+
+| | | The extension | The Rust writer (of it, the CSV) | The file |
+|---|---|---|---|---|
+| The sample, 71,431 rows by 36 | Chromium | 2.1 s | 2.4 s (0.3) | 9.3 MiB |
+| | Firefox | 2.6 | 2.8 (0.4) | |
+| | WebKit | 2.1 | 2.1 (0.2) | |
+| 1,048,575 rows by 10 | Chromium | 11.7 | 11.5 (1.0) | 56 MiB |
+| | Firefox | 12.5 | 12.0 (1.2) | |
+| | WebKit | 11.2 | 9.6 (0.9) | |
+| 1,048,575 rows by 50 | Chromium | 45.7 | 54.3 (3.8) | 170 and 180 MiB |
+
+- **The most the tab grew by:** 67 MiB with the extension and 205 with the Rust writer (both WebKit, a full sheet by 10). The module itself holds 10 to 12 MiB whatever the rows, since the workbook's bytes leave as they are made.
+- **The Rust writer needs room for the CSV beside the workbook:** 95 MiB for a workbook of 56, 475 for one of 180.
+- **With no storage,** out of DuckDB's own files: 14 s for a full sheet by 10 either way, with DuckDB's heap at 358 MiB for the extension and 613 for the Rust writer. **The extension's file has its stray first byte there, still, and so must be cut;** the Rust writer's doesn't pass through DuckDB.
+- **The size can be said before the write.** The first 1,000 rows written and scaled up came within 4% on the sample, long text, and made-up keys, and 21% over on the asteroids, whose later rows are emptier.
+- **DuckDB is free while the Rust writer works,** but for the CSV's second or so; the extension's `COPY` holds it throughout, as an export does today. By design, not timed.
+
+## A full sheet read
+
+`just tycho xlsx-full --only read`: workbooks of 1,048,575 rows (`just tycho xlsx-full-files`), the Rust reader in a worker of its own, each 8 MiB of its CSV made a table as it lands. **Every row was the source's in all nine runs,** by a digest over the tables against native's over the rows the workbook was made from. One run each.
+
+| | | First rows | Last row | The tab, before and at most |
+|---|---|---|---|---|
+| Ten mixed columns: 57 MiB, 370 MB of XML | Chromium | 1.1 s | about 9 s (the sheet read at 8.8) | 334 → 589 MiB |
+| | Firefox | 1.3 | 9.7 | 484 → 793 |
+| | WebKit | 1.0 | 7.6 | 383 → 770 |
+| Fifty: 181 MiB, 1.8 GB of XML | Chromium | 1.2 | 41.7 | 327 → 1,030 |
+| | Firefox | 1.3 | 45.1 | 489 → 1,299 |
+| | WebKit | 1.0 | 34.6 | 391 → 1,356 |
+| Ten of text, 4.2 million different: 63 MiB, 414 MB of XML and 248 of strings | Chromium | 3.0 | 11.3 | 335 → 1,061 |
+| | Firefox | 3.0 | 11.7 | 492 → 1,424 |
+| | WebKit | 2.6 | 9.5 | 383 → 1,310 |
+
+The tab "before" for the ten columns is the same browser's in its other runs: it was added to the bench after them.
+
+- **The fifth line holds with room:** under 10 s of 30, and under 400 MiB more of 2 GiB.
+- **It can be read as a CSV is, in chunks.** Rows show after a second, and the reader's worker ended after its third piece left 276,607 rows in their tables, in three browsers. The extension reads a sheet in one statement: 7.1 s for ten columns in Chromium, nothing to show before its end.
+- **The page never stops for it:** its longest pause was 62 ms.
+- **This needs the worker of its own,** and so one more name in the policy's `trusted-types`. Inside DuckDB's worker the reader is one call that holds every query until it ends, so no row could show early.
+- **The pass for formulas with no saved result** takes 6 to 7 s more on ten columns. Made after the rows, and only where a cell came out empty, most sheets of plain values skip it.
+- **Built for speed (`opt-level = 3`), the ten columns take 5.6 s in place of 8.9** (Node), for 105 KiB more as brotli.
+- **What it holds** is the zipped file and every shared string: 82 MiB of the module's memory for ten columns, 206 for fifty, 400 for the text. The sheet's own XML costs time and no memory: some 40 MB of it a second.
+- *Proposed, what is refused before it is read:* the zip's directory says each part's size inside, so nothing need be unzipped to know. **Refuse where the file and its shared strings together pass 1 GiB,** some 1.4 GiB of the module's memory by the text sheet's figures, over three times what was tried. The sheet's XML by itself is no reason to refuse, since Stop keeps what was read. DuckDB's own limit on a load holds for the tables, as for a CSV.
+
+## What each pair comes to
+
+| | The Rust reader and writer, one module | The Rust reader, the extension to write |
+|---|---|---|
+| 1. No wrong value unsaid | Holds: every change is counted a column, so it can be said | **Fails on the spaces at a text's ends,** unless Tycho asks after them and says so. What it changes to text takes a query before each write to count |
+| 2. A visitor with no workbook | Nothing | 152 KiB for every visitor, and a wrap of the bridge so no start can fail on it |
+| 3. The open file | Untouched | Untouched, if loaded before the lock. Loaded later it means a restart, or a second engine that hasn't the view's rows |
+| 4. Right over warned | The one cell that can't hold its value is text | Its whole column is |
+| 4. Code kept in Tycho | Some 300 lines to write; the worker is the reader's | The casts and the thirty `replace`s, the query before them, the pin, its hosting, the wrap, a bump's check |
+| 4. Bytes, for who opens or saves a workbook | 329 KiB (the reader alone 174, the writer alone 232) | 174 |
+| Room on disk for an export | The CSV beside the workbook | The workbook |
+
+- **The writer's crates** pass `deny.toml`: `rust_xlsxwriter` is MIT or Apache 2.0, and most of what is under it is under calamine already.
+- **Not tried:** a writer of Tycho's own, the sheet's XML built by hand over the `zip` crate calamine brings. It would be smaller than 155 KiB more and longer than 300 lines, so by the fourth line it loses to the library.

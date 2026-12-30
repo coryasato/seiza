@@ -1,5 +1,5 @@
-# The Rust reader (and, later, writer) an `.xlsx` is tried with
-# (`perf/xlsx-rust.ts`; the notes, `docs/research/tycho-excel.md`). A bench,
+# The Rust reader and writer an `.xlsx` is tried with (`perf/xlsx-rust.ts`,
+# `perf/xlsx-write.ts`; the notes, `docs/research/tycho-excel.md`). A bench,
 # not a part of any app: a workspace of its own with its own lockfile, so
 # nothing here is in the repo's lock or an app's build.
 [package]
@@ -13,8 +13,17 @@ publish = false
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# Each half alone, so its bytes can be read apart from the other's.
+default = ["reader", "writer"]
+reader = ["dep:calamine"]
+writer = ["dep:rust_xlsxwriter"]
+
 [dependencies]
-calamine = "=0.41.0"
+calamine = { version = "=0.41.0", optional = true }
+# `streaming`: rows go in and zipped bytes come out, with no temp file, which
+# a browser hasn't; `zmij` writes a double's shortest digits faster.
+rust_xlsxwriter = { version = "=0.107.0", optional = true, features = ["streaming", "wasm", "zmij"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 wasm-bindgen = "=0.2.130"

@@ -235,7 +235,7 @@ async function module(browser: Browser, name: string, proxy: Proxy, chunk: strin
       const expected = cellsOf(EXPECTED[file]!);
       const said = await page.evaluate(
         async ([glue, book, trusts, width]) => {
-          const source = `${glue}\nonmessage = async ({ data: [url, bytes, width] }) => { try { await wasm_bindgen({ module_or_path: url }); const kinds = wasm_bindgen.csv(bytes, 0, 0, width, 1 << 20, (piece) => postMessage(piece, [piece.buffer])); postMessage(kinds); } catch (error) { postMessage(String(error)); } };`;
+          const source = `${glue}\nonmessage = async ({ data: [url, bytes, width] }) => { try { await wasm_bindgen({ module_or_path: url }); const held = Array.from({ length: width }, () => new Set()); new wasm_bindgen.SheetReader(bytes).csv(0, 0, width, 1 << 20, (piece, kinds) => { kinds.split(',').forEach((kind, x) => { for (const letter of kind) held[x].add(letter); }); postMessage(piece, [piece.buffer]); }); postMessage(held.map((kinds) => [...kinds].join(''))); } catch (error) { postMessage(String(error)); } };`;
           const url = URL.createObjectURL(new Blob([source as string], { type: 'text/javascript' }));
           const from = performance.now();
           try {
