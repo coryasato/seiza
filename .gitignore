@@ -65,3 +65,6 @@ Thumbs.db
 .claude/settings.local.json
 .claude/scheduled_tasks.lock
 .claude/worktrees/
+
+# Excel's own beside a workbook it has open: it holds the user's name.
+~$*

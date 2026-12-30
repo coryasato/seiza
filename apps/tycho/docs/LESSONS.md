@@ -2894,3 +2894,18 @@ Results: no results note; the figures are in [the note](../../../docs/research/t
 - **The way that needed least code was as fast as the best.** A semi join was timed first; the filter's own `CASE` with the index's numbers in it costs the same, and every reader already took one.
 
 Results: no results note (Tycho records no measurements); the tables are in [the note](../../../docs/research/tycho-memory.md), "'Show all rows' by the view's index, as built".
+
+## Excel files, part A: tried (M46)
+
+### The first session: the reading, and what loads it (2026-12-30)
+
+**Surprises:**
+- **An amount in Swiss francs read as the time 12:00:00.** DuckDB's extension takes any format with an `h` in it for a time, and `CHF` has one. No case written ahead asked for it: it came from reading the extension's source, after the workbooks were built. The source is worth reading before the cases are.
+- **Reading a sheet as text and typing it after can't work here,** which was the plan's question. As text, a date is its serial number, so a CSV's way of reading (keep the text, then decide) has nothing left to decide from.
+- **Files nobody here made found the one fault in our own code.** Both the reader and its cases had the same author, and every case passed; the first of the public files held a time as ISO text, which was being called a date.
+- **Real programs' files found what 32 careful cases hadn't, in three files each.** Numbers keeps 8:30 as day 1 and 8:30, and drops a failed formula's error; Google keeps the error as text.
+- **An extension that never answers hangs the start for good,** and JSON's and Parquet's are asked for the same way today (only Excel's was tried): DuckDB waits on a blocking request with no limit. "Retry" is offered after 20 s of it, and asks the same question again.
+- **Fetching the extensions ahead beats today's start with one more extension in it,** where the browser's cache answers the worker. WebKit's doesn't.
+- **A 3 KB workbook takes DuckDB 150 ms to describe in Chromium, 6 in Firefox, and 360 in WebKit.** The bench looked broken for ten minutes before the bind was timed by itself.
+
+Results: no results note (Tycho records no measurements); the tables are in [the note](../../../docs/research/tycho-excel.md).

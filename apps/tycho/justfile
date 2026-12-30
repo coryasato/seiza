@@ -604,6 +604,46 @@ read-options url="http://localhost:5173/" *args:
 jsonl-read url="http://localhost:4173/" *args:
     node {{app_dir}}/perf/jsonl-read.ts {{url}} {{args}}
 
+# The workbooks an `.xlsx`'s reading is tried on (data/xlsx_files.ts), written
+# as XML in a zip into data/fixtures-src/xlsx/ (committed), and MANIFEST.json's
+# entries for them and for the files kept as real programs saved them.
+xlsx-files:
+    node {{app_dir}}/data/xlsx_files.ts
+
+# By hand: what DuckDB's Excel extension answers of each workbook in
+# data/fixtures-src/xlsx/, held to its cells by hand, on native DuckDB and in
+# three browsers under the lock (the extension served by a proxy of its own,
+# perf/xlsx-extension.ts; the build is untouched). --browsers native,chromium,
+# firefox,webkit; --case <regex>; --ways defaults,typed,…; --quiet: the
+# header of perf/xlsx-read.ts. Against the preview by default.
+xlsx-read url="http://localhost:4173/" *args: data-deps
+    node {{app_dir}}/perf/xlsx-read.ts {{url}} {{args}}
+
+# By hand: the same workbooks through a reader in Rust (calamine), a bench's
+# crate with a lockfile of its own (perf/xlsx-rust/): built, then held to the
+# same cells on native and as a wasm module in three browsers. --browsers;
+# --case <regex>; --quiet: the header of perf/xlsx-rust.ts.
+xlsx-rust *args: xlsx-module
+    node {{app_dir}}/perf/xlsx-rust.ts {{args}}
+
+# The bench's crate built: native, and as wasm for a module worker (pkg/) and
+# for a classic one (pkg-plain/), all gitignored.
+xlsx-module:
+    cd {{app_dir}}/perf/xlsx-rust && cargo build --locked --bin xlsx
+    cd {{app_dir}}/perf/xlsx-rust && cargo build --locked --release --lib --target wasm32-unknown-unknown
+    cd {{app_dir}}/perf/xlsx-rust && wasm-bindgen --target web --out-dir pkg target/wasm32-unknown-unknown/release/xlsx_rust.wasm
+    cd {{app_dir}}/perf/xlsx-rust && wasm-bindgen --target no-modules --out-dir pkg-plain target/wasm32-unknown-unknown/release/xlsx_rust.wasm
+
+# By hand, on the release build: how what reads a workbook could be loaded
+# (the extension before the lock, fetched ahead, missing, or never answering;
+# a second DuckDB beside an open 1 GB file; DuckDB started again under it;
+# the Rust module under the page's policy). --only start,fails,beside,again,
+# module; --browsers; --runs n; --delay ms; --file path: the header of
+# perf/xlsx-load.ts. Needs `just tycho xlsx-module` (module) and `just tycho
+# drop-files x6.csv` (beside, again). Against the preview by default.
+xlsx-load url="http://localhost:4173/" *args:
+    node {{app_dir}}/perf/xlsx-load.ts {{url}} {{args}}
+
 # By hand, on the release build, through ?bench's bridge: a nested value's
 # way to its cell's text, priced (each nested case's text by its source and
 # its way; a page read from a Parquet file and from tables a JSON Lines file

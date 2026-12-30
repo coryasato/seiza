@@ -14,7 +14,8 @@
 // DECISIONS.md, decisions-archive.md, and perf/results/ are never checked: they are history.
 // A part's ID alone (a letter A-G and a number, or a check's, with "-n")
 // counts too. Exceptions: CPU names ("Apple M1")
-// and SVG path data (d="M12 2v2").
+// and SVG path data (d="M12 2v2"); and a cell's address in a file about
+// workbooks (`WORKBOOKS`).
 // Prints each hit as file:line: text and exits 1.
 
 import { execFileSync } from 'node:child_process';
@@ -45,6 +46,10 @@ function isChecked(file: string): boolean {
 const MILESTONE = /\bM\d+\b|\bpart [A-G]\d*\b|\b[A-G]\d{1,2}(?:-\d+)?\b/;
 // Text that looks like a milestone but isn't, removed before matching.
 const EXCEPTIONS = [/\bApple M\d+\b/g, /\bd="[^"]*"/g];
+/** Files about workbooks, where a letter and a number is a cell's address
+ *  (its column, its row): a part's ID alone isn't looked for there. */
+const WORKBOOKS = /(^|\/)(xlsx|tycho-excel)[^/]*(\/|$)/;
+const IN_WORKBOOKS = /\bM\d+\b|\bpart [A-G]\d*\b/;
 
 const hits: string[] = [];
 for (const file of files.filter(isChecked)) {
@@ -57,7 +62,7 @@ for (const file of files.filter(isChecked)) {
   text.split('\n').forEach((line, index) => {
     let rest = line;
     for (const exception of EXCEPTIONS) rest = rest.replace(exception, '');
-    if (MILESTONE.test(rest)) hits.push(`${file}:${index + 1}: ${line.trim().slice(0, 160)}`);
+    if ((WORKBOOKS.test(file) ? IN_WORKBOOKS : MILESTONE).test(rest)) hits.push(`${file}:${index + 1}: ${line.trim().slice(0, 160)}`);
   });
 }
 

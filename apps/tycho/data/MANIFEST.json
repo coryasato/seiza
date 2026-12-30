@@ -767,5 +767,220 @@
     "sha256": "e1d7954fe6d0742429d2bd5fbbbbb1d3251a318c86a7088fb0e1148f11bcf6e1",
     "source": "generated: an id, a model, a prompt and a reply of 40 to 440 words each from 5,000 made-up words, a score, a latency, a time; 31,401 rows",
     "writer": "DuckDB v2.0.1, CSV"
+  },
+  "fixtures-src/xlsx/types.xlsx": {
+    "bytes": 3012,
+    "sha256": "82696a3e19de26027276a7b0eec0670d89c4071d656e688f6ad935470a80afea",
+    "source": "written by xlsx_files.ts: each kind of cell: whole numbers, text, a zip code as text and as a number shown 00000, a date, a date-time, a time, a percent, a currency, a yes or no, a formula with its result"
+  },
+  "fixtures-src/xlsx/sheets.xlsx": {
+    "bytes": 4235,
+    "sha256": "21c9328fbaa810a028fdec2bf43118a74958c88d2963eadf224057e72f161735",
+    "source": "written by xlsx_files.ts: six sheets: their files in another order than their names, one hidden, one very hidden, one empty, a name with & and an apostrophe, a name in Japanese"
+  },
+  "fixtures-src/xlsx/title.xlsx": {
+    "bytes": 2792,
+    "sha256": "a6324453c632b2a4daefa2feaa1ca2ea6be94b85e35e056d782f01254d9e10df",
+    "source": "written by xlsx_files.ts: two title lines and an empty one above the header, and a total under the data"
+  },
+  "fixtures-src/xlsx/blank-row.xlsx": {
+    "bytes": 2695,
+    "sha256": "1d367657b5eda50fc9c731e75550652cc94afebfdefc6114f952a870b1f433d1",
+    "source": "written by xlsx_files.ts: an empty row in the data that is in the file, two that are not, and a row whose cells have a style alone"
+  },
+  "fixtures-src/xlsx/blank-column.xlsx": {
+    "bytes": 2648,
+    "sha256": "dc1e1098da8263a17649558ab99b5e696144cf58875ec6233af50d296eae922a",
+    "source": "written by xlsx_files.ts: a column with no header and no cells in the middle"
+  },
+  "fixtures-src/xlsx/offset.xlsx": {
+    "bytes": 2625,
+    "sha256": "17b9611127e83a348b697f0b2a2c3802303c0122bef78c9b454f07fc535280e1",
+    "source": "written by xlsx_files.ts: a table that starts at C4, nothing above it or to its left"
+  },
+  "fixtures-src/xlsx/mixed.xlsx": {
+    "bytes": 52199,
+    "sha256": "bb104e89ca718eaa03b137014dcdc576cf9ca128c130cb62c8ff64a547da60a8",
+    "source": "written by xlsx_files.ts: 2,000 rows: a column of numbers with text at row 1,501, a column of dates with text at row 1,502, a column of text with a date and a number in it, a column of dates and date-times"
+  },
+  "fixtures-src/xlsx/first-empty.xlsx": {
+    "bytes": 3532,
+    "sha256": "7930e8554c709e2859b998db8a24f201ffdf08a20cb486989f010bc80a17dd98",
+    "source": "written by xlsx_files.ts: 60 rows whose first 40 cells are empty in four columns: then numbers, dates, text, and yes or no"
+  },
+  "fixtures-src/xlsx/dates.xlsx": {
+    "bytes": 3004,
+    "sha256": "1c4f2fdcc7d42960de8301246c95f24afcf6277bf280ca0e4836065738a8712e",
+    "source": "written by xlsx_files.ts: dates at the edges of the 1900 system, times, a length over 24 hours, formats with letters a date has that are not dates, a number that could be a date and is not"
+  },
+  "fixtures-src/xlsx/dates-1904.xlsx": {
+    "bytes": 2658,
+    "sha256": "5d9f978e6c54b6a45a6c0cb8399e86d8b9dfd46462af95857d7adef575b36d00",
+    "source": "written by xlsx_files.ts: the 1904 date system: a date, a date-time, a time"
+  },
+  "fixtures-src/xlsx/formulas.xlsx": {
+    "bytes": 2853,
+    "sha256": "db5e02da34ceef277b4cb60fd60d6e89b015ee3be5110b399d83236b68701d07",
+    "source": "written by xlsx_files.ts: formulas with their saved results: a number, text, yes, an error, a date, an empty text, a shared formula"
+  },
+  "fixtures-src/xlsx/no-result.xlsx": {
+    "bytes": 2775,
+    "sha256": "510d05c27a951bc1bd7cd6572da6a8e7721732061eead4146995fca93cb19795",
+    "source": "written by xlsx_files.ts: a whole column of formulas with no saved result, as a report script writes, beside one saved as 0 and one with one result missing"
+  },
+  "fixtures-src/xlsx/errors.xlsx": {
+    "bytes": 2731,
+    "sha256": "d4906aeb5fffdbb0135d39d7c3eacd664a5226c18a265aadabc8ec7c222320c2",
+    "source": "written by xlsx_files.ts: every error, in a column of its own and in a column of numbers beside an empty cell"
+  },
+  "fixtures-src/xlsx/hidden.xlsx": {
+    "bytes": 2772,
+    "sha256": "4003d04c4e1f5d23812380a013e083b58aeac9ccbe482fd3ed8601f464600962",
+    "source": "written by xlsx_files.ts: rows hidden by a filter, a hidden column"
+  },
+  "fixtures-src/xlsx/merged.xlsx": {
+    "bytes": 2727,
+    "sha256": "7a63b127d2a31f337fb1ab35f512278750971cc419e0ab2766be63652cc144f9",
+    "source": "written by xlsx_files.ts: a merged header over two columns, a region merged down three rows"
+  },
+  "fixtures-src/xlsx/digits.xlsx": {
+    "bytes": 2837,
+    "sha256": "381c1e3d250d7422cff2f6f13a537120945b43ab685854fb6697bac49fa2eda1",
+    "source": "written by xlsx_files.ts: long numbers: 20 digits as a number and as text, 2^53 and the next, a sum that is not round, tiny, huge, a decimal of 17 digits, whole numbers past 32 bits"
+  },
+  "fixtures-src/xlsx/strings.xlsx": {
+    "bytes": 3161,
+    "sha256": "45821d1d45ddb481625d6aaaeb2121083a5e08cfab95a9ae792eb5f58bd56678",
+    "source": "written by xlsx_files.ts: text that needs care: spaces kept and not, a line break, an escaped carriage return, two runs, a reading over Japanese, an emoji, an empty text, words that look like values, inline text"
+  },
+  "fixtures-src/xlsx/headers.xlsx": {
+    "bytes": 2712,
+    "sha256": "12035f4d048c021c13afea5100c6106c27be728d48166cffcb1e0904f9008561",
+    "source": "written by xlsx_files.ts: headers that repeat, differ by case, are empty, are numbers, are a date"
+  },
+  "fixtures-src/xlsx/no-header.xlsx": {
+    "bytes": 2635,
+    "sha256": "6a27999d0bf19213370ff0f66597fe5abfbe6294acc627fb2cf41f91a2691a6f",
+    "source": "written by xlsx_files.ts: data with no header"
+  },
+  "fixtures-src/xlsx/text-only.xlsx": {
+    "bytes": 2643,
+    "sha256": "701ccdf35ec1a9be5106456074edd84aaf9f8aa878de7a9942890307f447e4d5",
+    "source": "written by xlsx_files.ts: a header and data that are all text"
+  },
+  "fixtures-src/xlsx/chart-sheet.xlsx": {
+    "bytes": 2925,
+    "sha256": "d5f924f664d12b3b8e187813d5c96ed5488afc99e96dacf3d29c92cec1d19611",
+    "source": "written by xlsx_files.ts: a chart sheet first, then the data"
+  },
+  "fixtures-src/xlsx/ghost-rows.xlsx": {
+    "bytes": 6515,
+    "sha256": "457c16cd79094f34eb3a80da4da9523a08422b65559ff1178d9fadc7367ad6a3",
+    "source": "written by xlsx_files.ts: three rows of data, then styled cells with nothing in them to row 500, and a dimension that says the whole sheet"
+  },
+  "fixtures-src/xlsx/wrong-dimension.xlsx": {
+    "bytes": 2637,
+    "sha256": "fc2e2f81ad5d9a6dd0897a1e3e13b9e0d86ce5d9f38708b97640dbbdff0b57b8",
+    "source": "written by xlsx_files.ts: a dimension that says one cell over a sheet of three rows"
+  },
+  "fixtures-src/xlsx/ragged.xlsx": {
+    "bytes": 2657,
+    "sha256": "07d955a42cf62939577c292730b69a8703b4eda8916d4a97ef6e1c5ea4e0ad15",
+    "source": "written by xlsx_files.ts: rows longer than the header"
+  },
+  "fixtures-src/xlsx/bare.xlsx": {
+    "bytes": 1605,
+    "sha256": "f74075d3027f9a16fbbdbbb03c8e186363ba8b7e1e9f46d758f4b07401d88523",
+    "source": "written by xlsx_files.ts: as small programs write: no styles, no shared strings, no cell addresses, its paths from the root of the zip"
+  },
+  "fixtures-src/xlsx/prefixed.xlsx": {
+    "bytes": 3025,
+    "sha256": "f66c56f66933c18416dbc97361be6e365a57f6b130fc56c3d79f55d0e10dcc2d",
+    "source": "written by xlsx_files.ts: every element under a prefix, as Microsoft's own library writes"
+  },
+  "fixtures-src/xlsx/strict.xlsx": {
+    "bytes": 2623,
+    "sha256": "381cc1912c4a0047a9294489ac5431165136a7bf898fcb52402aa89b09789079",
+    "source": "written by xlsx_files.ts: the ISO's Strict form, its dates written as text"
+  },
+  "fixtures-src/xlsx/macro.xlsm": {
+    "bytes": 3009,
+    "sha256": "bb35b461ebd398ad48b1bc0f2fd33c36c001766ef0a4023f46cd6108384451ba",
+    "source": "written by xlsx_files.ts: a workbook that may hold macros, by its content type"
+  },
+  "fixtures-src/xlsx/cut-short.xlsx": {
+    "bytes": 2008,
+    "sha256": "7de35e5f9b9bb6c587217005b0d1ad9fe40028a41fea1a213879958c2c6f7bc2",
+    "source": "written by xlsx_files.ts: types.xlsx, its last third missing"
+  },
+  "fixtures-src/xlsx/not-a-workbook.xlsx": {
+    "bytes": 313,
+    "sha256": "234ce062e07a29ea895152a3cc4c86f4109f851fda32df3c74c30be0c95a91b2",
+    "source": "written by xlsx_files.ts: a zip that holds no workbook"
+  },
+  "fixtures-src/xlsx/a-csv.xlsx": {
+    "bytes": 20,
+    "sha256": "7c1329fc542fa4a0ced6231bfce0f56763b53905a22ba04142fa0724171b0301",
+    "source": "written by xlsx_files.ts: a CSV under a workbook's name"
+  },
+  "fixtures-src/xlsx/formats.xlsx": {
+    "bytes": 2710,
+    "sha256": "07300203733543169d5896a62e4e5d17a2597b2e682194820c6707d8e4426dd0",
+    "source": "written by xlsx_files.ts: formats Excel's own menus write, a column each: Swiss francs, an accountant's dollars, a day and month, month/day, hours worked"
+  },
+  "fixtures-src/xlsx/old.xls": {
+    "bytes": 6656,
+    "sha256": "095d1e3af8f4bf8cc8bd2b50a22c46f96eb9efef0206d8e07c331996c91b42c4",
+    "source": "kept as made: types.xlsx saved as Excel 97-2003 by LibreOffice"
+  },
+  "fixtures-src/xlsx/saved-types-libreoffice.xlsx": {
+    "bytes": 6123,
+    "sha256": "c795eed79521f75caf481e5685b3a134dd8b0f3dbf4f11527068f1f04ba398c3",
+    "source": "kept as made: types.xlsx opened and saved by LibreOffice"
+  },
+  "fixtures-src/xlsx/saved-mixed-libreoffice.xlsx": {
+    "bytes": 59156,
+    "sha256": "03cac79a800d2c45624729133bd62a18094eccefd9343710af943753b3f8b7da",
+    "source": "kept as made: mixed.xlsx opened and saved by LibreOffice"
+  },
+  "fixtures-src/xlsx/saved-formulas-libreoffice.xlsx": {
+    "bytes": 5817,
+    "sha256": "c068b0e738522a335ebe3f10cfbd902dcc07c6fd3d85855f063e1f60fef56917",
+    "source": "kept as made: formulas.xlsx opened and saved by LibreOffice"
+  },
+  "fixtures-src/xlsx/saved-types-numbers.xlsx": {
+    "bytes": 6897,
+    "sha256": "efde6601a0ae50d08e7c267bf55df47142efe338196a9e73fe4ff83ef1d6c6ca",
+    "source": "kept as made: types.xlsx opened in Numbers and exported to Excel"
+  },
+  "fixtures-src/xlsx/saved-mixed-numbers.xlsx": {
+    "bytes": 63093,
+    "sha256": "b7694a1614c27dc0f474322708978fdeff0d12f2078e2e47326d5ed920bf4ae0",
+    "source": "kept as made: mixed.xlsx opened in Numbers and exported to Excel"
+  },
+  "fixtures-src/xlsx/saved-formulas-numbers.xlsx": {
+    "bytes": 6546,
+    "sha256": "68d6263c378bf280aef6ef0b6a76869fd8701565a0b08029d5114483ea7974cd",
+    "source": "kept as made: formulas.xlsx opened in Numbers and exported to Excel"
+  },
+  "fixtures-src/xlsx/saved-types-google.xlsx": {
+    "bytes": 8596,
+    "sha256": "e157a44ca3057280bf14df4a8fba3b5eb256db4a94be5e1915a98408c593dd4d",
+    "source": "kept as made: types.xlsx opened in Google Sheets and downloaded"
+  },
+  "fixtures-src/xlsx/saved-mixed-google.xlsx": {
+    "bytes": 61286,
+    "sha256": "50b4908d72a271284fe31dc64439e47b6ba62b2fe313e663e2fcd983cb98bfb4",
+    "source": "kept as made: mixed.xlsx opened in Google Sheets and downloaded"
+  },
+  "fixtures-src/xlsx/saved-formulas-google.xlsx": {
+    "bytes": 8253,
+    "sha256": "4bdecb4a9eeeb06f5b8f4a4cab608d7bdb1e5fe178973d76d08c3d481d399e0b",
+    "source": "kept as made: formulas.xlsx opened in Google Sheets and downloaded"
+  },
+  "fixtures-src/xlsx/locked.xlsx": {
+    "bytes": 8192,
+    "sha256": "f57123d3293e389b9e2100a5b1734bb7718cf398dbd32355271a2eeaf07fa086",
+    "source": "kept as made: types.xlsx encrypted by msoffcrypto-tool 6.1.2 (agile encryption); nothing here opens it, only its refusal is tried"
   }
 }

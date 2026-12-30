@@ -1,0 +1,28 @@
+# The Rust reader (and, later, writer) an `.xlsx` is tried with
+# (`perf/xlsx-rust.ts`; the notes, `docs/research/tycho-excel.md`). A bench,
+# not a part of any app: a workspace of its own with its own lockfile, so
+# nothing here is in the repo's lock or an app's build.
+[package]
+name = "xlsx-rust"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+calamine = "=0.41.0"
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+wasm-bindgen = "=0.2.130"
+js-sys = "0.3"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
