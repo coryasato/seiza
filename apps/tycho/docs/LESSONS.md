@@ -2928,3 +2928,13 @@ Results: no results note (Tycho records no measurements); the tables are in [the
 - **A promise already on the page broke by a decision about bytes.** "Files from your device no longer need the network" stops being true the day a part is fetched on first use. No form had it; it came from reading the trust section's words for Part D.
 - **"All rows" isn't all the rows.** It takes filters and hidden columns like any view, so a step that needs the whole sheet names "New view of all rows".
 - **"Each sheet remembers its views" was one line to decide and four places in the store that forbid it.** A view missing from the open list is written as closed, so the first switch would have deleted every other sheet's kept views. The fresh session found it by reading the code against the decision, which the session that wrote it hadn't.
+
+## Excel files, part C: the open as one machine (M46)
+
+### The first session: the machine and its model (2026-12-30)
+
+**Surprises:**
+- **The plan's first state wasn't one.** "Sniffing" was drawn between Idle and Held, but the open file is still there and still used while a drop is sniffed. As a second slot beside the page's file it took in the address's probe too, and the step a workbook needs.
+- **The rule that a stalled host refuses every open has a gap, and it is before the deadline, not after.** The model's drain wouldn't end: a read given up early takes its deadline with it, while DuckDB's worker stays held. No case would have asked, since each half is right.
+- **Two of today's branches can't be reached.** An address refused over an open file because the worker is held, and its words changed when it lets go: a stall always closes the file first. The model says so on every sequence, so they aren't carried over.
+- **The model answered a stop too promptly to meet what follows one.** Its DuckDB failed everything it was asked in the same breath as it stopped, so nothing could happen in between, and a name was dropped on an engine that was gone; the code review found it by reading. With the failed answers left waiting like any other, the model meets it in 627 seeds. A fake that answers at once hides every fault that lives in the wait.
