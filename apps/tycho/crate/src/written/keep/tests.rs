@@ -475,3 +475,93 @@ fn a_kept_view_whose_rows_failed_is_said_still_kept() {
         "The view \"heavy\" is still kept, and opens again with the file."
     );
 }
+
+#[test]
+fn a_view_past_its_cap_while_kept_says_the_latest_changes_arent() {
+    assert_eq!(
+        Failed::PastView {
+            name: "by orbit".into(),
+            bytes: 70_000
+        }
+        .line(true),
+        "The view \"by orbit\" is past what can be kept (64 KB): 68 KB now, so the latest \
+         changes aren't kept."
+    );
+}
+
+#[test]
+fn what_another_tab_did_is_empty_only_with_no_name_in_any_list() {
+    let one = || vec!["heavy".to_owned()];
+    for (there, what) in [
+        (
+            There {
+                changed: one(),
+                ..There::default()
+            },
+            "changed",
+        ),
+        (
+            There {
+                made: one(),
+                ..There::default()
+            },
+            "made",
+        ),
+        (
+            There {
+                closed: one(),
+                ..There::default()
+            },
+            "closed",
+        ),
+    ] {
+        assert!(!there.is_empty(), "{what}");
+    }
+}
+
+#[test]
+fn a_day_since_the_epoch_is_its_civil_date() {
+    for (day, date) in [
+        (0, (1970, 1, 1)),
+        (-1, (1969, 12, 31)),
+        (58, (1970, 2, 28)),
+        (59, (1970, 3, 1)),
+        // A leap day each fourth year, and the last day of 400 years.
+        (12_477, (2004, 2, 29)),
+        (19_782, (2024, 2, 29)),
+        (19_783, (2024, 3, 1)),
+        (11_016, (2000, 2, 29)),
+        (11_017, (2000, 3, 1)),
+        (11_322, (2000, 12, 31)),
+        (11_323, (2001, 1, 1)),
+        // None in a century's year that 400 doesn't divide.
+        (-25_509, (1900, 2, 28)),
+        (-25_508, (1900, 3, 1)),
+        (47_540, (2100, 2, 28)),
+        (47_541, (2100, 3, 1)),
+        // A month's last day and the next's first, the year round.
+        (20_484, (2026, 1, 31)),
+        (20_485, (2026, 2, 1)),
+        (20_574, (2026, 5, 1)),
+        (20_665, (2026, 7, 31)),
+        (20_727, (2026, 10, 1)),
+        (20_818, (2026, 12, 31)),
+    ] {
+        assert_eq!(civil(day), date, "{day}");
+    }
+    // A file opened in January, said in December and the January after.
+    let opened = 20_458 * DAY;
+    assert_eq!(when(opened, NOW, 0), "on Jan 5");
+    assert_eq!(when(opened, NOW + 30 * DAY, 0), "on Jan 5, 2026");
+}
+
+#[test]
+fn the_light_theme_is_a_setting() {
+    let mut settings = entry::Settings::default();
+    assert_eq!(setting(&mut settings, "theme", "light"), Some(()));
+    assert_eq!(settings.theme, Some(entry::Theme::Light));
+    assert_eq!(
+        serde_json::to_string(&SettingsView::of(&settings)).unwrap(),
+        r#"{"theme":"light","density":"comfortable","left":true,"right":true}"#
+    );
+}

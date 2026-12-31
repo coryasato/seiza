@@ -164,3 +164,127 @@ fn a_links_corrections_over_an_open_csv_are_said_where_they_differ() {
         )
     );
 }
+
+#[test]
+fn the_offer_pressed_while_a_csv_loads_says_to_wait() {
+    assert_eq!(
+        loading(),
+        "Still loading. You can open the link's view when it's done."
+    );
+}
+
+#[test]
+fn each_of_a_links_corrections_alone_is_a_difference() {
+    use crate::read::{DateOrder, Delimiter, FirstRow, Numbers};
+    // The file reads one column as text and one as numbers, and each
+    // setting its own way.
+    let mut file = Corrections {
+        delimiter: Some(Delimiter::Semicolon),
+        first_row: Some(FirstRow::Names),
+        dates: Some(DateOrder::Month),
+        numbers: Some(Numbers::DecimalPoint),
+        ..Corrections::default()
+    };
+    file.read_as_text("pdes");
+    file.read_as_numbers("mass");
+    let said = |link: &Corrections| {
+        let said = not_read(link, &file)?;
+        let said = said.strip_prefix("The link's view reads ")?;
+        Some(
+            said.strip_suffix(". This file stays as it's read now.")?
+                .to_owned(),
+        )
+    };
+    // A link that asks nothing, or only what the file is read with.
+    assert_eq!(said(&Corrections::default()), None);
+    assert_eq!(said(&file), None);
+    for same in [
+        Corrections {
+            delimiter: file.delimiter,
+            ..Corrections::default()
+        },
+        Corrections {
+            first_row: file.first_row,
+            ..Corrections::default()
+        },
+        Corrections {
+            dates: file.dates,
+            ..Corrections::default()
+        },
+        Corrections {
+            numbers: file.numbers,
+            ..Corrections::default()
+        },
+        Corrections {
+            as_text: vec!["pdes".into()],
+            ..Corrections::default()
+        },
+        Corrections {
+            as_numbers: vec!["mass".into()],
+            ..Corrections::default()
+        },
+    ] {
+        assert_eq!(said(&same), None, "{same:?}");
+    }
+    // One difference each, said alone: never a column the file reads its
+    // own way as one "as found".
+    for (link, words) in [
+        (
+            Corrections {
+                as_text: vec!["orbit".into()],
+                ..Corrections::default()
+            },
+            r#""orbit" as text"#,
+        ),
+        (
+            Corrections {
+                as_numbers: vec!["apogee".into()],
+                ..Corrections::default()
+            },
+            r#""apogee" as numbers"#,
+        ),
+        (
+            Corrections {
+                delimiter: Some(Delimiter::Tab),
+                ..Corrections::default()
+            },
+            "split at each tab",
+        ),
+        (
+            Corrections {
+                first_row: Some(FirstRow::Data),
+                ..Corrections::default()
+            },
+            "the first row as data",
+        ),
+        (
+            Corrections {
+                dates: Some(DateOrder::Day),
+                ..Corrections::default()
+            },
+            "dates day first",
+        ),
+        (
+            Corrections {
+                numbers: Some(Numbers::DecimalComma),
+                ..Corrections::default()
+            },
+            "numbers as 1.234,56",
+        ),
+    ] {
+        assert_eq!(said(&link).as_deref(), Some(words), "{link:?}");
+    }
+    // Over a file read as found, a setting the link asks is one too.
+    let found = Corrections::default();
+    let link = Corrections {
+        numbers: Some(Numbers::DecimalComma),
+        as_numbers: vec!["mass".into()],
+        ..Corrections::default()
+    };
+    assert_eq!(
+        not_read(&link, &found).as_deref(),
+        Some(
+            r#"The link's view reads "mass" as numbers, numbers as 1.234,56. This file stays as it's read now."#
+        )
+    );
+}

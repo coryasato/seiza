@@ -90,3 +90,7 @@ apps/tycho/crate/src/jsonl.rs ¦ replace <impl crate::chunked::Reader for Reader
 # nothing, so the same bytes are read. Tried by hand over members that end
 # where the ring does, their input cut at every size: nothing differed.
 apps/tycho/crate/src/gzip.rs ¦ replace > with >= in Inflater::step ¦ if given > 0 {
+
+# At exactly 0.1 the next arm rounds to the same "0.1 KB", and no whole
+# count of bytes is 102.4.
+apps/tycho/crate/src/written/keep.rs ¦ replace < with <= in kb ¦ if kb < 0.1 {

@@ -198,3 +198,35 @@ fn a_saved_file_says_them_in_the_entry_the_notice_and_the_live_region() {
     );
     assert!(Said::Stopped.lines().is_empty());
 }
+
+#[test]
+fn a_value_that_can_hold_no_float_counts_none() {
+    let nan = &WORDS[0];
+    let of = |data_type: &str| held_sql("v", &types::read(data_type).unwrap().0, nan, 0);
+    // A list, a map, a struct, and a union of none: 0, never a walk of them.
+    for data_type in [
+        "BIGINT[]",
+        "MAP(VARCHAR, BIGINT)",
+        "STRUCT(a BIGINT)",
+        "UNION(n BIGINT, s VARCHAR)",
+        "VARCHAR",
+    ] {
+        assert_eq!(of(data_type), "0", "{data_type}");
+    }
+    // A map's values are counted as a list's are, its keys never.
+    assert_eq!(
+        of("MAP(VARCHAR, DOUBLE)"),
+        "coalesce(len(list_filter(map_values(v), lambda __tycho_e0: isnan(__tycho_e0))), 0)"
+    );
+    assert_eq!(
+        of("MAP(VARCHAR, DOUBLE[])"),
+        "coalesce(list_sum(list_transform(map_values(v), lambda __tycho_e0: \
+         coalesce(len(list_filter(__tycho_e0, lambda __tycho_e1: isnan(__tycho_e1))), 0))), 0)"
+    );
+    // A struct's fields that can hold one, added.
+    assert_eq!(
+        of("STRUCT(a DOUBLE, b VARCHAR, c DOUBLE)"),
+        "(CASE WHEN isnan(struct_extract(v, 'a')) THEN 1 ELSE 0 END + \
+         CASE WHEN isnan(struct_extract(v, 'c')) THEN 1 ELSE 0 END)"
+    );
+}

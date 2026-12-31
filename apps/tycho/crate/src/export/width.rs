@@ -364,7 +364,12 @@ fn across(places: &[Place]) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use arrow::array::{ArrayRef, Float64Array, Int64Array, UInt64Array};
+
     use super::*;
+    use crate::read::testing::result;
 
     fn held(data_type: &str) -> (String, Option<String>) {
         let held = column_held(&of(data_type), Texts::Whole);
@@ -522,5 +527,181 @@ mod tests {
             "1 * coalesce(len(\"v\"), 0) + coalesce(list_sum(list_transform(\"v\", \
              lambda __tycho_e0: (coalesce(len(struct_extract(__tycho_e0, 'b')), 0)))), 0)"
         );
+    }
+
+    #[test]
+    fn a_map_and_a_union_are_walked_as_their_values() {
+        // A map's entries, each its key's text and its value, two values an
+        // entry.
+        let key = "16 + coalesce(strlen(CAST(struct_extract(__tycho_e0, 'key') AS VARCHAR)), 0)";
+        assert_eq!(
+            held("MAP(VARCHAR, BIGINT)"),
+            (
+                format!(
+                    "16 + coalesce(list_sum(list_transform(map_entries(\"v\"), \
+                     lambda __tycho_e0: {key} + 8)), 0)"
+                ),
+                Some("2 * coalesce(len(map_entries(\"v\")), 0)".into())
+            )
+        );
+        // A list a map holds, its items under the next depth's name.
+        assert_eq!(
+            held("MAP(VARCHAR, VARCHAR[])"),
+            (
+                format!(
+                    "16 + coalesce(list_sum(list_transform(map_entries(\"v\"), \
+                     lambda __tycho_e0: {key} + 16 + coalesce(list_sum(list_transform(\
+                     struct_extract(__tycho_e0, 'value'), lambda __tycho_e1: \
+                     16 + coalesce(strlen(CAST(__tycho_e1 AS VARCHAR)), 0))), 0))), 0)"
+                ),
+                Some(
+                    "2 * coalesce(len(map_entries(\"v\")), 0) + coalesce(list_sum(\
+                     list_transform(map_entries(\"v\"), lambda __tycho_e0: \
+                     1 * coalesce(len(struct_extract(__tycho_e0, 'value')), 0))), 0)"
+                        .into()
+                )
+            )
+        );
+        // A list of lists, the same.
+        assert_eq!(
+            held("VARCHAR[][]"),
+            (
+                "16 + coalesce(list_sum(list_transform(\"v\", lambda __tycho_e0: \
+                 16 + coalesce(list_sum(list_transform(__tycho_e0, lambda __tycho_e1: \
+                 16 + coalesce(strlen(CAST(__tycho_e1 AS VARCHAR)), 0))), 0))), 0)"
+                    .into(),
+                Some(
+                    "1 * coalesce(len(\"v\"), 0) + coalesce(list_sum(list_transform(\"v\", \
+                     lambda __tycho_e0: 1 * coalesce(len(__tycho_e0), 0))), 0)"
+                        .into()
+                )
+            )
+        );
+        // A union's members added, the one it doesn't hold NULL: no list.
+        assert_eq!(
+            held("UNION(n BIGINT, s VARCHAR)"),
+            (
+                "(8 + 16 + coalesce(strlen(CAST(union_extract(\"v\", 's') AS VARCHAR)), 0))".into(),
+                None
+            )
+        );
+    }
+
+    #[test]
+    fn a_views_sample_adds_its_rows_bytes_and_their_lists_values() {
+        assert_eq!(
+            sample_sql("FIRST", &[of("BIGINT"), of("DOUBLE[]")]),
+            "SELECT count(*)::BIGINT AS n, \
+             coalesce(sum((8 + 16 + 8 * coalesce(len(\"v\"), 0))), 0)::BIGINT AS bytes, \
+             coalesce(sum((coalesce(len(\"v\"), 0))), 0)::BIGINT AS items \
+             FROM (SELECT * FROM (FIRST) LIMIT 2048)"
+        );
+        // No list among them: no values to add.
+        assert_eq!(
+            sample_sql("FIRST", &[of("BIGINT")]),
+            "SELECT count(*)::BIGINT AS n, coalesce(sum((8)), 0)::BIGINT AS bytes, \
+             coalesce(sum(0), 0)::BIGINT AS items FROM (SELECT * FROM (FIRST) LIMIT 2048)"
+        );
+    }
+
+    fn ints(values: &[i64]) -> ArrayRef {
+        Arc::new(Int64Array::from(values.to_vec()))
+    }
+
+    fn unsigned(values: &[u64]) -> ArrayRef {
+        Arc::new(UInt64Array::from(values.to_vec()))
+    }
+
+    fn floats(values: &[f64]) -> ArrayRef {
+        Arc::new(Float64Array::from(values.to_vec()))
+    }
+
+    #[test]
+    fn a_samples_answer_is_a_row_of_it_rounded_up() {
+        // 2,048 rows of 100,001 bytes and 4,097 values together.
+        let answer = result(vec![
+            ("n", ints(&[2_048])),
+            ("bytes", ints(&[100_001])),
+            ("items", unsigned(&[4_097])),
+        ]);
+        assert_eq!(
+            read(&answer),
+            Some(Row {
+                bytes: 49,
+                items: 3
+            })
+        );
+        // No rows, a count below zero, a column missing, or one no count.
+        for (n, bytes, items) in [
+            (ints(&[0]), ints(&[0]), ints(&[0])),
+            (ints(&[2]), ints(&[-1]), ints(&[0])),
+            (ints(&[2]), floats(&[8.0]), ints(&[0])),
+        ] {
+            let answer = result(vec![("n", n), ("bytes", bytes), ("items", items)]);
+            assert_eq!(read(&answer), None);
+        }
+        let answer = result(vec![("n", ints(&[2])), ("bytes", ints(&[8]))]);
+        assert_eq!(read(&answer), None);
+    }
+
+    #[test]
+    fn a_copys_answer_is_read_a_place_a_row() {
+        // Two places of 2 rows: 10 bytes each in one, 30 each in the other.
+        let answer = result(vec![
+            ("n", ints(&[2, 2])),
+            ("bytes", unsigned(&[20, 60])),
+            ("squares", floats(&[200.0, 1_800.0])),
+        ]);
+        assert_eq!(copied(&answer), Some(20));
+        // No rows in any place.
+        let none = result(vec![
+            ("n", ints(&[0, 0])),
+            ("bytes", ints(&[0, 0])),
+            ("squares", floats(&[0.0, 0.0])),
+        ]);
+        assert_eq!(copied(&none), None);
+        // A count below zero, squares that are no float, or a column missing.
+        for (n, bytes, squares) in [
+            (ints(&[2, -2]), ints(&[20, 60]), floats(&[200.0, 1_800.0])),
+            (
+                ints(&[2, 2]),
+                floats(&[20.0, 60.0]),
+                floats(&[200.0, 1_800.0]),
+            ),
+            (ints(&[2, 2]), ints(&[20, 60]), ints(&[200, 1_800])),
+        ] {
+            let answer = result(vec![("n", n), ("bytes", bytes), ("squares", squares)]);
+            assert_eq!(copied(&answer), None);
+        }
+        let answer = result(vec![("n", ints(&[2])), ("bytes", ints(&[20]))]);
+        assert_eq!(copied(&answer), None);
+    }
+
+    #[test]
+    fn a_place_with_no_rows_is_left_out_and_one_row_in_twenty_isnt_a_few() {
+        let narrow = Place {
+            rows: 20,
+            bytes: 200,
+            squares: 2_000.0,
+        };
+        let none = Place {
+            rows: 0,
+            bytes: 0,
+            squares: 0.0,
+        };
+        assert_eq!(across(&[none, narrow]), Some(10));
+        assert_eq!(across(&[narrow, none, narrow]), Some(10));
+        // One row of 20 holds all 1,000 bytes: exactly one in 20, so the
+        // place counts whole, (200 + 1,000) / 40.
+        let one = Place {
+            rows: 20,
+            bytes: 1_000,
+            squares: 1_000_000.0,
+        };
+        assert_eq!(across(&[narrow, one]), Some(30));
+        // One row of 21 is fewer: twice the other's 10 a row, 420 for 21
+        // rows, (200 + 420) / 41 rounded up.
+        let few = Place { rows: 21, ..one };
+        assert_eq!(across(&[narrow, few]), Some(16));
     }
 }

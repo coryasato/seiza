@@ -250,3 +250,103 @@ fn rows_held_with_a_value_cut_size_nothing() {
     assert!(held(&[(&past, 0..1)], &columns("VARCHAR[]")).is_some());
     assert!(held(&[(&past, 0..2)], &columns("VARCHAR")).is_some());
 }
+
+#[test]
+fn a_maps_value_is_written_a_depth_under_its_entry() {
+    // The entry is `__tycho_e0`, so a list it holds names its items
+    // `__tycho_e1`: the same name would hide the entry.
+    assert_eq!(
+        value("MAP(VARCHAR, BIGINT[])"),
+        "CASE WHEN v IS NULL THEN 'null' ELSE concat('{', array_to_string(list_transform(\
+         map_entries(v), lambda __tycho_e0: concat(\
+         coalesce(CAST(to_json(CAST(struct_extract(__tycho_e0, 'key') AS VARCHAR)) AS VARCHAR), \
+         'null'), ':', \
+         CASE WHEN struct_extract(__tycho_e0, 'value') IS NULL THEN 'null' ELSE \
+         concat('[', array_to_string(list_transform(struct_extract(__tycho_e0, 'value'), \
+         lambda __tycho_e1: coalesce(CAST(__tycho_e1 AS VARCHAR), 'null')), ','), ']') END)), \
+         ','), '}') END"
+    );
+}
+
+#[test]
+fn a_number_held_that_json_has_no_form_for_is_measured_as_its_word() {
+    let columns = [(0, column("x", "x", "DOUBLE"))];
+    let page = page(&[
+        &[Some("NaN")],
+        &[Some("nan")],
+        &[Some("inf")],
+        &[Some("-inf")],
+        &[Some("-.5")],
+    ]);
+    let lines = concat!(
+        r#"{"x":"NaN"}"#,
+        "\n",
+        r#"{"x":"NaN"}"#,
+        "\n",
+        r#"{"x":"Infinity"}"#,
+        "\n",
+        r#"{"x":"-Infinity"}"#,
+        "\n",
+        r#"{"x":-0.5}"#,
+        "\n"
+    );
+    assert_eq!(lines.len(), 12 + 12 + 17 + 18 + 11);
+    assert_eq!(
+        held(&[(&page, 0..5)], &columns),
+        Some(crate::export::Sample { rows: 5, bytes: 70 })
+    );
+}
+
+#[test]
+fn a_text_held_is_measured_with_each_escape_json_writes() {
+    // Two characters for those JSON has a short escape for, six (`\u0001`)
+    // for any other control character, and one for the rest, a byte each.
+    assert_eq!(escaped("a\"\\\n\r\t\u{8}\u{c}"), 1 + 7 * 2);
+    assert_eq!(escaped("\u{1}"), 6);
+    assert_eq!(escaped("\u{0}a\u{1f}"), 13);
+    assert_eq!(escaped(" ~é"), 4);
+    // `"a\u0001"`.
+    assert_eq!(Measure::of("VARCHAR").bytes("a\u{1}"), 9);
+}
+
+#[test]
+fn a_nested_value_held_gains_or_loses_by_its_kind_an_item() {
+    for (data_type, each) in [
+        // `[a, b]` to `["a","b"]`: two quotes, less the space.
+        ("VARCHAR[]", 1),
+        // `[1, 2]` to `[1,2]`.
+        ("BIGINT[]", -1),
+        ("BIGINT[][]", -1),
+        // `{'a': x, 'b': y}` to `{"a":"x","b":"y"}`: two spaces fewer.
+        ("STRUCT(a VARCHAR, b VARCHAR)", 0),
+        ("STRUCT(a BIGINT, b BIGINT)", -2),
+        // The most of its fields.
+        ("STRUCT(a BIGINT, b VARCHAR)", 0),
+        // `{k=v, l=w}` to `{"k":"v","l":"w"}`.
+        ("MAP(VARCHAR, VARCHAR)", 3),
+        ("MAP(VARCHAR, BIGINT)", 1),
+        // `2` to `{"n":2}`, `ab` to `{"name":"ab"}`.
+        ("UNION(n BIGINT)", 6),
+        ("UNION(name VARCHAR)", 11),
+        ("UNION(n BIGINT, name VARCHAR)", 11),
+        // A member that is a list: its name, and what an item of it gains.
+        ("UNION(names VARCHAR[])", 11),
+        ("UNION(ns BIGINT[])", 7),
+    ] {
+        assert_eq!(
+            an_item(&types::read(data_type).unwrap().0),
+            each,
+            "{data_type}"
+        );
+    }
+    // The cell's bytes, an item each, and one more.
+    for (data_type, text, bytes) in [
+        ("VARCHAR[]", "[a, b]", 9),
+        ("BIGINT[]", "[1, 2]", 5),
+        ("STRUCT(a VARCHAR, b VARCHAR)", "{'a': x, 'b': y}", 17),
+        ("STRUCT(a BIGINT, b BIGINT)", "{'a': 1, 'b': 2}", 13),
+        ("UNION(name VARCHAR)", "ab", 14),
+    ] {
+        assert_eq!(Measure::of(data_type).bytes(text), bytes, "{data_type}");
+    }
+}
