@@ -911,6 +911,22 @@ xlsx url="http://localhost:4173/" *args: data-deps
 nested url="http://localhost:5173/" *args: data-deps
     node {{app_dir}}/perf/nested.ts {{url}} {{args}}
 
+# The browser checks, several at once, on the release build, which it serves
+# itself (`just tycho build` first): each check named (every one it knows,
+# with no name) split into jobs, a browser's one scenario where the check can
+# be split so, four at a time from one queue, the longest first, each place
+# on an address of its own. A failed job is run again alone, and both results
+# are said. `remote:held,sorted` names scenarios; --browsers, --at-once n,
+# --limit minutes, --port n, --list (the jobs and their last times, nothing
+# run). Header of perf/checks.ts; its control, `just tycho checks-control`.
+checks *args: data-deps
+    node {{app_dir}}/perf/checks.ts {{args}}
+
+# The runner's control: a planted failure fails, twice, and a planted pass
+# passes.
+checks-control:
+    node {{app_dir}}/perf/checks.ts --control
+
 # By hand, in Chromium, on data/drop/asteroids-x3.parquet: what a build in
 # tycho_view leaves behind, each case in a fresh page through the bridge: a
 # copy's CREATE canceled at set points (with and without another connection
