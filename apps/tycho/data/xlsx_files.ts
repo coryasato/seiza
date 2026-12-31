@@ -274,6 +274,27 @@ const CASES: Record<string, [string, () => Buffer]> = {
     '60 rows whose first 40 cells are empty in four columns: then numbers, dates, text, and yes or no',
     () => workbook(one(long(['id', 'number', 'date', 'text', 'flag'], 60, (y) => (y < 42 ? [y] : [y, y * 1.5, num(46000 + y, 'date'), `late ${y}`, bool(y % 2 === 0)])))),
   ],
+  'turns.xlsx': [
+    '160 rows whose columns turn to text long after the first rows, one of each kind, errors early in some; two columns with no value until late, an error in each before; and a column with no name whose one value is in row 141',
+    () =>
+      workbook(
+        one(
+          long(['id', 'whole', 'decimal', 'day', 'seen', 'clock', 'worked', 'paid', 'number_late', 'text_late'], 160, (y) => [
+            y,
+            y === 150 ? 'n/a' : y === 20 ? error('#N/A') : y * 100,
+            y === 150 ? 'n/a' : y / 4,
+            y === 151 ? 'TBD' : y === 10 ? error('#REF!') : num(46000 + y, 'date'),
+            y === 152 ? 'soon' : num(y % 2 ? 46027.5 : 46027, y % 4 ? (y % 2 ? 'datetime' : 'date') : 'datetime'),
+            y === 153 ? 'noon' : num(0.35416666666666669, 'time'),
+            y === 154 ? 'all week' : num(1.2708333333333333, 'hours'),
+            y === 155 ? 'maybe' : bool(y % 2 === 0),
+            y === 30 ? error('#VALUE!') : y < 120 ? null : y + 0.5,
+            y === 40 ? error('#NUM!') : y < 130 ? null : `late ${y}`,
+            y === 141 ? 7 : null,
+          ]),
+        ),
+      ),
+  ],
   'dates.xlsx': [
     'dates at the edges of the 1900 system, times, a length over 24 hours, formats with letters a date has that are not dates, a number that could be a date and is not',
     () =>

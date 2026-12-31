@@ -73,6 +73,7 @@ wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
 js-sys.workspace = true
 web-sys = { workspace = true, features = [
+    "AbortSignal",
     "Blob",
     "console",
     "Document",
@@ -86,6 +87,10 @@ web-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+# The module that reads a workbook, natively: the sheet's load is tested on
+# what it really hands over (`xlsx/tests.rs`). Never in the app, which fetches
+# it as a wasm of its own.
+tycho-xlsx = { path = "../xlsx" }
 # The controller's tests drive a table in GPUI's test app (`view.rs`).
 gpui-kit = { workspace = true, features = ["test-support"] }
 # Writes the Arrow IPC streams the reader's tests read back. Never in the app.

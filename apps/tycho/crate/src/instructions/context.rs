@@ -232,6 +232,7 @@ pub fn write(facts: &Facts, cells: Option<&Cells>) -> Context {
         json!(match source.kind {
             SourceKind::Csv => "csv",
             SourceKind::Jsonl => "jsonl",
+            SourceKind::Xlsx => "xlsx",
             SourceKind::Sample | SourceKind::Parquet | SourceKind::Url => "parquet",
         }),
         facts.file_rows,

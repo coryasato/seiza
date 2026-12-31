@@ -866,7 +866,7 @@ async fn first_chunk<H: Host>(
 /// 4.9 s; after every chunk, the load took a quarter longer again for
 /// little less, and after every 16, a chunk took over 1 s
 /// (`docs/DECISIONS.md`, "Files and CSV", 2026-12-25).
-const CHECKPOINT_EVERY: u64 = 4;
+pub(crate) const CHECKPOINT_EVERY: u64 = 4;
 
 impl crate::chunked::Reader for Reader {
     type Scan = RecordScan;
@@ -922,7 +922,7 @@ impl crate::chunked::Reader for Reader {
                             column: self.columns[misfit.column].name.clone(),
                             data_type: "VARCHAR".into(),
                             why: misfit.why,
-                            words: false,
+                            respell: None,
                         }),
                         None => return Err(EngineError::Engine(error_summary(&message))),
                     }

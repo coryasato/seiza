@@ -710,8 +710,11 @@ fn each_refusal_in_its_words() {
     );
     assert_eq!(line(Refused::Encrypted).detail, "Tycho can't read those.");
     assert_eq!(
-        line(Refused::Spreadsheet).title,
-        "support-replies.parquet is a spreadsheet's file"
+        line(Refused::Spreadsheet),
+        Line {
+            title: "support-replies.parquet is a spreadsheet's file".into(),
+            detail: "Tycho opens Parquet files from a URL. Download it, then drop it here.".into(),
+        }
     );
     // The way on at a phone chooses the file; nowhere else does it drop one.
     for why in [

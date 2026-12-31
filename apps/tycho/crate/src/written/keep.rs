@@ -272,6 +272,23 @@ pub fn keep_view(
     }
 }
 
+/// The keep row of a workbook, whose views can't be kept yet: the switch
+/// takes no press, and says so.
+pub fn not_kept_yet() -> KeepView {
+    KeepView {
+        on: false,
+        label: KEEP,
+        size: String::new(),
+        note: None,
+        limit: LIMIT,
+        line: Some("An XLSX file's views can't be kept yet.".into()),
+        head: Some("Not for XLSX files yet"),
+        error: false,
+        held: true,
+        room: None,
+    }
+}
+
 /// The days since the epoch of `ms` in the visitor's own clock, whose
 /// offset from UTC is `offset` minutes (as the page's `Date` gives it:
 /// UTC minus local).

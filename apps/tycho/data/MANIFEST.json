@@ -982,5 +982,10 @@
     "bytes": 8192,
     "sha256": "f57123d3293e389b9e2100a5b1734bb7718cf398dbd32355271a2eeaf07fa086",
     "source": "kept as made: types.xlsx encrypted by msoffcrypto-tool 6.1.2 (agile encryption); nothing here opens it, only its refusal is tried"
+  },
+  "fixtures-src/xlsx/turns.xlsx": {
+    "bytes": 8889,
+    "sha256": "a1c5ac25298979fdb4feb666b1d3d585f1f594e44fe0bfaa38bb3535295f953c",
+    "source": "written by xlsx_files.ts: 160 rows whose columns turn to text long after the first rows, one of each kind, errors early in some; two columns with no value until late, an error in each before; and a column with no name whose one value is in row 141"
   }
 }

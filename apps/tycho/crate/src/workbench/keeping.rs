@@ -336,6 +336,13 @@ impl Workbench {
         let Some((kind, name)) = self.open_source() else {
             return;
         };
+        // A workbook's views aren't kept ([`Workbench::kept_ready`]), but a
+        // link waiting for a new file is still opened over it, or let go.
+        if kind == SourceKind::Xlsx {
+            self.keeping.file = None;
+            self.keeping.pending = std::mem::take(&mut self.keeping.fresh);
+            return;
+        }
         let key = entry::key(kind, &name);
         let again = !self.keeping.fresh
             && self
@@ -433,6 +440,11 @@ impl Workbench {
         let Some((kind, name)) = self.open_source() else {
             return;
         };
+        // The store takes one sheet's views for the whole file's, and would
+        // lose another's: a workbook's aren't kept until it learns of sheets.
+        if kind == SourceKind::Xlsx {
+            return;
+        }
         let Some((_, all)) = self.view_parts(ALL_ROWS) else {
             return;
         };
@@ -1870,6 +1882,12 @@ impl Workbench {
 
     /// The keep row, with a file open whose views can be kept.
     pub(super) fn keep_view(&self) -> Option<KeepView> {
+        if self
+            .open_source()
+            .is_some_and(|(kind, _)| kind == SourceKind::Xlsx)
+        {
+            return Some(keep::not_kept_yet());
+        }
         let kept = self.keeping.file.as_ref()?;
         let stored = kept.tab.keeping().then_some(kept.stored).flatten();
         Some(keep::keep_view(

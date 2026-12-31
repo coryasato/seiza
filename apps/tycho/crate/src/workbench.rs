@@ -353,7 +353,7 @@ enum EndMet {
 }
 
 /// How a chunked file is read: a CSV's reading and what its first chunk
-/// says of it, or a JSON Lines file's (`crate::jsonl::Reading`), which is
+/// says of it, a sheet's, or a JSON Lines file's (`crate::jsonl::Reading`), which is
 /// shown and never corrected.
 #[cfg_attr(
     not(target_family = "wasm"),
@@ -370,6 +370,8 @@ enum LoadReading {
         /// It starts with UTF-8's byte-order mark (the copied SQL says so).
         marked: bool,
     },
+    /// A sheet of a workbook, each cell's kind its own.
+    Sheet { reading: Box<crate::xlsx::Reading> },
 }
 
 impl LoadReading {
@@ -377,7 +379,29 @@ impl LoadReading {
     fn csv(&self) -> Option<(&crate::read::Reading, &crate::read::Opening)> {
         match self {
             Self::Csv { reading, opening } => Some((reading, opening)),
-            Self::Lines { .. } => None,
+            Self::Lines { .. } | Self::Sheet { .. } => None,
+        }
+    }
+
+    /// The columns that arrived after the first rows, as their tables hold
+    /// them now; none of a CSV's.
+    #[cfg(target_family = "wasm")]
+    fn late_columns(&self) -> Vec<seiza_duckdb::sql::ColumnInfo> {
+        match self {
+            Self::Csv { .. } => Vec::new(),
+            Self::Lines { reading, .. } => reading.late_columns(),
+            Self::Sheet { reading } => reading.late_columns(),
+        }
+    }
+
+    /// What the load's end says of them: the notice, and the log's entry and
+    /// its reply.
+    #[cfg(target_family = "wasm")]
+    fn late_said(&self) -> Option<(String, String, String)> {
+        match self {
+            Self::Csv { .. } => None,
+            Self::Lines { reading, .. } => reading.late_said(),
+            Self::Sheet { reading } => reading.late_said(),
         }
     }
 
@@ -385,7 +409,7 @@ impl LoadReading {
     fn lines(&self) -> Option<&crate::jsonl::Reading> {
         match self {
             Self::Lines { reading, .. } => Some(reading),
-            Self::Csv { .. } => None,
+            Self::Csv { .. } | Self::Sheet { .. } => None,
         }
     }
 }
@@ -393,23 +417,24 @@ impl LoadReading {
 /// A format's reader of the chunked load, as the workbench shows it.
 #[cfg(target_family = "wasm")]
 trait ShownReader: crate::chunked::Reader {
-    /// A JSON Lines file's: a read again's words are its own.
-    const LINES: bool;
+    /// A CSV's: what a chunk widened is said and kept as `crate::read` has
+    /// it. Any other format's is its reading's.
+    const CSV: bool;
 
     /// How the file is read so far.
     fn shown(&self) -> LoadReading;
 
-    /// A JSON Lines file's reading, which each chunk may change (a late
-    /// key, a widened column); none for a CSV's, which its menu shows as
+    /// The reading as it is now, where each chunk may change it (a late
+    /// column, a widened one); none for a CSV's, which its menu shows as
     /// the first chunk read it.
-    fn lines(&self) -> Option<crate::jsonl::Reading> {
-        None
+    fn now(&self) -> Option<LoadReading> {
+        (!Self::CSV).then(|| self.shown())
     }
 }
 
 #[cfg(target_family = "wasm")]
 impl ShownReader for crate::csv::Reader {
-    const LINES: bool = false;
+    const CSV: bool = true;
 
     fn shown(&self) -> LoadReading {
         LoadReading::Csv {
@@ -420,18 +445,25 @@ impl ShownReader for crate::csv::Reader {
 }
 
 #[cfg(target_family = "wasm")]
+impl ShownReader for crate::xlsx::Reader {
+    const CSV: bool = false;
+
+    fn shown(&self) -> LoadReading {
+        LoadReading::Sheet {
+            reading: Box::new(self.reading().clone()),
+        }
+    }
+}
+
+#[cfg(target_family = "wasm")]
 impl ShownReader for crate::jsonl::Reader {
-    const LINES: bool = true;
+    const CSV: bool = false;
 
     fn shown(&self) -> LoadReading {
         LoadReading::Lines {
             reading: Box::new(self.reading().clone()),
             marked: self.marked(),
         }
-    }
-
-    fn lines(&self) -> Option<crate::jsonl::Reading> {
-        Some(self.reading().clone())
     }
 }
 
@@ -488,8 +520,8 @@ struct LoadStep {
     open: u64,
     /// Another chunk, the end, or a failure.
     next: Option<Result<crate::chunked::Chunk, seiza_duckdb::EngineError>>,
-    /// A JSON Lines file's reading as its reader holds it now.
-    lines: Option<crate::jsonl::Reading>,
+    /// The reading as its reader holds it now ([`ShownReader::now`]).
+    reading: Option<LoadReading>,
     /// What's known of a compressed file, and of how the file ended.
     unzipped: Option<crate::chunked::Unzipped>,
     met: Option<crate::chunked::Ended>,
@@ -501,6 +533,21 @@ struct LoadStep {
 
 #[cfg(target_family = "wasm")]
 impl Loading {
+    /// It made no first chunk, for `error`: nothing of it stays.
+    fn failed(
+        &self,
+        this: &WeakEntity<Workbench>,
+        cx: &mut AsyncApp,
+        error: &seiza_duckdb::EngineError,
+    ) -> bool {
+        if !self.stop.stopped() {
+            let _ = this.update(cx, |this, cx| {
+                this.first_chunk_failed(self.open, error, cx);
+            });
+        }
+        false
+    }
+
     /// Its first chunk from `started` (its format's start on `host`),
     /// shown, then every chunk after it until the file is in, the load
     /// stops, or another open replaces it. Whether its tables stay.
@@ -530,12 +577,7 @@ impl Loading {
         .await;
         match first {
             _ if stop.stopped() => false,
-            Err(error) => {
-                let _ = this.update(cx, |this, cx| {
-                    this.first_chunk_failed(open, &error, cx);
-                });
-                false
-            }
+            Err(error) => self.failed(this, cx, &error),
             Ok((mut ingest, chunk)) => {
                 let first = FirstChunk::of(&ingest, chunk, stop.clone());
                 let shown = self.window.update(cx, |_, window, cx| {
@@ -551,7 +593,7 @@ impl Loading {
                         break;
                     }
                     let last = !matches!(next, Some(Ok(_)));
-                    let lines = ingest.reader().lines();
+                    let reading = ingest.reader().now();
                     let (unzipped, met) = (ingest.unzipped(), ingest.met_end());
                     let early = match &next {
                         Some(Err(error)) => Some(ingest.early(error)),
@@ -560,7 +602,7 @@ impl Loading {
                     let step = LoadStep {
                         open,
                         next,
-                        lines,
+                        reading,
                         unzipped,
                         met,
                         early,
@@ -598,12 +640,13 @@ impl CsvLoad {
         }
     }
 
-    /// Read as far as the file can be: to its end, or to where it's cut. A
+    /// Read as far as the file can be: to its end, or to where it's cut
+    /// ([`crate::chunked::Ended::repeats`]). A
     /// read again makes the same rows, its chunks sized otherwise or not;
     /// one that stopped anywhere else stops at another row.
     #[cfg(target_family = "wasm")]
     fn to_its_end(&self) -> bool {
-        self.state == IngestState::Done || matches!(self.met, Some(crate::chunked::Ended::Cut(_)))
+        self.state == IngestState::Done || self.met.is_some_and(|met| met.is_cut() && met.repeats())
     }
 
     /// Read to the file's end, its checksum there not its contents'.
@@ -628,7 +671,9 @@ impl CsvLoad {
         }
         let note = match self.reading {
             LoadReading::Csv { .. } => crate::csv::stopped_words(rows, message),
-            LoadReading::Lines { .. } => crate::jsonl::stopped_note(rows, message),
+            LoadReading::Lines { .. } | LoadReading::Sheet { .. } => {
+                crate::jsonl::stopped_note(rows, message)
+            }
         };
         let said = stop_said(note);
         let end = match self.met {
@@ -1656,7 +1701,7 @@ impl Workbench {
         let LoadStep {
             open,
             next,
-            lines,
+            reading,
             unzipped,
             met,
             early,
@@ -1689,8 +1734,8 @@ impl Workbench {
         else {
             return;
         };
-        if let (Some(lines), LoadReading::Lines { reading, .. }) = (lines, &mut load.reading) {
-            **reading = lines;
+        if let Some(reading) = reading {
+            load.reading = reading;
         }
         load.unzipped = unzipped;
         load.met = met;
@@ -1717,7 +1762,11 @@ impl Workbench {
                             said.push(widened.said());
                             load.widened.push(widened);
                         } else {
-                            said.push(crate::jsonl::widened_said(
+                            let words = match load.reading {
+                                LoadReading::Sheet { .. } => crate::xlsx::widened_said,
+                                _ => crate::jsonl::widened_said,
+                            };
+                            said.push(words(
                                 &widening.column,
                                 &was,
                                 &widening.data_type,
@@ -1773,15 +1822,9 @@ impl Workbench {
             // the rows before them, as their tables hold them now
             // (`docs/DECISIONS.md`, "Scope", 2026-12-20, "A key that first
             // appears after the first rows becomes a column…").
-            let columns = load
-                .reading
-                .lines()
-                .map(crate::jsonl::Reading::late_columns);
-            late_said = load
-                .reading
-                .lines()
-                .and_then(crate::jsonl::Reading::late_said);
-            if let Some(columns) = columns.filter(|columns| !columns.is_empty()) {
+            let columns = load.reading.late_columns();
+            late_said = load.reading.late_said();
+            if !columns.is_empty() {
                 summary.columns.extend(columns);
                 view.append(&summary.columns);
                 let calls = view.calls();
@@ -3290,6 +3333,10 @@ impl Workbench {
                 },
                 false,
             ),
+            // A workbook, looked into before it takes the page.
+            _ if let Some(name) = self.opening.listing() => {
+                line(format!("Opening {}…", crate::command::said(name)), false)
+            }
             (_, _, Some(notice)) => line(notice.text.to_string(), notice.error),
             (EngineStatus::Loading | EngineStatus::Ready { .. }, _, None) => {
                 match self.opening.state() {
@@ -3525,6 +3572,7 @@ impl Workbench {
                             reading.facts(opening, &load.widened, stopped)
                         }
                         LoadReading::Lines { reading, .. } => reading.facts(stopped),
+                        LoadReading::Sheet { reading } => reading.facts(stopped),
                     };
                     // How much it unzips to isn't known before its end.
                     match load.unzipped {

@@ -861,12 +861,14 @@ pub fn told(name: &str, size: u64, head: &[u8], tail: &[u8]) -> Result<u64, Refu
         Kind::JsonLines | Kind::JsonArray | Kind::Utf16JsonLines | Kind::Utf32JsonLines => {
             Err(Refused::Json)
         }
-        Kind::Spreadsheet => Err(Refused::Spreadsheet),
+        Kind::Workbook | Kind::OtherWorkbook => Err(Refused::Spreadsheet),
         Kind::Empty => Err(Refused::Empty),
         // What's inside gzip is asked of a file on the device alone
         // (`files::told`).
         Kind::Other
         | Kind::Zstd
+        | Kind::NotWorkbook
+        | Kind::ZippedWorkbook
         | Kind::ZippedParquet
         | Kind::ZippedTwice
         | Kind::Unsaid
@@ -1003,10 +1005,7 @@ pub fn refusal(why: Refused, host: &str, name: &str, phone: bool) -> Line {
         ),
         Refused::Spreadsheet => line(
             format!("{name} is a spreadsheet's file"),
-            format!(
-                "Tycho opens Parquet files from a URL. Download it, save it as a UTF-8 CSV from your spreadsheet app, then {} that file here.",
-                if phone { "choose" } else { "drop" }
-            ),
+            format!("Tycho opens Parquet files from a URL. {way}"),
         ),
         Refused::Empty => line(
             format!("{name} is empty"),

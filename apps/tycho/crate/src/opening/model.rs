@@ -120,6 +120,8 @@ impl Do {
 #[derive(Debug, Clone, PartialEq)]
 enum Await {
     Sniff,
+    /// A workbook's sheets.
+    List,
     Download,
     Probe,
     Register,
@@ -131,7 +133,7 @@ enum Await {
 impl Await {
     /// DuckDB's: fails as it stops, and waits behind a stalled read.
     fn duckdb(&self) -> bool {
-        !matches!(self, Await::Sniff | Await::Download)
+        !matches!(self, Await::Sniff | Await::List | Await::Download)
     }
 }
 
@@ -161,6 +163,8 @@ struct Run {
 #[derive(Debug, Default, Clone, Copy)]
 struct Tally {
     shown: u64,
+    listed: u64,
+    unlisted: u64,
     shown_addresses: u64,
     refused: u64,
     failed: u64,
@@ -276,13 +280,16 @@ impl Model {
     fn send(&mut self, event: Event) {
         // An answer that ends a choice beside the file changes nothing of it.
         let beside = match &event {
-            Event::Sniffed { told, .. } => told.is_err(),
+            Event::Sniffed { told, .. } => {
+                matches!(told, Err(_) | Ok(Kind::Workbook | Kind::Empty))
+            }
+            Event::Listed { told, .. } => told.is_err(),
             Event::Probed { answer, .. } => answer.is_err(),
             _ => false,
         };
         // What would stop an export asks before it begins.
         let asks = matches!(event, Event::Address { .. } | Event::Probed { .. })
-            || matches!(&event, Event::Sniffed { open, .. }
+            || matches!(&event, Event::Sniffed { open, .. } | Event::Listed { open, .. }
                 if self.runs.get(open).is_some_and(|run| run.dropped));
         let (before, asks) = (
             format!("{:?}", self.machine.state()),
@@ -540,7 +547,8 @@ impl Model {
         match what {
             Await::Sniff => {
                 let told = match how % 8 {
-                    0..=2 => Ok(Kind::Parquet),
+                    0 | 1 => Ok(Kind::Parquet),
+                    2 => Ok(Kind::Workbook),
                     3 | 4 => Ok(Kind::Csv),
                     5 => Ok(Kind::JsonLines),
                     6 => Err("it couldn't be read".to_owned()),
@@ -553,6 +561,17 @@ impl Model {
                     told,
                     corrections: Corrections::default(),
                 });
+            }
+            Await::List => {
+                use crate::xlsx::Refused as Why;
+                let told = match how % 4 {
+                    0 | 1 => Ok("Orders".to_owned()),
+                    2 => Err(Why::Password),
+                    _ => Err(Why::Unfetched),
+                };
+                self.tally.listed += u64::from(told.is_ok());
+                self.tally.unlisted += u64::from(told.is_err());
+                self.send(Event::Listed { open, told });
             }
             Await::Download => {
                 let got = if how.is_multiple_of(5) {
@@ -677,6 +696,10 @@ impl Model {
             Effect::Sniff { open } => {
                 self.live(open, "a sniff");
                 self.awaiting.push(awaits(open, Await::Sniff));
+            }
+            Effect::List { open } => {
+                self.live(open, "a listing");
+                self.awaiting.push(awaits(open, Await::List));
             }
             Effect::Download { open } => {
                 self.give(open, None, false);
@@ -856,7 +879,7 @@ impl Model {
     fn check(&mut self) {
         let job = self.machine.job();
         let beside = self.machine.beside().map(|beside| match beside {
-            Beside::Sniffing { number, .. } => number.get(),
+            Beside::Sniffing { number, .. } | Beside::Listing { number, .. } => number.get(),
             Beside::Probing { job, .. } => job.open(),
         });
         let wanted: BTreeSet<u64> = job.map(Job::open).into_iter().chain(beside).collect();
@@ -1149,6 +1172,8 @@ fn random_sequences_hold_what_must_always_hold() {
 impl Tally {
     fn add(&mut self, other: Tally) {
         self.shown += other.shown;
+        self.listed += other.listed;
+        self.unlisted += other.unlisted;
         self.shown_addresses += other.shown_addresses;
         self.refused += other.refused;
         self.failed += other.failed;
@@ -1167,6 +1192,8 @@ impl Tally {
     /// Whether `count` sequences reached every end often enough.
     fn reaches(&self, count: u64) -> bool {
         self.shown > count
+            && self.listed > count / 10
+            && self.unlisted > count / 10
             && self.shown_addresses > count / 5
             && self.refused > count / 2
             && self.failed > count

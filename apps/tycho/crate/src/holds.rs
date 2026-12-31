@@ -398,6 +398,7 @@ fn what(view: &BuiltView) -> String {
 pub enum Copied {
     Csv,
     Lines,
+    Sheet,
 }
 
 /// What the meter says of `held`, what a build is admitted beside
@@ -455,6 +456,10 @@ pub fn facts(
                 Copied::Lines => (
                     "The file's rows, as DuckDB keeps JSONL",
                     "A JSONL file has no index to read by, so its rows are copied in.",
+                ),
+                Copied::Sheet => (
+                    "The sheet's rows, as DuckDB keeps XLSX",
+                    "A workbook is one compressed file, so its sheet's rows are copied in.",
                 ),
             };
             rows.push(RowFacts {

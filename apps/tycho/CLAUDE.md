@@ -2,7 +2,7 @@
 
 > *Tycho Brahe catalogued a thousand stars in a lifetime. Tycho scrolls 25 million before your coffee cools.*
 
-**Tycho** is a local-first data workbench in the browser. Drop a CSV, JSON Lines, or Parquet file and scroll through every row instantly. The data is queried locally with DuckDB-Wasm, locked down to the files Tycho registers, and the table is drawn by GPUI (via GPUI Kit) on a canvas with WebGPU, or WebGL2 where WebGPU isn't available; the page's frame around it is HTML. Nothing is uploaded.
+**Tycho** is a local-first data workbench in the browser. Drop a CSV, XLSX, JSON Lines, or Parquet file and scroll through every row instantly. The data is queried locally with DuckDB-Wasm, locked down to the files Tycho registers, and the table is drawn by GPUI (via GPUI Kit) on a canvas with WebGPU, or WebGL2 where WebGPU isn't available; the page's frame around it is HTML. Nothing is uploaded.
 
 The project's claim, as Tycho takes it: the canvas for the GPUI components, the heavy parts; the DOM where text lives (root `CLAUDE.md`). Tycho is a utility app (root `CLAUDE.md`, "Tiers"): a tool people use, which grows features as it needs them. Its DuckDB layer is the repo's first engine, `engines/duckdb/`, and its table the first component, `components/tall-table/`.
 
@@ -30,6 +30,7 @@ Each folder's architecture, gotchas, and commands are in its own `CLAUDE.md`, wh
 | Folder | What it is | Its file |
 |---|---|---|
 | `crate/` | The app: the workbench, the engine's events and Tycho's calls to it, a view's rows over the engine's source, the theme, files, CSV, keys, errors and limits, and what a change anywhere in the crate keeps | `crate/CLAUDE.md` |
+| `xlsx/` | The reader of an `.xlsx`: a crate of its own, built to a wasm of its own that only a workbook fetches | `.claude/rules/tycho/xlsx.md` |
 | `web/` | The Vite host and the page's frame (React, prerendered): the host, Tycho's plugins of the engine (what runs in DuckDB's worker, the lanes, the calls), the store, the canvas's slot, keys and focus, the token file | `web/CLAUDE.md` |
 | `worker/` | Hosting: the Worker, R2 (DuckDB's wasm), the deploy | `worker/CLAUDE.md` |
 | `data/` | The sample's build (GCAT), and the test files built from the observatory's asteroid sample | `data/CLAUDE.md` |
@@ -60,6 +61,7 @@ Each feature's crate, page, and checks are one rule in `.claude/rules/tycho/`, w
 | `selection.md` | The selection's summary and density; their checks |
 | `read.md` | How a CSV is read: the sniffer's choices, the corrections, the opening's lines, the guard against zeros, the refusals; their checks |
 | `jsonl.md` | A JSON Lines file: the file told, its reading, its late and widened columns, a read again, its facts; their checks |
+| `xlsx.md` | A workbook: the module that reads one and its worker, its sheets, its cells' kinds, its load; their checks |
 | `export.md` | Export and the view as SQL: the `COPY`, the name, the estimates, the room, the copied SQL, Share's menu; their checks |
 | `remote.md` | A file from a URL: the switch and the page's two states, the address, its words, the open, every figure of what a read fetches; their checks |
 | `trust.md` | Trust: the connection policy and the headers beside it, the Connections section and its doors, the offline line; their checks |
@@ -78,6 +80,7 @@ Rules whose cause is elsewhere, so no folder's file would be read in time:
 ```
 apps/tycho/
   crate/            # Rust, package `tycho` (crate/CLAUDE.md)
+  xlsx/             # Rust, package `tycho-xlsx`: what reads an `.xlsx`, a wasm of its own (.claude/rules/tycho/xlsx.md)
   web/              # the Vite host (web/CLAUDE.md)
   worker/           # the Cloudflare Worker (worker/CLAUDE.md)
   data/             # the sample's build (gcat.ts), the test files, and their MANIFEST.json (data/CLAUDE.md)
@@ -94,10 +97,10 @@ apps/tycho/
 One line each; each recipe's line is in its folder's `CLAUDE.md` (in brackets), what it covers and its flags in its script's header and the justfile.
 
 ```
-just tycho data | data-deps | drop-files | nested-files | jsonl-files | messy-files | values-check | group-check | summary-check | read-check | jsonl-check | nested-check | export-check | figure-check   # the sample, data/'s native DuckDB, the test files, the nested test files, the large JSON Lines test files, the messy file, what the app does with its values, a grouping's counts, the selection's summary, how a CSV is read, how a JSON Lines file is read, a nested column's profile and values, an export, and a remote read's figures, on native DuckDB (data)
+just tycho data | data-deps | drop-files | nested-files | jsonl-files | messy-files | values-check | group-check | summary-check | read-check | jsonl-check | xlsx-files | xlsx-full-files | xlsx-check | nested-check | export-check | figure-check   # the sample, data/'s native DuckDB, the test files, the nested test files, the large JSON Lines test files, the messy file, what the app does with its values, a grouping's counts, the selection's summary, how a CSV is read, how a JSON Lines file is read, the test workbooks, the large ones, how a workbook is read, a nested column's profile and values, an export, and a remote read's figures, on native DuckDB (data)
 just tycho extensions                                   # the DuckDB extensions the engine pins, then Tycho's own (JSON), into web/public/duckdb-ext/ (web)
 just tycho worker-check | deploy                        # the Worker's checks, the deploy (worker)
-just tycho smoke [url] | lockdown [url] | engine [url] | recovery [url] | heap [url] | view [url] | command [url] | context [url] | policy [flags] | trust [flags] | table [url] | filter [url] | profile [url] | views [url] | kept [url] | group [url] | memory [url] | parked [url] | sizes [url] | peaks [url] | spill [url] | groupings [url] | limits [url] | pivots [url] | totals [url] | summary [url] | read-options [url] | jsonl [url] | nested [url] | jsonl-read [url] | nested-text [url] | nested-tree [url] | jsonl-limits [url] | export-routes [url] | remote-hosts [url] | remote-cost [url] | view-sizes [url] | storage [url] | remote [url] | export [url] | read [url] | selection [url] | sorts [url] | builds [url] | interplay [url] | messy [url] | sweep [url] | home-paths | deps-control | waits-control | models [count] [first]   # checks (perf; each feature's check in its rule, .claude/rules/tycho/)
+just tycho smoke [url] | lockdown [url] | engine [url] | recovery [url] | heap [url] | view [url] | command [url] | context [url] | policy [flags] | trust [flags] | table [url] | filter [url] | profile [url] | views [url] | kept [url] | group [url] | memory [url] | parked [url] | sizes [url] | peaks [url] | spill [url] | groupings [url] | limits [url] | pivots [url] | totals [url] | summary [url] | read-options [url] | jsonl [url] | xlsx [url] | nested [url] | jsonl-read [url] | nested-text [url] | nested-tree [url] | jsonl-limits [url] | export-routes [url] | remote-hosts [url] | remote-cost [url] | view-sizes [url] | storage [url] | remote [url] | export [url] | read [url] | selection [url] | sorts [url] | builds [url] | interplay [url] | messy [url] | sweep [url] | home-paths | deps-control | waits-control | models [count] [first]   # checks (perf; each feature's check in its rule, .claude/rules/tycho/)
 ```
 
 ```

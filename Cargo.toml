@@ -8,6 +8,7 @@ members = [
     "engines/duckdb/crate",
     "engines/duckdb/host/crate",
     "apps/tycho/crate",
+    "apps/tycho/xlsx",
     "apps/observatory/contenders/tall-table/gpui/crate",
     "apps/kirkwood/crate",
 ]
@@ -46,6 +47,13 @@ strip = true
 # carries the builder's home directory and builds match across checkouts.
 # docs/research/build-paths.md; root docs/DECISIONS.md, "Toolchain and build".
 trim-paths = "object"
+
+# Tycho's reader of an `.xlsx` (`apps/tycho/xlsx/`), fetched only for a
+# workbook: built for speed, since a sheet's XML is all work
+# (`apps/tycho/docs/DECISIONS.md`, "Scope", 2026-12-30).
+[profile.xlsx]
+inherits = "release"
+opt-level = 3
 
 [profile.dev]
 panic = "abort"

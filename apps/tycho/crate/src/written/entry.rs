@@ -93,7 +93,9 @@ impl Where {
     pub fn of(kind: SourceKind) -> Self {
         match kind {
             SourceKind::Sample => Self::Sample,
-            SourceKind::Parquet | SourceKind::Csv | SourceKind::Jsonl => Self::Device,
+            SourceKind::Parquet | SourceKind::Csv | SourceKind::Jsonl | SourceKind::Xlsx => {
+                Self::Device
+            }
             SourceKind::Url => Self::Url,
         }
     }

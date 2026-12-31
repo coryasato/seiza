@@ -1,7 +1,7 @@
 // How DuckDB's Excel extension reads a workbook, tried below the app: what
 // `read_xlsx` answers of each test workbook (`data/fixtures-src/xlsx/`),
 // held to its cells written by hand (`data/xlsx-expected.ts`) by the judge
-// the Rust reader is held to (`xlsx-judge.ts`). The measurement an
+// the Rust reader was held to (`xlsx-judge.ts`). The measurement an
 // `.xlsx`'s reading is decided from (the notes, `docs/research/tycho-excel.md`
 // at the repo root). By hand: in Chromium, Firefox, and WebKit on the
 // release build through `?bench`'s bridge, under the lock, and on native

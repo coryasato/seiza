@@ -121,8 +121,8 @@ impl Unregistered {
 
 #[cfg(target_family = "wasm")]
 pub use web::{
-    Calls, FileInfo, FileSource, GiveUp, ReadCounter, Remote, RemoteFacts, register_file,
-    register_writable, set_calls,
+    Calls, FileInfo, FileSource, GiveUp, ReadCounter, Remote, RemoteFacts, open_workbook,
+    register_file, register_writable, set_calls,
 };
 
 #[cfg(target_family = "wasm")]
@@ -154,6 +154,15 @@ mod web {
 
         #[wasm_bindgen(method, catch, js_name = registerWritable)]
         fn register_writable(this: &Calls, name: &str, path: &str) -> Result<Promise, JsValue>;
+
+        /// No call to the engine: a workbook opened in its reader's own
+        /// worker (`web/src/xlsx/book.ts`).
+        #[wasm_bindgen(method, catch, js_name = openWorkbook)]
+        fn open_workbook(
+            this: &Calls,
+            file: &web_sys::File,
+            signal: Option<web_sys::AbortSignal>,
+        ) -> Result<Promise, JsValue>;
 
         type JsFileInfo;
 
@@ -248,6 +257,17 @@ mod web {
         pub fn now(&self) {
             self.0.abort();
         }
+
+        /// What the page hears it by.
+        pub fn signal(&self) -> web_sys::AbortSignal {
+            self.0.signal()
+        }
+    }
+
+    /// The page's open of the workbook `file` (`crate::xlsx::Book`), given up
+    /// by `signal`.
+    pub fn open_workbook(file: &web_sys::File, signal: Option<web_sys::AbortSignal>) -> Promise {
+        call(|calls| calls.open_workbook(file, signal))
     }
 
     /// What a registration reports back.

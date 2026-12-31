@@ -40,6 +40,8 @@ pub enum Format {
     /// Copied into DuckDB's memory, as each of these.
     Csv,
     JsonLines,
+    /// Read whole by a module of its own (`crate::xlsx`), its rows copied.
+    Workbook,
 }
 
 impl Format {
@@ -49,6 +51,7 @@ impl Format {
             Self::Parquet => "Parquet files",
             Self::Csv => "CSV files",
             Self::JsonLines => "JSONL files",
+            Self::Workbook => "XLSX files",
         }
     }
 }
@@ -64,6 +67,7 @@ pub fn too_large(name: &str, bytes: u64, format: Format) -> Option<String> {
             gb(MAX_COPIED_BYTES),
             gb(MAX_PARQUET_BYTES)
         )),
+        Format::Workbook if bytes > crate::xlsx::MOST_BYTES => Some(crate::xlsx::too_large(name)),
         Format::Parquet if bytes > MAX_PARQUET_BYTES => Some(format!(
             "{name} is {}, too large: Tycho opens Parquet files up to {}, the largest it's measured with.",
             gb(bytes),
@@ -93,6 +97,11 @@ mod tests {
             too_large("evals.jsonl", 7_250_000_000, Format::JsonLines).unwrap(),
             "evals.jsonl is 7.2 GB, too large: Tycho loads JSONL files up to 6.0 GB, because it copies them into memory, \
              and a browser tab's engine holds about 2 GB. Parquet files are read in place, up to 10.0 GB."
+        );
+        assert_eq!(too_large("a.xlsx", 1 << 30, Format::Workbook), None);
+        assert_eq!(
+            too_large("a.xlsx", (1 << 30) + 1, Format::Workbook).unwrap(),
+            "a.xlsx is too large: Tycho reads a workbook whose file and text come to 1.1 GB at most. Save the sheet as a UTF-8 CSV from your spreadsheet app, then drop that file here."
         );
         assert_eq!(
             too_large("a.parquet", MAX_COPIED_BYTES + 1, Format::Parquet),

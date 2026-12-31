@@ -1,9 +1,5 @@
-//! A workbook read (`reader.rs`) and one written (`writer.rs`), each a
-//! feature of its own so its bytes can be read apart.
+//! A workbook written (`writer.rs`), and the JSON both sides say things in.
 
-#[cfg(feature = "reader")]
-pub mod reader;
-#[cfg(feature = "writer")]
 pub mod writer;
 
 use std::fmt::Write as _;

@@ -1,6 +1,6 @@
 // Holds a reader's answer of a workbook to its cells by hand
 // (`data/xlsx-expected.ts`), one judge for every way tried: DuckDB's
-// extension (`xlsx-read.ts`) and the Rust reader (`xlsx-rust.ts`).
+// extension (`xlsx-read.ts`) and once the Rust reader Tycho took (its own check now, `data/xlsx-check.ts`).
 //
 // A cell is right when it is the stored value with its kind. In a column
 // that holds more than one kind, a value may answer as text, as it does in

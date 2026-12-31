@@ -24,6 +24,7 @@
  */
 
 import { TRUSTED_TYPES_POLICIES } from '../../../../engines/duckdb/web/src/trusted-types.ts';
+import { XLSX_WORKER_POLICY } from '../../web/src/xlsx/names.ts';
 
 /** The page's two inline scripts: `web/index.html`'s, which sets
  *  `data-theme` before the page paints, and the build's, which fetches the
@@ -77,7 +78,7 @@ function directives(state: PageState): [string, string[]][] {
     ['form-action', ["'self'"]],
     ['frame-ancestors', ["'none'"]],
     ['require-trusted-types-for', ["'script'"]],
-    ['trusted-types', [TRUSTED_TYPES_POLICIES.WORKER, TRUSTED_TYPES_POLICIES.SCRIPT]],
+    ['trusted-types', [TRUSTED_TYPES_POLICIES.WORKER, TRUSTED_TYPES_POLICIES.SCRIPT, XLSX_WORKER_POLICY]],
   ];
 }
 

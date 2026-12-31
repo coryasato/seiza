@@ -1068,7 +1068,7 @@ pub fn stopped_note(rows: u64, message: &str) -> String {
 }
 
 /// What a value of `data_type` is, in a sentence: "whole numbers".
-fn values_said(data_type: &str) -> String {
+pub(crate) fn values_said(data_type: &str) -> String {
     match data_type {
         "VARCHAR" => "text".into(),
         "DOUBLE" => "decimals".into(),
@@ -1077,6 +1077,7 @@ fn values_said(data_type: &str) -> String {
         "DATE" => "dates".into(),
         "TIME" => "times of day".into(),
         "JSON" => "JSON".into(),
+        "INTERVAL" => "lengths of time".into(),
         whole_numbers if whole(whole_numbers) => "whole numbers".into(),
         other => other.to_lowercase(),
     }
@@ -1114,6 +1115,7 @@ fn value_said(data_type: &str) -> String {
         "TIMESTAMP" => "a time".into(),
         "DATE" => "a date".into(),
         "TIME" => "a time of day".into(),
+        "INTERVAL" => "a length of time".into(),
         whole_number if whole(whole_number) => "a whole number".into(),
         other => format!("a {}", other.to_lowercase()),
     }
@@ -1906,7 +1908,9 @@ impl crate::chunked::Reader for Reader {
                     column: widened.column.clone(),
                     data_type: widened.data_type.clone(),
                     why: crate::read::Why::Value,
-                    words: spelled.contains(&widened.column),
+                    respell: spelled
+                        .contains(&widened.column)
+                        .then_some(crate::chunked::Respell::Words),
                 });
                 reading.widened.push(widened);
             }

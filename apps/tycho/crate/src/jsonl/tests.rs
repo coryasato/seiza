@@ -1277,7 +1277,7 @@ mod loaded {
                 column: "id".into(),
                 data_type: "DOUBLE".into(),
                 why: crate::read::Why::Value,
-                words: false
+                respell: None
             }]
         );
         let reading = ingest.reader().reading();
@@ -1421,7 +1421,10 @@ mod loaded {
         // Then text: the rows before it read with the words as written.
         let (widened, page) = take(&mut ingest);
         assert_eq!(widened.len(), 1);
-        assert!(widened[0].words && widened[0].data_type == "VARCHAR");
+        assert!(
+            widened[0].respell == Some(crate::chunked::Respell::Words)
+                && widened[0].data_type == "VARCHAR"
+        );
         assert!(
             page.contains(&format!(
                 "REPLACE ({} AS \"norm\")",

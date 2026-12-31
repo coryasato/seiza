@@ -1,0 +1,22 @@
+[package]
+name = "tycho-xlsx"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Tycho's reader of an .xlsx: a wasm module of its own, fetched only for a workbook, in a worker of its own."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# The workbook's XML: its cells, styles, and strings. What a number's format
+# makes of it is this crate's (`cells.rs`).
+calamine = "=0.41.0"
+# The zip's directory, read before anything in it is (`book.rs`): the version
+# calamine has.
+zip = { version = "=9.10.1", default-features = false, features = ["deflate"] }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+wasm-bindgen.workspace = true
+js-sys.workspace = true

@@ -16,9 +16,6 @@
 // - `again`: DuckDB started again under `--file`: to its lock, and to the
 //   file's last row, which is what a workbook that failed to open would
 //   cost the file that was open.
-// - `module`: the Rust reader's wasm run under the page's own policy, two
-//   ways: in a worker of its own, and inside a DuckDB worker as a plugin's
-//   fragment; its pieces of CSV handed to DuckDB and read back.
 //
 // Usage: node apps/tycho/perf/xlsx-load.ts [url] [--only start,fails,…]
 //        [--browsers chromium,firefox,webkit] [--runs n] [--delay ms]
@@ -28,7 +25,6 @@ import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { chromium, firefox, webkit, type Browser, type BrowserType, type Page } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
-import { EXPECTED, cellsOf } from '../data/xlsx-expected.ts';
 import { tabFootprint } from './limits-side.ts';
 import { ensureExtension, loadBeforeLock, startProxy, type ExcelLoad, type Proxy } from './xlsx-extension.ts';
 
@@ -41,7 +37,7 @@ const RAW = join(import.meta.dirname, 'results/raw');
 const XLSX = join(import.meta.dirname, '../data/fixtures-src/xlsx');
 const TYPES: Record<string, BrowserType> = { chromium, firefox, webkit };
 const browsers = (flag('browsers') ?? 'chromium,firefox,webkit').split(',');
-const passes = (flag('only') ?? 'start,fails,beside,again,module').split(',');
+const passes = (flag('only') ?? 'start,fails,beside,again').split(',');
 const runs = Number(flag('runs') ?? 7);
 const delay = Number(flag('delay') ?? 100);
 const bigFile = flag('file') ?? join(import.meta.dirname, '../data/drop/asteroids-x6.csv');
@@ -222,97 +218,6 @@ async function again(browser: Browser, name: string, proxy: Proxy): Promise<void
   await close();
 }
 
-async function module(browser: Browser, name: string, proxy: Proxy, chunk: string): Promise<void> {
-  const PKG = join(import.meta.dirname, 'xlsx-rust/pkg-plain');
-  const glue = readFileSync(join(PKG, 'xlsx_rust.js'), 'utf8');
-  const wasm = readFileSync(join(PKG, 'xlsx_rust_bg.wasm'));
-  for (const trusts of [null, 'tycho-xlsx']) {
-    proxy.trusts = trusts;
-    const { page, close } = await fresh(browser, proxy, 'plain');
-    await page.route('**/xlsx.wasm', (route) => route.fulfill({ body: wasm, contentType: 'application/wasm', headers: { 'cross-origin-resource-policy': 'same-origin' } }));
-    await locked(page);
-    for (const file of trusts ? ['types.xlsx', 'mixed.xlsx', 'strings.xlsx'] : ['types.xlsx']) {
-      const expected = cellsOf(EXPECTED[file]!);
-      const said = await page.evaluate(
-        async ([glue, book, trusts, width]) => {
-          const source = `${glue}\nonmessage = async ({ data: [url, bytes, width] }) => { try { await wasm_bindgen({ module_or_path: url }); const held = Array.from({ length: width }, () => new Set()); new wasm_bindgen.SheetReader(bytes).csv(0, 0, width, 1 << 20, (piece, kinds) => { kinds.split(',').forEach((kind, x) => { for (const letter of kind) held[x].add(letter); }); postMessage(piece, [piece.buffer]); }); postMessage(held.map((kinds) => [...kinds].join(''))); } catch (error) { postMessage(String(error)); } };`;
-          const url = URL.createObjectURL(new Blob([source as string], { type: 'text/javascript' }));
-          const from = performance.now();
-          try {
-            const types = (globalThis as unknown as { trustedTypes?: { createPolicy(name: string, rules: object): { createScriptURL(url: string): string } } }).trustedTypes;
-            const trusted = trusts && types ? ((globalThis as { __policy?: ReturnType<typeof types.createPolicy> }).__policy ??= types.createPolicy(`${trusts}`, { createScriptURL: (url: string) => url })).createScriptURL(url) : url;
-            const worker = new Worker(trusted);
-            const pieces: Uint8Array[] = [];
-            const kinds = await new Promise<string[] | string>((done, failed) => {
-              worker.onmessage = ({ data }) => (data instanceof Uint8Array ? void pieces.push(data) : done(data as string[] | string));
-              worker.onerror = (event) => failed(new Error(event.message || 'the worker did not start'));
-              worker.postMessage([new URL('/xlsx.wasm', location.href).href, Uint8Array.from(atob(book as string), (c) => c.charCodeAt(0)), width]);
-            });
-            worker.terminate();
-            if (typeof kinds === 'string') return { error: kinds };
-            const read = performance.now() - from;
-            const type = (kind: string) => (({ n: 'DOUBLE', d: 'DATE', s: 'TIMESTAMP', ds: 'TIMESTAMP', sd: 'TIMESTAMP', h: 'TIME', b: 'BOOLEAN' }) as Record<string, string>)[kind] ?? 'VARCHAR';
-            const bridge = (globalThis as Global).__tychoBridge!;
-            await bridge.registerFile('tycho/module.csv', new File(pieces as BlobPart[], 'module.csv'));
-            const columns = kinds.map((kind, at) => `'c${at}': '${type(kind)}'`).join(', ');
-            await bridge.query(`CREATE OR REPLACE TABLE tycho_csv.module AS FROM read_csv('tycho/module.csv', header = true, auto_detect = false, delim = ',', quote = '"', escape = '"', new_line = '\\n', columns = {${columns}})`, 982_000);
-            const table = performance.now() - from;
-            const cells = await bridge.query(`SELECT error('read-value:' || to_json(list([${kinds.map((_, at) => `c${at}::VARCHAR`).join(', ')}])) || ':read-end') FROM tycho_csv.module`, 982_001).then(() => '', (error: unknown) => String(error));
-            return { kinds, types: kinds.map(type), read, table, cells: /read-value:([\s\S]*):read-end/.exec(cells)?.[1] ?? cells };
-          } catch (error) {
-            return { error: String(error) };
-          }
-        },
-        [glue, readFileSync(join(XLSX, file)).toString('base64'), trusts, Math.max(...expected.map((row) => row.length))] as const,
-      );
-      if ('error' in said) console.log(`${name}, the module in a worker of its own, ${trusts ? `'${trusts}' allowed` : "the page's policy as it is"}: REFUSED ${said.error!.slice(0, 160)}`);
-      else {
-        const rows = JSON.parse(said.cells!) as (string | null)[][];
-        let differ = 0;
-        const first: string[] = [];
-        expected.slice(1).forEach((row, y) =>
-          row.forEach((cell, x) => {
-            const got = rows[y]?.[x] ?? '';
-            const want = cell.slice(2);
-            const same = got === want || (cell[0] === 'n' && Number(got) === Number(want)) || (cell[0] === 'd' && got === `${want} 00:00:00`);
-            if (!same && differ++ < 2) first.push(`${cell} as ${got}`);
-          }),
-        );
-        console.log(`${name}, ${file}: ${rows.length} rows through CSV into DuckDB, ${differ} cells not the same${first.length ? ` (${first.join('; ')})` : ''}; read ${said.read!.toFixed(0)} ms, a table at ${said.table!.toFixed(0)} ms; types ${said.types!.join(', ')}`);
-      }
-      record({ pass: 'module', browser: name, trusts, file, ...said, cells: undefined });
-    }
-    if (!trusts) {
-      // Inside a DuckDB worker, as a plugin's fragment: the policy unchanged.
-      const inside = await page.evaluate(
-        async ([chunk, glue, book]) => {
-          const { startEngine } = (await import(chunk!)) as { startEngine(options: object): Promise<{ stop(): Promise<never> }> };
-          let port: MessagePort | undefined;
-          const fragment = `${glue}\nself.addEventListener('message', (event) => { if (!event.data || !event.data.xlsx) return; event.stopImmediatePropagation(); const { port, url, bytes } = event.data.xlsx; (async () => { await wasm_bindgen({ module_or_path: url }); port.postMessage(wasm_bindgen.read(bytes, undefined)); })().catch((error) => port.postMessage('failed: ' + error)); });`;
-          const answer = new Promise<string>((done) => {
-            const channel = new MessageChannel();
-            channel.port1.onmessage = ({ data }) => done(data as string);
-            port = channel.port2;
-          });
-          const engine = await startEngine({
-            trustedTypes: true,
-            plugins: () => [{ name: 'xlsx', fragment, attach: (worker: { postMessage(message: unknown, transfer: Transferable[]): void }) => worker.postMessage({ xlsx: { port, url: new URL('/xlsx.wasm', location.href).href, bytes: Uint8Array.from(atob(book!), (c) => c.charCodeAt(0)) } }, [port!]) }],
-          }).catch((error: unknown) => String(error));
-          if (typeof engine === 'string') return `failed: ${engine}`;
-          const said = await answer;
-          engine.stop().catch(() => {});
-          return said;
-        },
-        [chunk, glue, readFileSync(join(XLSX, 'types.xlsx')).toString('base64')] as const,
-      );
-      console.log(`${name}, the module inside a DuckDB worker, the page's policy as it is: ${inside.startsWith('{') ? `${(JSON.parse(inside) as { rows: unknown[] }).rows.length} rows read` : inside.slice(0, 200)}`);
-      record({ pass: 'module', browser: name, inside: inside.slice(0, 200) });
-    }
-    await close();
-  }
-  proxy.trusts = null;
-}
-
 await ensureExtension();
 const chunk = /engine-[\w-]+\.js/.exec(readFileSync(join(import.meta.dirname, '../web/dist/assets', readIndex()), 'utf8'))![0];
 function readIndex(): string {
@@ -325,7 +230,6 @@ try {
     try {
       if (passes.includes('start')) await start(browser, name, proxy);
       if (passes.includes('fails')) await fails(browser, name, proxy);
-      if (passes.includes('module')) await module(browser, name, proxy, `/assets/${chunk}`);
       if (passes.includes('beside')) await beside(browser, name, proxy, `/assets/${chunk}`);
       if (passes.includes('again')) await again(browser, name, proxy);
     } finally {

@@ -68,7 +68,7 @@
 //    file closes): the live region's last word is the close.
 // 10. `changed`: a file rewritten on disk refuses the read, kept as it is.
 // 11. `refusals`: a UTF-16 file, a Latin-1 byte in the first rows and in
-//     the header, a spreadsheet by its name and a workbook named `.csv`,
+//     the header, a workbook cut short and another kind of one named `.csv`,
 //     each refused on the first screen; a UTF-8 file with its mark read;
 //     and a Latin-1 byte past the first chunk stopping the read there,
 //     the rows before it kept; a header whose quote never closes refused
@@ -1189,11 +1189,11 @@ async function refusals(page: Page, check: Check): Promise<void> {
     ['contacts.csv', /^contacts\.csv isn't UTF-8 text\. It reads as UTF-16\. Save it as a UTF-8 CSV from your spreadsheet app, then drop that file here\.$/],
     ['latin1.csv', /^latin1\.csv isn't UTF-8 text\. Save it as a UTF-8 CSV from your spreadsheet app, then drop that file here\.$/],
     ['latin1-header.csv', /^latin1-header\.csv isn't UTF-8 text\. Save it as a UTF-8 CSV from your spreadsheet app, then drop that file here\.$/],
-    ['budget_2026.xlsx', /^budget_2026\.xlsx isn't a CSV, JSONL, or Parquet file\. Save it as a UTF-8 CSV/],
-    ['workbook.csv', /^workbook\.csv isn't a CSV, JSONL, or Parquet file\. Save it as a UTF-8 CSV/],
+    ['budget_2026.xlsx', /^budget_2026\.xlsx ends early\. It may not have been downloaded whole\.$/],
+    ['workbook.csv', /^workbook\.csv is a kind of workbook Tycho doesn't read\. Save it as \.xlsx/],
     ['contacts.csv.gz', /^contacts\.csv\.gz isn't UTF-8 text\. It reads as UTF-16\. Save it as a UTF-8 CSV/],
     ['latin1.csv.gz', /^latin1\.csv\.gz isn't UTF-8 text\. Save it as a UTF-8 CSV/],
-    ['budget_2026.xlsx.gz', /^budget_2026\.xlsx\.gz isn't a CSV, JSONL, or Parquet file\. Save it as a UTF-8 CSV/],
+    ['budget_2026.xlsx.gz', /^budget_2026\.xlsx\.gz is a compressed workbook\. Unzip it/],
     ['orders.csv.zst', /^orders\.csv\.zst is compressed with zstd\. Tycho reads gzip only\. Unzip it, then open the CSV inside\.$/],
     ['empty.csv.gz', /^empty\.csv\.gz is empty\.$/],
     ['endless.csv.gz', /^endless\.csv\.gz starts with a line or a quoted field that runs on past 64\.0 MiB, the most Tycho unzips to find its end\.$/],

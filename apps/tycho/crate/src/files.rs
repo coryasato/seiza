@@ -39,9 +39,17 @@ pub enum Kind {
     /// The same with UTF-32's mark, whose little-endian form starts as
     /// UTF-16's does.
     Utf32Csv,
-    /// A spreadsheet's file: named `.xlsx` or `.xls`, or named as a CSV
-    /// with a workbook's first bytes (a zip's, or an old workbook's).
-    Spreadsheet,
+    /// A workbook's container (a zip, or the one an old workbook and an
+    /// encrypted one share) named as a workbook or as a CSV. What it holds is
+    /// told by what reads it (`crate::xlsx`), a password and an `.xls` among
+    /// them, whatever the name.
+    Workbook,
+    /// Named `.xlsx`, `.xlsm`, or `.xls`, and no workbook's container.
+    NotWorkbook,
+    /// Another kind of workbook, by its name: `.xlsb`, `.ods`.
+    OtherWorkbook,
+    /// A workbook inside gzip.
+    ZippedWorkbook,
     /// JSON Lines, one object on each line: named `.jsonl` or `.ndjson`, or
     /// typed as one, or a `.json` file whose first character isn't `[`
     /// (`docs/DECISIONS.md`, "Scope", 2026-12-20, "A JSON Lines file is the
@@ -109,11 +117,6 @@ fn refusal_as(name: &str, encoding: Option<&str>, way_on: &str) -> String {
     format!("{name} isn't UTF-8 text.{reads_as} {way_on}")
 }
 
-/// The first screen's refusal of a spreadsheet's file (Start 3).
-pub fn spreadsheet_refusal(name: &str) -> String {
-    format!("{name} isn't a CSV, JSONL, or Parquet file. {SAVE_AS_UTF8}")
-}
-
 /// What a JSON Lines file is, in a sentence that explains or refuses.
 pub const JSON_LINES_ARE: &str = "Tycho reads JSONL: one object on each line.";
 
@@ -136,7 +139,7 @@ pub fn cut_short_refusal(name: &str) -> String {
 pub fn refusal(name: &str, kind: Kind) -> Option<String> {
     let inside = inside_words(name);
     Some(match kind {
-        Kind::Parquet | Kind::Csv | Kind::JsonLines => return None,
+        Kind::Parquet | Kind::Csv | Kind::JsonLines | Kind::Workbook => return None,
         Kind::EncryptedParquet => {
             format!("{name} is an encrypted Parquet file. Tycho can't read those.")
         }
@@ -145,7 +148,11 @@ pub fn refusal(name: &str, kind: Kind) -> Option<String> {
         Kind::Utf16JsonLines => json_lines_not_utf8_refusal(name, Some("UTF-16")),
         Kind::Utf32JsonLines => json_lines_not_utf8_refusal(name, Some("UTF-32")),
         Kind::JsonArray => json_array_refusal(name),
-        Kind::Spreadsheet => spreadsheet_refusal(name),
+        Kind::NotWorkbook => crate::xlsx::not_a_workbook(name),
+        Kind::OtherWorkbook => crate::xlsx::other_workbook(name),
+        Kind::ZippedWorkbook => {
+            format!("{name} is a compressed workbook. Unzip it, then open the workbook inside.")
+        }
         // Gzip 9 to 11 on the design canvas.
         Kind::Zstd => format!(
             "{name} is compressed with zstd. Tycho reads gzip only. Unzip it, then open {inside} inside."
@@ -215,7 +222,8 @@ fn unsaid_stem(name: &str) -> Option<&str> {
 
 const PARQUET: &[u8] = b"PAR1";
 const ENCRYPTED: &[u8] = b"PARE";
-/// A zip's first bytes (`.xlsx` is one), and an old workbook's (`.xls`).
+/// A zip's first bytes (`.xlsx` is one), and those of the container an old
+/// workbook (`.xls`) and an encrypted one share.
 const WORKBOOKS: [&[u8]; 2] = [b"PK\x03\x04", &[0xD0, 0xCF, 0x11, 0xE0]];
 /// UTF-16's byte-order mark, either order.
 const UTF16_MARKS: [&[u8]; 2] = [&[0xFF, 0xFE], &[0xFE, 0xFF]];
@@ -253,14 +261,20 @@ pub fn kind_of(name: &str, mime: &str, size: u64, head: &[u8], tail: &[u8]) -> K
             _ => {}
         }
     }
-    let lower = name.to_ascii_lowercase();
-    if [".xlsx", ".xls"].iter().any(|ext| lower.ends_with(ext)) {
-        return Kind::Spreadsheet;
+    let ends = |endings: &[&str]| endings.iter().any(|ext| without(name, ext).is_some());
+    let workbook = WORKBOOKS.iter().any(|magic| head.starts_with(magic));
+    if ends(&[".xlsx", ".xlsm", ".xls"]) {
+        return if workbook {
+            Kind::Workbook
+        } else {
+            Kind::NotWorkbook
+        };
+    }
+    if ends(&[".xlsb", ".ods"]) {
+        return Kind::OtherWorkbook;
     }
     match csv_kind(name, mime) {
-        Some(Kind::Csv) if WORKBOOKS.iter().any(|magic| head.starts_with(magic)) => {
-            Kind::Spreadsheet
-        }
+        Some(Kind::Csv) if workbook => Kind::Workbook,
         Some(Kind::Csv) if UTF32_MARKS.iter().any(|mark| head.starts_with(mark)) => Kind::Utf32Csv,
         Some(Kind::Csv) if UTF16_MARKS.iter().any(|mark| head.starts_with(mark)) => Kind::Utf16Csv,
         Some(kind) => kind,
@@ -294,6 +308,7 @@ fn kind_inside(name: &str, mime: &str, head: &[u8]) -> Kind {
         return Kind::ZippedParquet;
     }
     match kind_of(inner, mime, head.len() as u64, head, &[]) {
+        Kind::Workbook => Kind::ZippedWorkbook,
         Kind::Other if unsaid_stem(name).is_some() => Kind::Unsaid,
         kind => kind,
     }
@@ -564,18 +579,24 @@ mod tests {
             kind_of("a.csv", "", 2, &[0xFF, 0xFE], &[0xFF, 0xFE]),
             Kind::Utf16Csv
         );
-        // A spreadsheet's file by its name, whatever its bytes, and by its
-        // first bytes where it's named as a CSV.
+        // A workbook by its container, named as one or as a CSV; what it
+        // holds is its reader's to say.
         assert_eq!(
             kind_of("budget_2026.xlsx", "", 4096, b"PK\x03\x04", b"\0\0\0\0"),
-            Kind::Spreadsheet
+            Kind::Workbook
         );
-        assert_eq!(
-            kind_of("Budget.XLS", "", 4096, b"abcd", b"abcd"),
-            Kind::Spreadsheet
-        );
-        assert_eq!(csv(b"PK\x03\x04"), Kind::Spreadsheet);
-        assert_eq!(csv(&[0xD0, 0xCF, 0x11, 0xE0]), Kind::Spreadsheet);
+        let named = |name: &str, head: &[u8]| kind_of(name, "", 4096, head, b"abcd");
+        for name in ["Budget.XLSX", "macros.xlsm", "Budget.XLS"] {
+            assert_eq!(named(name, b"PK\x03\x04"), Kind::Workbook, "{name}");
+            let ole = &[0xD0, 0xCF, 0x11, 0xE0];
+            assert_eq!(named(name, ole), Kind::Workbook, "{name}");
+            assert_eq!(named(name, b"<htm"), Kind::NotWorkbook, "{name}");
+        }
+        for name in ["a.xlsb", "A.ODS"] {
+            assert_eq!(named(name, b"PK\x03\x04"), Kind::OtherWorkbook, "{name}");
+        }
+        assert_eq!(csv(b"PK\x03\x04"), Kind::Workbook);
+        assert_eq!(csv(&[0xD0, 0xCF, 0x11, 0xE0]), Kind::Workbook);
         // Any other zip is a file Tycho doesn't open, as before.
         assert_eq!(
             kind_of(
@@ -695,10 +716,6 @@ mod tests {
             not_utf8_refusal("contacts.csv", false),
             "contacts.csv isn't UTF-8 text. Save it as a UTF-8 CSV from your spreadsheet app, then drop that file here."
         );
-        assert_eq!(
-            spreadsheet_refusal("budget_2026.xlsx"),
-            "budget_2026.xlsx isn't a CSV, JSONL, or Parquet file. Save it as a UTF-8 CSV from your spreadsheet app, then drop that file here."
-        );
         // JSONL 3 on the design canvas.
         assert_eq!(
             json_array_refusal("export.json"),
@@ -791,8 +808,9 @@ mod tests {
             assert_eq!(told("a.csv.gz", mark), csv);
             assert_eq!(told("a.jsonl.gz", mark), lines);
         }
-        assert_eq!(told("a.csv.gz", b"PK\x03\x04"), Kind::Spreadsheet);
-        assert_eq!(told("a.xlsx.gz", b"PK\x03\x04"), Kind::Spreadsheet);
+        assert_eq!(told("a.csv.gz", b"PK\x03\x04"), Kind::ZippedWorkbook);
+        assert_eq!(told("a.xlsx.gz", b"PK\x03\x04"), Kind::ZippedWorkbook);
+        assert_eq!(told("a.xlsx.gz", b"abcd"), Kind::NotWorkbook);
         // Nothing inside, whatever the name.
         for name in ["a.csv.gz", "a.jsonl.gz", "export.gz"] {
             assert_eq!(told(name, b""), Kind::Empty, "{name}");
@@ -897,7 +915,7 @@ mod tests {
     #[test]
     fn every_kind_opens_or_says_why_not() {
         let said = |name: &str, kind: Kind| refusal(name, kind).unwrap_or_else(|| "opens".into());
-        for kind in [Kind::Parquet, Kind::Csv, Kind::JsonLines] {
+        for kind in [Kind::Parquet, Kind::Csv, Kind::JsonLines, Kind::Workbook] {
             assert_eq!(said("a", kind), "opens");
         }
         for (name, kind, words) in [
@@ -958,6 +976,21 @@ mod tests {
                 "a.parquet is an encrypted Parquet file. Tycho can't read those.",
             ),
             (
+                "budget_2003.xlsb",
+                Kind::OtherWorkbook,
+                "budget_2003.xlsb is a kind of workbook Tycho doesn't read. Save it as .xlsx from your spreadsheet app, then drop that file here.",
+            ),
+            (
+                "report.xls",
+                Kind::NotWorkbook,
+                "report.xls is named as a workbook and isn't one. Save it as .xlsx from your spreadsheet app, then drop that file here.",
+            ),
+            (
+                "budget.xlsx.gz",
+                Kind::ZippedWorkbook,
+                "budget.xlsx.gz is a compressed workbook. Unzip it, then open the workbook inside.",
+            ),
+            (
                 "notes.txt",
                 Kind::Other,
                 "notes.txt isn't a Parquet, CSV, or JSONL file (no PAR1 marker at its ends, not named .csv, .tsv, .jsonl, or .ndjson). Tycho opens Parquet, CSV (.csv, .tsv), and JSONL (.jsonl, .ndjson) files.",
@@ -978,7 +1011,6 @@ mod tests {
                 json_lines_not_utf8_refusal("a", Some("UTF-32")),
             ),
             (Kind::JsonArray, json_array_refusal("a")),
-            (Kind::Spreadsheet, spreadsheet_refusal("a")),
         ] {
             assert_eq!(said("a", kind), words);
         }

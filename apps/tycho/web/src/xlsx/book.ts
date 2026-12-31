@@ -1,0 +1,168 @@
+/**
+ * A workbook opened in a worker of its own by Tycho's reader of `.xlsx`
+ * (`apps/tycho/xlsx/`): the page's half, a chunk of its own imported at the
+ * first workbook (`main.ts`), never before the first frame. Rust holds what
+ * `openWorkbook` answers (`crate/src/xlsx.rs`, `Book`) and reads a sheet
+ * through it.
+ *
+ * - **The page fetches the module and hands it over,** compiled, once: a
+ *   fetch in the worker wouldn't be in the page's timeline, so the Connections
+ *   section couldn't count it. A fetch that failed is forgotten, and made again
+ *   at the next workbook.
+ * - **Nothing here says why in words:** a workbook that isn't opened rejects
+ *   with one word of `crate/src/xlsx.rs`' `Refused` as its message.
+ */
+
+// Built by `just tycho wasm`: the module's glue, put in the worker as text.
+import glue from '../../pkg/xlsx/tycho_xlsx.js?raw';
+import wasmUrl from '../../pkg/xlsx/tycho_xlsx_bg.wasm?url';
+import { XLSX_WORKER_POLICY } from './names.ts';
+import { WORKER } from './worker.ts';
+
+/** A sheet, as the module lists it. */
+export interface Sheet {
+  name: string;
+  hidden: boolean;
+  chart: boolean;
+  cells: boolean;
+}
+
+/** What the module says as a sheet is read, and the worker of its end. */
+export type Said =
+  | { header: number | null; names: string[] }
+  | { csv: Uint8Array; rows: number; kinds: string[]; found: string[]; longest: number; share: number }
+  | { done: true }
+  | { failed: string };
+
+/** A workbook open in its worker, as Rust holds it. */
+export interface Book {
+  sheets: Sheet[];
+  /** The sheet it opens at, by its place. */
+  first: number;
+  /** Reads `sheet`, `heard` told what it is, each piece, then its end. */
+  read(sheet: string, heard: (said: Said) => void): void;
+  /** `bytes` handed over are DuckDB's now. */
+  took(bytes: number): void;
+  /** The load has nothing left to go on: a piece more, whatever is out. */
+  more(): void;
+  /** Ends the worker; nothing is told of it after. */
+  end(): void;
+}
+
+let module: Promise<WebAssembly.Module> | null = null;
+
+/** The module, fetched and compiled at the first call that needs it. */
+function reader(): Promise<WebAssembly.Module> {
+  if (!module) {
+    const fetched = fetch(wasmUrl).then((answer) => {
+      if (!answer.ok) throw new Error(`${answer.status}`);
+      return WebAssembly.compileStreaming(answer);
+    });
+    fetched.catch(() => {
+      if (module === fetched) module = null;
+    });
+    module = fetched;
+  }
+  return module;
+}
+
+interface TrustedTypes {
+  createPolicy(name: string, rules: { createScriptURL(input: string): string }): { createScriptURL(input: string): unknown };
+}
+
+/** The page's policy, made once: a chunk imported again (after a failure) is
+ *  another instance of this module, and a name can't be used twice. */
+const SLOT = Symbol.for(XLSX_WORKER_POLICY);
+type Slot = { made: Set<string>; trust(input: string): unknown };
+
+function trusted(url: string): string {
+  const types = (globalThis as { trustedTypes?: TrustedTypes }).trustedTypes;
+  if (!types) return url;
+  const page = globalThis as unknown as Record<symbol, Slot | undefined>;
+  let slot = page[SLOT];
+  if (!slot) {
+    const made = new Set<string>();
+    const policy = types.createPolicy(XLSX_WORKER_POLICY, {
+      createScriptURL: (input) => {
+        if (!made.delete(input)) throw new TypeError(`${XLSX_WORKER_POLICY} passes only the worker address made here`);
+        return input;
+      },
+    });
+    slot = { made, trust: (input) => policy.createScriptURL(input) };
+    Object.defineProperty(page, SLOT, { value: slot });
+  }
+  slot.made.add(url);
+  return slot.trust(url) as string;
+}
+
+function startWorker(): Worker {
+  const url = URL.createObjectURL(new Blob([glue, '\n', WORKER], { type: 'text/javascript' }));
+  try {
+    return new Worker(trusted(url), { name: 'xlsx' });
+  } finally {
+    // Its load has begun: every browser keeps the bytes for it.
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  }
+}
+
+type FromWorker = Said | { sheets: Sheet[]; first: number } | { refused: string } | { gone: string };
+
+/** Opens `file`: its sheets, or a rejection with why, in one word. `signal`,
+ *  aborted, ends it whenever it lands. */
+export async function openWorkbook(file: File, signal?: AbortSignal): Promise<Book> {
+  const wasm = await reader().catch(() => {
+    throw new Error('unfetched');
+  });
+  signal?.throwIfAborted();
+  const worker = startWorker();
+  const room = typeof SharedArrayBuffer === 'undefined' ? null : new Int32Array(new SharedArrayBuffer(8));
+  let heard: ((said: Said) => void) | null = null;
+  const end = () => {
+    heard = null;
+    worker.terminate();
+  };
+  return new Promise<Book>((resolve, reject) => {
+    const refuse = (why: string) => {
+      end();
+      reject(new Error(why));
+    };
+    signal?.addEventListener('abort', () => refuse('gone'), { once: true });
+    // The worker's end under a read is that sheet's end; before one, the
+    // open's. A promise settled takes no second answer.
+    const gone = () => {
+      const tell = heard;
+      refuse('gone');
+      tell?.({ failed: 'gone' });
+    };
+    worker.onerror = (event) => {
+      event.preventDefault();
+      gone();
+    };
+    worker.onmessageerror = gone;
+    worker.onmessage = ({ data }: MessageEvent<FromWorker>) => {
+      if ('gone' in data) return gone();
+      if ('refused' in data) return refuse(data.refused);
+      if (!('sheets' in data)) return heard?.(data);
+      resolve({
+        sheets: data.sheets,
+        first: data.first,
+        read(sheet, told) {
+          heard = told;
+          worker.postMessage({ read: sheet });
+        },
+        took(bytes) {
+          if (!room) return;
+          Atomics.sub(room, 0, bytes);
+          Atomics.notify(room, 0);
+        },
+        more() {
+          if (!room) return;
+          Atomics.store(room, 1, 1);
+          Atomics.notify(room, 0);
+        },
+        end,
+      });
+    };
+    worker.postMessage({ wasm, file, room });
+  });
+}

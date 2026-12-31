@@ -96,6 +96,9 @@ impl Workbench {
         let Load::Open { view, views, .. } = &self.load else {
             return None;
         };
+        if view.source().kind == crate::view::SourceKind::Xlsx {
+            return Some(Err(NoLink::Sheet));
+        }
         // All rows' link opens a view beside All rows, named as a new one
         // is: its own name would make two "All rows".
         let shown = views.shown();

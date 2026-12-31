@@ -22,6 +22,9 @@ pub mod jsonl;
 pub mod jump;
 pub mod limits;
 pub mod log;
+#[cfg(test)]
+#[path = "../../xlsx/src/memory_cap.rs"]
+mod memory_cap;
 pub mod nested;
 pub mod opening;
 pub mod opens;
@@ -50,6 +53,7 @@ pub mod view_rows;
 pub mod views;
 mod workbench;
 pub mod written;
+pub mod xlsx;
 
 pub use workbench::Workbench;
 

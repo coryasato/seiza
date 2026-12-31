@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { TRUSTED_TYPES_POLICIES } from '../../../../engines/duckdb/web/src/trusted-types.ts';
+import { XLSX_WORKER_POLICY } from '../../web/src/xlsx/names.ts';
 import { BESIDE, DEV_WIDENING, pageHeaders, pagePolicy, REMOTE_SOURCES, REST_HEADERS, REST_POLICY, SCRIPT_HASHES, STYLE_ATTRIBUTE_HASHES } from '../src/policy.ts';
 
 /** A policy's directives by name, each with its sources, failing on what a
@@ -65,7 +66,7 @@ test('each text parses, and the page names every directive it was decided with',
   assert.deepEqual(strict.get('form-action'), ["'self'"]);
   assert.deepEqual(strict.get('frame-ancestors'), ["'none'"]);
   assert.deepEqual(strict.get('require-trusted-types-for'), ["'script'"]);
-  assert.deepEqual(strict.get('trusted-types'), [TRUSTED_TYPES_POLICIES.WORKER, TRUSTED_TYPES_POLICIES.SCRIPT]);
+  assert.deepEqual(strict.get('trusted-types'), [TRUSTED_TYPES_POLICIES.WORKER, TRUSTED_TYPES_POLICIES.SCRIPT, XLSX_WORKER_POLICY]);
   assert.equal(strict.size, 13);
 });
 

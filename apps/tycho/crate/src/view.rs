@@ -269,6 +269,8 @@ pub enum SourceKind {
     Csv,
     /// A JSON Lines file from the visitor's device.
     Jsonl,
+    /// A sheet of an XLSX file from the visitor's device.
+    Xlsx,
     /// A Parquet file on another host, read by range from its address.
     Url,
 }

@@ -161,7 +161,7 @@ impl LinkView {
                 Some(OPEN_SAMPLE),
             ),
             SourceKind::Url => ("url", None, None, None),
-            SourceKind::Parquet | SourceKind::Csv | SourceKind::Jsonl => (
+            SourceKind::Parquet | SourceKind::Csv | SourceKind::Jsonl | SourceKind::Xlsx => (
                 "device",
                 Some(file),
                 Some(

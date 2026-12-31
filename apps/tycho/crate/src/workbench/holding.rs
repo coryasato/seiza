@@ -642,6 +642,7 @@ impl Workbench {
             csv.as_ref().map(|load| match load.reading {
                 super::LoadReading::Csv { .. } => crate::holds::Copied::Csv,
                 super::LoadReading::Lines { .. } => crate::holds::Copied::Lines,
+                super::LoadReading::Sheet { .. } => crate::holds::Copied::Sheet,
             }),
             self.holding.loaded,
         );

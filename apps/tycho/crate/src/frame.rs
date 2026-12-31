@@ -1209,6 +1209,7 @@ pub fn format_word(kind: crate::view::SourceKind) -> &'static str {
         SourceKind::Sample | SourceKind::Parquet | SourceKind::Url => "Parquet",
         SourceKind::Csv => "CSV",
         SourceKind::Jsonl => "JSONL",
+        SourceKind::Xlsx => "XLSX",
     }
 }
 

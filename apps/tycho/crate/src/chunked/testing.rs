@@ -161,6 +161,18 @@ impl Host for &Fake {
     }
 }
 
+impl crate::xlsx::Parts for &Fake {
+    type Part = Vec<u8>;
+
+    async fn register_parts(&self, name: &str, parts: &[Vec<u8>]) -> Result<(), EngineError> {
+        self.register_piece(name, parts.concat()).await
+    }
+
+    fn drop_parts(&self, name: &str) -> impl Future<Output = ()> {
+        self.drop_name(name)
+    }
+}
+
 impl Holder for &Fake {
     type Piece = Vec<u8>;
 

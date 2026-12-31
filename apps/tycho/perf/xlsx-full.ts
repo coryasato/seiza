@@ -1,21 +1,13 @@
-// A large workbook read and written, two ways, tried below the app on the
-// release build (the notes, `docs/research/tycho-excel.md` at the repo
-// root). By hand; judges only that the rows are the ones they should be.
+// A large workbook written, two ways, tried below the app on the release
+// build (the notes, `docs/research/tycho-excel.md` at the repo root). By
+// hand; judges only that the sheet is the one it should be. (Reading one is
+// the app's now: `just tycho xlsx --only full`.)
 //
-// - `read`: a workbook of `data/drop/` (`just tycho xlsx-full-files`) into
-//   DuckDB's tables. By the Rust reader in a worker of its own, each piece
-//   of CSV a table as it lands (`--piece` MiB): to its first rows, to its
-//   last, and with `--second` the pass that finds formulas with no saved
-//   result, made after the rows and only where a cell came out empty. By
-//   the extension, one `CREATE TABLE … FROM read_xlsx`. The tables' digest
-//   is held to native DuckDB's over the CSV the workbook was made from (the
-//   extension's, by its count of rows alone).
 // - `write`: `--rows` of a Parquet file as a workbook in the browser's
 //   storage (or, `--routes memory`, out of DuckDB's own files). By the
 //   extension's `COPY`; by the Rust writer, a `COPY` to a CSV and that read
 //   in pieces by a worker, the workbook's bytes written as they are made.
 //   The sheet's XML is held to native's by its checksum in the zip.
-// - `stop`: the Rust reader's worker ended partway, and the rows kept.
 //
 // Each with the tab's whole memory at its most (`footprint`, macOS, the
 // browser's largest page process, in all three), DuckDB's heap, the
@@ -26,13 +18,12 @@
 // storage needs one), listed at the end. Run one at a time: another beside
 // it moves the times.
 //
-// Usage: node apps/tycho/perf/xlsx-full.ts [url] [--only read,write,stop]
-//   [--browsers chromium,firefox,webkit] [--ways rust,extension]
-//   [--files 10,50,strings] [--rows gcat,x3-10,x3-50] [--routes storage,memory]
-//   [--second] [--piece MiB] [--pkg <folder of the no-modules build>] [--port n] [--out file]
+// Usage: node apps/tycho/perf/xlsx-full.ts [url] [--browsers chromium,firefox,webkit]
+//   [--ways rust,extension] [--rows gcat,x3-10,x3-50] [--routes storage,memory]
+//   [--pkg <folder of the no-modules build>] [--port n] [--out file]
 
 import { execFile, execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -54,12 +45,8 @@ const RAW = join(import.meta.dirname, 'results/raw');
 const PKG = flag('pkg') ?? join(import.meta.dirname, 'xlsx-rust/pkg-plain');
 const BIN = join(import.meta.dirname, 'xlsx-rust/target/release/xlsx');
 const TYPES: Record<string, BrowserType> = { chromium, firefox, webkit };
-const passes = list('only', 'read,write');
 const ways = list('ways', 'rust,extension');
-const piece = Number(flag('piece') ?? 8);
 const LONG = 600_000;
-/** A full sheet's rows under its header (`data/xlsx_full.ts`). */
-const ROWS = '1048575';
 const out = flag('out') ?? join(RAW, `xlsx-full-${new Date().toISOString().replaceAll(':', '-').slice(0, 19)}.jsonl`);
 mkdirSync(RAW, { recursive: true });
 const record = (line: Record<string, unknown>) => appendFileSync(out, `${JSON.stringify({ at: new Date().toISOString(), ...line })}\n`);
@@ -109,30 +96,20 @@ onmessage = async ({ data }) => {
   try {
     wasm ??= await wasm_bindgen({ module_or_path: data.wasm });
     const held = () => wasm.memory.buffer.byteLength;
-    if (data.read) {
-      const from = performance.now();
-      const reader = new wasm_bindgen.SheetReader(new Uint8Array(await data.read.arrayBuffer()));
-      const open = performance.now() - from;
-      const bare = reader.csv(0, 0, data.width, data.piece, (piece, kinds) => postMessage({ piece, kinds }, [piece.buffer]));
-      const read = performance.now() - from;
-      const missing = data.second ? reader.missing(0) : null;
-      postMessage({ done: { open, read, bare, missing, second: performance.now() - from - read, held: held() } });
-    } else {
-      const from = performance.now();
-      const writer = new wasm_bindgen.SheetWriter('Sheet1', data.names, data.kinds, false);
-      let rows = data.csv, to, at = 0;
-      const pieces = [];
-      if (data.path) {
-        const root = await navigator.storage.getDirectory();
-        rows = await (await root.getFileHandle(data.path)).getFile();
-        to = await (await root.getFileHandle(data.to)).createSyncAccessHandle();
-      }
-      const take = (bytes) => { if (!bytes.length) return; if (to) to.write(bytes, { at }); else pieces.push(bytes); at += bytes.length; };
-      for (let from = 0; from < rows.size; from += 4 << 20) take(writer.push(new Uint8Array(await rows.slice(from, from + (4 << 20)).arrayBuffer())));
-      take(writer.finish());
-      if (to) { to.flush(); to.close(); }
-      postMessage({ done: { ms: performance.now() - from, rows: writer.rows(), size: at, held: held(), tail: pieces.length ? await new Blob(pieces).slice(-65536).arrayBuffer() : null } });
+    const from = performance.now();
+    const writer = new wasm_bindgen.SheetWriter('Sheet1', data.names, data.kinds, false);
+    let rows = data.csv, to, at = 0;
+    const pieces = [];
+    if (data.path) {
+      const root = await navigator.storage.getDirectory();
+      rows = await (await root.getFileHandle(data.path)).getFile();
+      to = await (await root.getFileHandle(data.to)).createSyncAccessHandle();
     }
+    const take = (bytes) => { if (!bytes.length) return; if (to) to.write(bytes, { at }); else pieces.push(bytes); at += bytes.length; };
+    for (let from = 0; from < rows.size; from += 4 << 20) take(writer.push(new Uint8Array(await rows.slice(from, from + (4 << 20)).arrayBuffer())));
+    take(writer.finish());
+    if (to) { to.flush(); to.close(); }
+    postMessage({ done: { ms: performance.now() - from, rows: writer.rows(), size: at, held: held(), tail: pieces.length ? await new Blob(pieces).slice(-65536).arrayBuffer() : null } });
   } catch (error) { postMessage({ failed: String(error && error.message || error) }); }
 };`;
 
@@ -182,89 +159,6 @@ const read = async (page: Page, sql: string): Promise<string> => {
 
 const s = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
 const native = await (await DuckDBInstance.create(':memory:')).connect();
-const one = async (sql: string) => String((await native.runAndReadAll(sql)).getRows()[0]![0]);
-
-/** A piece's column by the kinds it held. */
-const typeOf = (kind: string) => (({ n: 'DOUBLE', d: 'DATE', s: 'TIMESTAMP', ds: 'TIMESTAMP', sd: 'TIMESTAMP', h: 'TIME', b: 'BOOLEAN' }) as Record<string, string>)[kind] ?? 'VARCHAR';
-const digest = (from: string) => `SELECT count(*) || ' ' || coalesce(sum(hash(t)), 0) FROM ${from} t`;
-
-async function readFull(page: Page, duckdb: Worker, browser: string, way: string, name: string, stopAt: number | null): Promise<void> {
-  const file = join(DATA, `drop/full-${name}.xlsx`);
-  const [kindLetters, ...names] = readFileSync(file.replace('.xlsx', '.columns'), 'utf8').split('\n');
-  await page.setInputFiles('#xlsx-file', file);
-  await gap(page);
-  const before = await largest(browser);
-  const most = watch(browser);
-  const from = Date.now();
-  let line: Record<string, unknown>;
-  if (way === 'rust') {
-    line = await page.evaluate(
-      async ({ width, piece, stopAt, second }) => {
-        const g = globalThis as unknown as G;
-        const file = (document.getElementById('xlsx-file') as HTMLInputElement).files![0]!;
-        const typeOf = (kind: string) => (({ n: 'DOUBLE', d: 'DATE', s: 'TIMESTAMP', ds: 'TIMESTAMP', sd: 'TIMESTAMP', h: 'TIME', b: 'BOOLEAN' }) as Record<string, string>)[kind] ?? 'VARCHAR';
-        const from = performance.now();
-        let [tables, first, last, waiting, queued, bytes] = [0, 0, 0, 0, 0, 0];
-        let chain: Promise<unknown> = Promise.resolve();
-        const stopped = new Promise<null>((done) => {
-          (g as unknown as { __stopped: () => void }).__stopped = () => done(null);
-        });
-        const job = g.__module({ read: file, width, piece, second }, ({ piece, kinds }: { piece: Uint8Array; kinds: string }) => {
-          const at = tables++;
-          waiting += piece.length;
-          bytes += piece.length;
-          queued = Math.max(queued, waiting);
-          chain = chain.then(async () => {
-            const columns = kinds.split(',').map((kind, x) => `'c${x}': '${typeOf(kind)}'`).join(', ');
-            await g.__tychoBridge.registerFile(`tycho/full-${at}.csv`, new File([piece as BlobPart], 'piece.csv'));
-            await g.__tychoBridge.query(`CREATE TABLE tycho_csv.full_${at} AS FROM read_csv('tycho/full-${at}.csv', header = ${at === 0}, auto_detect = false, delim = ',', quote = '"', escape = '"', new_line = '\\n', max_line_size = 33554432, columns = {${columns}})`, 984_000 + at, { background: true });
-            await g.__tychoBridge.dropFile(`tycho/full-${at}.csv`);
-            waiting -= piece.length;
-            last = performance.now() - from;
-            first ||= last;
-          });
-          if (stopAt !== null && tables === stopAt) {
-            g.__moduleWorker!.terminate();
-            (g as unknown as { __stopped: () => void }).__stopped();
-          }
-        });
-        const answer = (await Promise.race([job, stopped])) as Record<string, number> | null;
-        await chain;
-        return { ...answer, tables, first, last, queued, bytes };
-      },
-      { width: names.length, piece: piece << 20, stopAt, second: process.argv.includes('--second') },
-    );
-  } else {
-    await page.evaluate(() => (globalThis as unknown as G).__tychoBridge.registerFile('tycho/full.xlsx', (document.getElementById('xlsx-file') as HTMLInputElement).files![0]!).then(() => {}));
-    const error = await page.evaluate(() => (globalThis as unknown as G).__tychoBridge.query("CREATE TABLE tycho_csv.full_0 AS FROM read_xlsx('tycho/full.xlsx', stop_at_empty = false)", 984_000, { background: true }).then(() => null, String));
-    line = { last: Date.now() - from, tables: 1, error: error?.split('\n')[0]?.slice(0, 200) };
-  }
-  const memory = await most();
-  const longest = await gap(page);
-  const worker = await heldIn(duckdb).catch(() => null);
-  let rows = '';
-  if (line.error) process.exitCode = 1;
-  else {
-    const tables = Array.from({ length: line.tables as number }, (_, at) => `SELECT * FROM tycho_csv.full_${at}`).join(' UNION ALL ');
-    const got = await read(page, way === 'rust' && stopAt === null ? digest(`(${tables})`) : `SELECT count(*) FROM (${tables})`);
-    if (way === 'rust' && stopAt === null) {
-      const columns = [...kindLetters!].map((letter, x) => `'c${x}': '${typeOf(letter === 'f' ? 'n' : letter)}'`).join(', ');
-      const want = await one(digest(`(FROM read_csv('${file.replace('.xlsx', '.csv')}', header = false, auto_detect = false, delim = ',', quote = '"', escape = '"', new_line = '\\n', columns = {${columns}}))`));
-      rows = got === want ? `${got.split(' ')[0]} rows, every one the source's` : `ROWS DIFFER: ${got} for ${want}`;
-      if (got !== want) process.exitCode = 1;
-    } else if (stopAt !== null) rows = `${got} rows kept`;
-    else {
-      rows = got === ROWS ? `${got} rows, by their count alone` : `ROWS MISSING: ${got} of ${ROWS}`;
-      if (got !== ROWS) process.exitCode = 1;
-    }
-  }
-  const ms = (key: string) => s(line[key] as number);
-  const mib = (value: unknown) => `${((value as number) / 2 ** 20).toFixed(0)} MiB`;
-  console.log(
-    `${browser}, full-${name}, ${way}${stopAt === null ? '' : `, stopped at piece ${stopAt}`}: ${line.error ? `ERROR ${String(line.error)} after ${ms('last')}` : `${line.first ? `first rows ${ms('first')}, ` : ''}last ${ms('last')}`}${line.read ? `, the sheet read by ${ms('read')} (opened ${ms('open')})${process.argv.includes('--second') ? `, its second pass ${ms('second')} more` : ''}` : ''}; ${rows}; the tab ${before.toFixed(0)} MiB before, ${memory.toFixed(0)} at most, DuckDB's heap ${worker ? mib(worker.heap) : '?'}${line.held ? `, the module ${mib(line.held)}, waiting ${mib(line.queued)}` : ''}; longest pause ${longest.toFixed(0)} ms`,
-  );
-  record({ pass: 'read', browser, way, file: name, piece, stopAt, ...line, before, memory, longest, heap: worker?.heap, rows });
-}
 
 const TEN = ['spkid', 'full_name', 'class', 'neo', 'H', 'diameter', 'a', 'first_obs', 'last_obs', 'n_obs_used'];
 const SOURCES: Record<string, { file: string; select: string }> = {
@@ -395,12 +289,7 @@ async function each(browser: string, job: (page: Page, duckdb: Worker) => Promis
 }
 try {
   for (const browser of list('browsers', 'chromium,firefox,webkit')) {
-    if (passes.includes('read') || passes.includes('stop')) for (const name of list('files', '10')) {
-      if (!existsSync(join(DATA, `drop/full-${name}.xlsx`))) throw new Error(`data/drop/full-${name}.xlsx isn't there: just tycho xlsx-full-files`);
-      if (passes.includes('read')) for (const way of ways) await each(browser, (page, duckdb) => readFull(page, duckdb, browser, way, name, null));
-      if (passes.includes('stop')) await each(browser, (page, duckdb) => readFull(page, duckdb, browser, 'rust', name, 3));
-    }
-    if (passes.includes('write')) for (const name of list('rows', 'gcat')) for (const way of ways) for (const route of list('routes', 'storage')) await each(browser, (page, duckdb) => writeFull(page, duckdb, browser, way, name, route));
+    for (const name of list('rows', 'gcat')) for (const way of ways) for (const route of list('routes', 'storage')) await each(browser, (page, duckdb) => writeFull(page, duckdb, browser, way, name, route));
   }
 } finally {
   proxy.close();

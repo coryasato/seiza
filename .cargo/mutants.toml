@@ -28,6 +28,28 @@ exclude_re = [
     # The same: `just tycho remote --only signed` holds it, whose link
     # expires before its footer's read and is said with the host's 403.
     'sources\.rs:.* replace web::ReadCounter::refused_status -> Option<u16> with ',
+    # The same, and neither would build there: an `AbortSignal` and a promise
+    # have no default.
+    'sources\.rs:.* replace web::(GiveUp::signal|open_workbook) -> ',
+    # The same, a load's hosts by the kind of file: `just tycho xlsx`, `read`,
+    # and `jsonl` load a sheet, a plain file, and a gzipped one through each,
+    # to their last rows, their percent, and their ends.
+    'chunked\.rs:.* replace web::<impl (Host for Browser|xlsx::Parts for Direct)>::',
+    'chunked\.rs:.* replace web::Browser::(sheet|direct) -> ',
+    # The same: `just tycho xlsx --only load` opens another file mid-load,
+    # and fails on a worker left running.
+    'chunked\.rs:.* replace web::Stop::(reads|stop) with ',
+    # The same, the page's half of a workbook: `just tycho xlsx` opens every
+    # test workbook through it, holds each cell drawn to the file's, and fails
+    # on a worker left running (`--only held`, one given up as it's listed).
+    'crate/src/xlsx\.rs:.* replace web::',
+    'crate/src/xlsx\.rs:.* in web::Book::end$',
+    # The reader's calls, built for its own wasm alone: the same check.
+    'tycho/xlsx/src/lib\.rs:.* replace web::',
+    # An exponent of 0 is among those written in full, two lines up.
+    'xlsx/src/cells\.rs:92:32: replace < with <= in write_number$',
+    # Day 60 has been answered already, at the function's start.
+    'xlsx/src/cells\.rs:250:33: replace < with <= in calendar$',
     # Built for the wasm alone, the engine's half of an open: every check
     # that opens a Parquet file registers it, then reads it.
     'dataset\.rs:.* replace register -> Result<Probed, Unopened> with ',
@@ -91,5 +113,5 @@ exclude_re = [
     'written\.rs:711:25: replace match guard !period\.takes\(column\) with false in made_one$',
     # The bytes of a group are shifted to places of their own, so no bit is
     # set twice.
-    'written/address\.rs:193:19: replace \| with \^ in base64url$',
+    'written/address\.rs:196:19: replace \| with \^ in base64url$',
 ]

@@ -1373,6 +1373,15 @@ fn planned(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                 if source.kind == SourceKind::Jsonl {
                     return Err(refuse(read_jsonl_refused(&source.name), false));
                 }
+                if source.kind == SourceKind::Xlsx {
+                    return Err(refuse(
+                        format!(
+                            "read can't correct how an XLSX file is read yet, and {} is one: how it was read is shown under its name.",
+                            said(&source.name)
+                        ),
+                        false,
+                    ));
+                }
                 if source.kind != SourceKind::Csv {
                     return Err(refuse(
                         format!(

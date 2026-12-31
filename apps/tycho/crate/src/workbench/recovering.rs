@@ -1287,6 +1287,11 @@ impl Workbench {
                     let read = read_again(&this, engine, file, open, read, shown, cx).await;
                     let _ = this.update(cx, |this, cx| this.csv_reread(open, read, cx));
                 }
+                (opening::ReadAs::Sheet(sheet), Some(file)) => {
+                    let read = ReadAs::Sheet(sheet.clone());
+                    let read = read_again(&this, engine, file, open, read, shown, cx).await;
+                    let _ = this.update(cx, |this, cx| this.csv_reread(open, read, cx));
+                }
                 // A URL is a Parquet file's.
                 (_, None) => {}
             }
@@ -2470,6 +2475,9 @@ impl Reread {
 enum ReadAs {
     Csv(Corrections),
     Lines(Box<crate::jsonl::Reading>),
+    /// A workbook's sheet: its cells say what they are, so the same file
+    /// reads the same, and nothing is fixed.
+    Sheet(String),
 }
 
 /// Why a read again made no rows: the file changed (a JSON Lines file's
@@ -2525,14 +2533,21 @@ async fn read_again(
         });
         cx.notify();
     });
-    let host = Browser::of(engine, file, stop.clone()).await;
     let again = Again {
         open,
-        stop,
+        stop: stop.clone(),
         halt,
         began,
     };
+    if let ReadAs::Sheet(sheet) = read {
+        let started = super::opening::start_sheet(&engine, file, stop, None, open, &sheet);
+        crate::targets::gate("open-file:sent");
+        let (host, started) = started.await.map_err(|error| error.to_string())?;
+        return Ok(again.read(this, host, started, cx).await?);
+    }
+    let host = Browser::of(engine, file, stop).await;
     let read = match read {
+        ReadAs::Sheet(_) => unreachable!("read above"),
         ReadAs::Csv(corrections) => {
             let started = crate::csv::start(&host, open, name, corrections);
             crate::targets::gate("open-file:sent");
@@ -2585,11 +2600,15 @@ impl Again {
         let mut early = None;
         let mut halted = false;
         let mut widened = Vec::new();
-        let csv = !R::LINES;
         let (mut read, mut made, mut slowest_ms) = (0.0, 0, 0.0_f64);
         loop {
             match ingest.next().await {
                 Some(Ok(chunk)) => {
+                    // A sheet's types are its cells', known once its first
+                    // rows are read.
+                    if chunks.is_empty() && !R::CSV {
+                        columns = ingest.columns();
+                    }
                     for widening in &chunk.widened {
                         if let Some(column) = columns
                             .iter_mut()
@@ -2599,7 +2618,7 @@ impl Again {
                                 &mut column.data_type,
                                 widening.data_type.clone(),
                             );
-                            if csv {
+                            if R::CSV {
                                 widened.push(crate::read::Widened {
                                     column: widening.column.clone(),
                                     was,

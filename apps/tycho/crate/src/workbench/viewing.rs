@@ -402,12 +402,20 @@ impl Workbench {
                 let file = match load.reading {
                     super::LoadReading::Csv { .. } => "CSV",
                     super::LoadReading::Lines { .. } => "JSONL file",
+                    super::LoadReading::Sheet { .. } => "sheet",
                 };
                 return Err(format!(
                     "Tycho read only part of this {file}, so SQL over the whole file wouldn't give the view's rows."
                 ));
             }
+            // The Parquet file it names isn't written yet
+            // (`docs/DECISIONS.md`, "Scope", 2026-12-30, "\"Copy as SQL\" on a
+            // workbook…").
+            Some(load) if matches!(load.reading, super::LoadReading::Sheet { .. }) => {
+                return Err("Tycho can't copy an XLSX file's view as SQL yet.".into());
+            }
             Some(load) => match &load.reading {
+                super::LoadReading::Sheet { .. } => FileRead::Parquet,
                 super::LoadReading::Csv { reading, .. } => FileRead::Csv {
                     read: reading.copied(own.columns()),
                     unzipped: load.unzipped,

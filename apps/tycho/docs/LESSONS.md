@@ -2944,3 +2944,17 @@ Results: no results note (Tycho records no measurements); the tables are in [the
 **Surprises:**
 - **Carrying out one effect can bring the next event.** Closing the old file asks things of DuckDB, and one of those answers may be the first word that it stopped, heard with the new file's registration still to be sent. The effects wait in one queue and the events don't, so what a new event asks for comes after what was already asked, the give-up included.
 - **Writing the holder trimmed the machine.** One effect had nothing left to carry out and another a number nobody read, which neither the cases nor the model could say: both only check what comes out, not whether anyone needs it.
+
+## Excel files, part D: the reading (M46)
+
+### The first session: the module and the load (2026-12-30)
+
+**Surprises:**
+- **DuckDB's stop closed every workbook, in words that blamed the file.** "types.xlsx has changed since it was opened": the recovery compares the columns before with those a read starts with, and a sheet's types are unknown until its first rows are in. No native test had it, since the recovery's machine is fed the answer; the page's check had it on its first run.
+- **Every sheet read whole was called damaged.** `calamine`'s cell reader, asked once more after its last cell, reads on and answers an error. The tests passed, because each row was right; they now hold how the read ended too.
+- **A check that skipped a cell the table hadn't drawn passed with a quarter of them unread.** Its count of cells, put in as an afterthought, was the only thing that said so. A cell not drawn is a miss now, and the window is wide enough for them all.
+- **Waiting for DuckDB can wait for itself.** One row larger than the room allowed left the module waiting for DuckDB, and DuckDB for the rest of the row. The load says when it is the one waiting.
+- **A zip that lies about its strings is stopped by nothing the zip says.** The size in its directory is checked first, and what holds after it is the module's own most memory.
+- **The review's ten were mostly formats no test workbook has.** Ours were written by one hand and saved by three programs, all of them in English: none had a date whose format is a bare number, as Japanese Excel writes one, or a main part by another name. And one limit was taken from its name: DuckDB's longest line is 2,000,000 bytes, not 2 MiB.
+- **A mutant can fill the laptop's memory.** `cargo mutants` limits time alone, and a loop made endless fills a list for its whole 20 seconds, three at once. The tests end themselves at 1 GiB now. On a laptop already short, what stops a run is its first build: each go after a stop builds the crate whole again before it tests anything, so eleven of twelve goes tested nothing.
+- **The mutants' gaps were in what a load does beside its rows.** The rows were held to 69,164 cells by hand, and nothing asked how long a chunk took, when the tables are checkpointed, what a load dropped midway gives back, or whether a kind seen in two pieces is still that kind. A check of the answer says nothing of the way there.

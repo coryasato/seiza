@@ -31,6 +31,10 @@
 //! being made. Where such a file ends is known only once it's met
 //! ([`Host::ending`]), and how it ended with it: whole, or cut by its
 //! damage ([`Cut`]), the whole records before it kept.
+//!
+//! A sheet of a workbook goes through it too (`crate::xlsx`): its host hands
+//! over the CSV its own reader writes, and its reader types each chunk by what
+//! its cells were.
 
 use std::future::Future;
 use std::ops::Range;
@@ -78,6 +82,10 @@ pub const NUMBER_COLUMN: &str = "__tycho_row";
 /// DuckDB's own row number, which a column of that name hides.
 const ROWID: &str = "rowid";
 
+/// The column a sheet's chunk tables hold each row's errors in, as text
+/// (`crate::xlsx`), as [`OwnNames::with_errors`] names it.
+pub const ERRORS_COLUMN: &str = "__tycho_errors";
+
 /// The names the chunk tables' SQL gives its own columns beside the file's, each one
 /// no column of the file's is named, as DuckDB matches names
 /// (`seiza_duckdb::sql::same_name`): beside a column named alike, DuckDB
@@ -93,6 +101,8 @@ pub struct OwnNames {
     /// A page read across chunks: each row's chunk, and its row there.
     part: String,
     at: String,
+    /// A sheet's rows' errors, apart from its columns.
+    errors: Option<String>,
 }
 
 impl OwnNames {
@@ -107,7 +117,27 @@ impl OwnNames {
             row,
             part: free("tycho_part"),
             at: free("tycho_row"),
+            errors: None,
         }
+    }
+
+    /// The same for a sheet's tables, which hold its errors beside its
+    /// columns.
+    pub fn with_errors(columns: &[ColumnInfo]) -> Self {
+        Self {
+            errors: Some(free_name(ERRORS_COLUMN, columns)),
+            ..Self::of(columns)
+        }
+    }
+
+    /// The name of the errors' column, where the tables have one.
+    pub fn errors(&self) -> Option<&str> {
+        self.errors.as_deref()
+    }
+
+    /// The tables' own columns, which no page shows.
+    fn beside(&self) -> impl Iterator<Item = &str> {
+        self.number().into_iter().chain(self.errors())
     }
 
     /// The name of the row number a chunk table is made with, if its
@@ -120,7 +150,9 @@ impl OwnNames {
     /// `rowid` among them where rows are paged by it: a column added later
     /// under one would hide it.
     pub fn names(&self) -> impl Iterator<Item = &str> {
-        [self.row.as_str(), self.part.as_str(), self.at.as_str()].into_iter()
+        [self.row.as_str(), self.part.as_str(), self.at.as_str()]
+            .into_iter()
+            .chain(self.errors())
     }
 }
 
@@ -193,11 +225,10 @@ pub struct Chunks {
     /// there (text, for a CSV's): earlier chunks still hold the type they
     /// were read with, so every read casts them.
     widened: Vec<(String, String)>,
-    /// Columns of numbers widened to text whose NaN and infinities the
-    /// file wrote as words, each with the rows before it widened: those
-    /// tables' values are cast to the words, not to DuckDB's text of them
-    /// (`crate::jsonl::spelled_sql`).
-    spelled: Vec<(String, u64)>,
+    /// Widened columns whose earlier tables' values a cast alone would read
+    /// otherwise than the file has them, each with how they're read and the
+    /// rows before it widened.
+    respelled: Vec<(String, Respell, u64)>,
     /// A JSON Lines file's columns found after its first chunk, in order,
     /// each with its type: every table made from then on holds them, the
     /// earlier ones read them as NULL (`crate::jsonl::late`).
@@ -223,7 +254,7 @@ impl Chunks {
             tables: Vec::new(),
             rows: 0,
             widened: Vec::new(),
-            spelled: Vec::new(),
+            respelled: Vec::new(),
             late: Vec::new(),
             shown: 0,
             names,
@@ -312,7 +343,7 @@ impl Chunks {
     /// `CREATE TABLE … AS` keeps insertion order, and DuckDB-Wasm runs one
     /// thread.
     pub fn page_sql(&self, rows: Range<u64>) -> String {
-        let OwnNames { row, part, at } = &self.names;
+        let OwnNames { row, part, at, .. } = &self.names;
         let first = self
             .tables
             .partition_point(|(_, start, count, _)| start + count <= rows.start);
@@ -361,15 +392,15 @@ impl Chunks {
 
 impl Chunks {
     /// The file's columns as every read of a table holding `held` late
-    /// columns, its first row the file's `start`, writes them: without the row number a file with its own
-    /// `rowid` adds, the widened columns cast to the type they hold now,
+    /// columns, its first row the file's `start`, writes them: without the
+    /// tables' own (the row number a file with its own `rowid` adds, a
+    /// sheet's errors), the widened columns cast to the type they hold now,
     /// the late columns a page doesn't read yet left out, and those it
     /// reads that the table doesn't hold as NULLs of their type, last.
     fn projection(&self, held: usize, start: u64) -> String {
         let shown = &self.late[..self.shown];
         let hidden = &self.late[self.shown.min(held)..held];
-        let mut excluded: Vec<String> =
-            self.names.number().map(str::to_owned).into_iter().collect();
+        let mut excluded: Vec<String> = self.names.beside().map(str::to_owned).collect();
         excluded.extend(hidden.iter().map(|column| quote_identifier(&column.name)));
         let mut projection = "*".to_owned();
         if !excluded.is_empty() {
@@ -385,18 +416,24 @@ impl Chunks {
             .iter()
             .filter(|(column, _)| read(column))
             .map(|(column, data_type)| {
-                let spelled = self
-                    .spelled
+                // The last one: a column with nothing in it yet takes a
+                // type first, and may turn to text after.
+                let respell = self
+                    .respelled
                     .iter()
-                    .any(|(name, until)| name == column && start < *until);
+                    .rfind(|(name, _, until)| name == column && start < *until)
+                    .map(|(_, respell, _)| *respell);
                 let column = quote_identifier(column);
                 let cast = format!("CAST({column} AS {data_type})");
-                let cast = if spelled {
-                    crate::jsonl::spelled_sql(&cast)
-                } else {
-                    cast
+                let read = match (respell, self.names.errors()) {
+                    (Some(Respell::Words), _) => crate::jsonl::spelled_sql(&cast),
+                    (Some(Respell::Empty), _) => format!("CAST(NULL AS {data_type})"),
+                    (Some(Respell::Cells(field)), Some(errors)) => {
+                        crate::xlsx::cell_text_sql(&column, field, errors)
+                    }
+                    (Some(Respell::Cells(_)) | None, _) => cast,
                 };
-                format!("{cast} AS {column}")
+                format!("{read} AS {column}")
             })
             .collect();
         if !casts.is_empty() {
@@ -502,9 +539,23 @@ pub struct Widening {
     pub column: String,
     pub data_type: String,
     pub why: crate::read::Why,
-    /// A JSON Lines file's column of numbers widened to text, whose NaN
-    /// and infinities the file wrote as words ([`Chunks::spelled`]).
-    pub words: bool,
+    /// How the rows before it are read where a cast alone wouldn't do.
+    pub respell: Option<Respell>,
+}
+
+/// How a widened column's earlier rows are read, where a cast to the type it
+/// holds now would read them otherwise than the file has them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Respell {
+    /// A JSON Lines file's numbers turned to text, whose NaN and infinities
+    /// the file wrote as words (`crate::jsonl::spelled_sql`).
+    Words,
+    /// A sheet's cells turned to text, `0` the column's field: each as its
+    /// cell would be in a column of text, its errors' text among them
+    /// (`crate::xlsx::cell_text_sql`).
+    Cells(usize),
+    /// Nothing but errors: the column held no value before it.
+    Empty,
 }
 
 /// A chunk that's now a table.
@@ -540,8 +591,9 @@ impl Chunks {
         if !self.tables.is_empty() {
             for widened in &chunk.widened {
                 self.widen_to(&widened.column, &widened.data_type);
-                if widened.words {
-                    self.spelled.push((widened.column.clone(), self.rows));
+                if let Some(respell) = widened.respell {
+                    let respelled = (widened.column.clone(), respell, self.rows);
+                    self.respelled.push(respelled);
                 }
             }
         }
@@ -566,13 +618,27 @@ pub enum Ended {
     Cut(Cut),
 }
 
-/// What ended a compressed file's bytes before its end: the whole records
+impl Ended {
+    pub fn is_cut(self) -> bool {
+        matches!(self, Self::Cut(_))
+    }
+
+    /// Whether the file ends so however often it's read: it's its own bytes
+    /// that end, not what reads them (a sheet's worker the browser ended).
+    pub fn repeats(self) -> bool {
+        self != Self::Cut(Cut::Sheet(crate::xlsx::Refused::Gone))
+    }
+}
+
+/// What ended a compressed file's bytes, or a sheet's, before its end: the whole records
 /// before it are kept, and one it cuts through never reaches DuckDB.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cut {
     Damaged(Damage),
     /// More than [`crate::limits::MAX_COPIED_BYTES`], unzipped.
     TooLarge,
+    /// A sheet of a workbook, damaged partway or its reader gone.
+    Sheet(crate::xlsx::Refused),
 }
 
 impl Cut {
@@ -598,6 +664,7 @@ impl Cut {
                 "the file unzips to more than {}, the most Tycho loads. The rows before it are shown.",
                 crate::limits::max_copied()
             ),
+            Self::Sheet(why) => crate::xlsx::stopped_words(why).to_owned(),
         };
         format!("{STOPPED}{}: {why}", crate::dataset::format_count(rows))
     }
@@ -613,6 +680,7 @@ impl Cut {
                 "{name} goes on with bytes that aren't gzip before the end of its first row."
             ),
             Self::TooLarge => unending_refusal(name, "a row"),
+            Self::Sheet(why) => why.words(name),
         }
     }
 }
@@ -953,6 +1021,11 @@ pub trait Reader {
     /// The file's columns as its chunk tables hold them now.
     fn columns(&self) -> Vec<ColumnInfo>;
 
+    /// The names its chunk tables give columns of their own.
+    fn own_names(&self) -> OwnNames {
+        OwnNames::of(&self.columns())
+    }
+
     /// Copies `chunk` into its table, sent again as a column widens (a
     /// failed `CREATE TABLE` leaves nothing behind). Its error is the
     /// load's, in words.
@@ -1059,7 +1132,7 @@ impl<H: Host, R: Reader> Ingest<H, R> {
     /// The load of open `open` from its `first` chunk on, its tables'
     /// own names given by the reader's columns.
     pub fn new(host: H, reader: R, open: u64, first: First) -> Self {
-        let names = OwnNames::of(&reader.columns());
+        let names = reader.own_names();
         Self {
             host,
             reader,
@@ -1114,7 +1187,8 @@ impl<H: Host, R: Reader> Ingest<H, R> {
     }
 
     /// How the file ended, once every record before its end is in: a load
-    /// that met it ends there, and so, however often it's read. None of one
+    /// that met it ends there, and so, however often it's read
+    /// ([`Ended::repeats`] but for one end). None of one
     /// that stopped before then (at its limit), its end met or not, and
     /// of one whose rows were lost as it ended.
     pub fn met_end(&self) -> Option<Ended> {
@@ -1124,7 +1198,10 @@ impl<H: Host, R: Reader> Ingest<H, R> {
 
     /// Why the load ended early, [`Ingest::next`] having answered `error`.
     pub fn early(&self, error: &EngineError) -> Early {
-        if matches!(self.met_end(), Some(Ended::Cut(_))) {
+        if self
+            .met_end()
+            .is_some_and(|met| met.is_cut() && met.repeats())
+        {
             Early::Cut
         } else if self.full || out_of_memory(&error.to_string()) {
             Early::Full
@@ -1355,13 +1432,14 @@ pub use web::{Browser, Stop};
 
 #[cfg(target_family = "wasm")]
 mod web {
-    use std::cell::Cell;
-    use std::rc::Rc;
+    use std::cell::{Cell, RefCell};
+    use std::rc::{Rc, Weak};
 
     use wasm_bindgen::JsValue;
     use wasm_bindgen_futures::JsFuture;
 
     use super::*;
+    use crate::xlsx::{self, Book};
     use seiza_duckdb::{Engine, FileSource, RequestId};
 
     /// Stops an ingest: its next query isn't sent, and the one DuckDB is
@@ -1372,11 +1450,22 @@ mod web {
     pub struct Stop {
         stopped: Rc<Cell<bool>>,
         current: Rc<Cell<Option<RequestId>>>,
+        /// The worker a sheet is read in, ended with it: the load may be
+        /// waiting on its next rows.
+        book: Rc<RefCell<Weak<Book>>>,
     }
 
     impl Stop {
+        /// The load reads a sheet of `book`.
+        fn reads(&self, book: &Rc<Book>) {
+            *self.book.borrow_mut() = Rc::downgrade(book);
+        }
+
         pub fn stop(&self, engine: &Engine) {
             self.stopped.set(true);
+            if let Some(book) = self.book.borrow().upgrade() {
+                book.end();
+            }
             if let Some(request) = self.current.take() {
                 engine.cancel(request);
             }
@@ -1395,11 +1484,13 @@ mod web {
         }
     }
 
-    /// The web build's host: the visitor's file as it is, or unzipped.
+    /// The web build's host: the visitor's file as it is, unzipped, or a
+    /// sheet of it as its reader hands it over.
     #[derive(Clone)]
     pub enum Browser {
         Plain(Direct),
         Zipped(Zipped<Direct>),
+        Sheet(xlsx::Rows<Direct, Rc<Book>>),
     }
 
     impl Browser {
@@ -1416,10 +1507,19 @@ mod web {
             }
         }
 
+        /// The host of a sheet of `file`, read by `book`.
+        pub fn sheet(engine: Engine, file: web_sys::File, stop: Stop, book: Book) -> Self {
+            let book = Rc::new(book);
+            stop.reads(&book);
+            let direct = Direct { engine, file, stop };
+            Self::Sheet(xlsx::Rows::new(direct, book))
+        }
+
         fn direct(&self) -> &Direct {
             match self {
                 Self::Plain(direct) => direct,
                 Self::Zipped(zipped) => zipped.inner(),
+                Self::Sheet(rows) => rows.inner(),
             }
         }
     }
@@ -1433,6 +1533,7 @@ mod web {
             match self {
                 Self::Plain(direct) => direct.spent(at),
                 Self::Zipped(zipped) => zipped.spent(at),
+                Self::Sheet(rows) => rows.spent(at),
             }
         }
 
@@ -1440,6 +1541,7 @@ mod web {
             match self {
                 Self::Plain(direct) => direct.ending(),
                 Self::Zipped(zipped) => zipped.ending(),
+                Self::Sheet(rows) => rows.ending(),
             }
         }
 
@@ -1455,6 +1557,7 @@ mod web {
             match self {
                 Self::Plain(direct) => direct.most(),
                 Self::Zipped(zipped) => zipped.most(),
+                Self::Sheet(rows) => rows.most(),
             }
         }
 
@@ -1462,6 +1565,7 @@ mod web {
             match self {
                 Self::Plain(direct) => direct.reach(to).await,
                 Self::Zipped(zipped) => zipped.reach(to).await,
+                Self::Sheet(rows) => rows.reach(to).await,
             }
         }
 
@@ -1469,6 +1573,7 @@ mod web {
             match self {
                 Self::Plain(direct) => direct.read(start, end).await,
                 Self::Zipped(zipped) => zipped.read(start, end).await,
+                Self::Sheet(rows) => rows.read(start, end).await,
             }
         }
 
@@ -1476,6 +1581,7 @@ mod web {
             match self {
                 Self::Plain(direct) => direct.register(name, start, end).await,
                 Self::Zipped(zipped) => zipped.register(name, start, end).await,
+                Self::Sheet(rows) => rows.register(name, start, end).await,
             }
         }
 
@@ -1483,6 +1589,7 @@ mod web {
             match self {
                 Self::Plain(direct) => direct.unregister(name).await,
                 Self::Zipped(zipped) => zipped.unregister(name).await,
+                Self::Sheet(rows) => rows.unregister(name).await,
             }
         }
 
@@ -1490,6 +1597,7 @@ mod web {
             match self {
                 Self::Plain(direct) => direct.let_go(at),
                 Self::Zipped(zipped) => zipped.let_go(at),
+                Self::Sheet(rows) => rows.let_go(at),
             }
         }
 
@@ -1497,6 +1605,7 @@ mod web {
             match self {
                 Self::Plain(direct) => direct.unzipped(),
                 Self::Zipped(zipped) => zipped.unzipped(),
+                Self::Sheet(rows) => rows.unzipped(),
             }
         }
 
@@ -1551,6 +1660,26 @@ mod web {
         fn drop_name(&self, name: &str) -> impl Future<Output = ()> {
             let dropped = self.engine.drop_file(name);
             async move { drop(dropped.await) }
+        }
+    }
+
+    impl xlsx::Parts for Direct {
+        type Part = js_sys::Uint8Array;
+
+        async fn register_parts(
+            &self,
+            name: &str,
+            parts: &[js_sys::Uint8Array],
+        ) -> Result<(), EngineError> {
+            self.stop.check()?;
+            let parts: js_sys::Array = parts.iter().collect();
+            let file = web_sys::File::new_with_u8_array_sequence(&parts, name)
+                .map_err(|_| EngineError::Engine(NOT_HELD.into()))?;
+            self.register_piece(name, file).await
+        }
+
+        fn drop_parts(&self, name: &str) -> impl Future<Output = ()> {
+            self.drop_name(name)
         }
     }
 

@@ -25,15 +25,16 @@
 //!   the host here, in its words.
 //! - **Asking:** an address's footer is asked of the ledger of what a remote
 //!   read is allowed (`crate::consent`), and past its line, of the visitor.
-//! - **Reading:** DuckDB reads the footer and the metadata, or a CSV's or a
-//!   JSON Lines file's first chunk. An address's has one [`Deadline`], from
+//! - **Reading:** DuckDB reads the footer and the metadata, or a CSV's, a
+//!   JSON Lines file's, or a sheet's first chunk. An address's has one [`Deadline`], from
 //!   its registration's answer, its clock stopped while the visitor is asked.
 //! - **Open:** handed over.
 //! - **Failed:** the first screen says why.
 //!
 //! **A choice that hasn't taken that file's place yet** ([`Beside`]): a
-//! dropped or picked file being sniffed, or an address asked of its host
-//! over a file shown. There is one, the newest; until it is taken, nothing
+//! dropped or picked file being sniffed, a workbook among them whose sheets
+//! are being listed (what reads it fetched first, where it never was), or an
+//! address asked of its host over a file shown. There is one, the newest; until it is taken, nothing
 //! open or opening is touched, and one that ends here leaves it so. A step
 //! that can take seconds or fail before the file shown gives way is one more
 //! of these, never a state of the page's file.
@@ -52,8 +53,11 @@
 //!   answer that comes later changes nothing.
 //! - **The newest choice wins.** A file chosen gives up the one being
 //!   sniffed, or the address being asked; an address asked, or the sample
-//!   pressed, the same. A file the sniff refuses stops nothing, the sample's
-//!   download included.
+//!   pressed, the same. A file the sniff refuses, or a workbook that can't
+//!   be opened, stops nothing, the sample's download included.
+//! - **A workbook opens once its sheets are listed** ([`Effect::List`]), at the
+//!   sheet the listing says: no word of it reaches DuckDB before, so it
+//!   waits for no engine, and asks of an export only then.
 //! - **What was open closes as an open begins** ([`Effect::Replace`]), and
 //!   once more as a held one starts: whatever was asked meanwhile goes.
 //! - **An address's name in DuckDB is the open's until the file is shown,**
@@ -107,6 +111,8 @@ pub enum ReadAs {
     Parquet,
     Csv(Corrections),
     JsonLines,
+    /// A workbook's sheet, by its name.
+    Sheet(String),
 }
 
 /// A file to open.
@@ -240,6 +246,11 @@ pub enum Event {
         told: Result<Kind, String>,
         corrections: Corrections,
     },
+    /// A workbook's sheets listed: the one it opens at, or why it doesn't.
+    Listed {
+        open: u64,
+        told: Result<String, crate::xlsx::Refused>,
+    },
     /// The sample's row pressed.
     Sample {
         at: f64,
@@ -290,7 +301,8 @@ pub enum Event {
         open: u64,
         answer: Result<(), Failure>,
     },
-    /// Cancel, or the × of an address being asked of its host.
+    /// Cancel, or the × of an address being asked of its host or of a
+    /// workbook being listed.
     Cancel,
     /// The visitor closes the file.
     CloseFile,
@@ -312,6 +324,11 @@ pub enum Event {
 pub enum Effect {
     /// Read the file's first and last bytes ([`Event::Sniffed`]).
     Sniff {
+        open: u64,
+    },
+    /// Open the workbook in what reads one, and list its sheets
+    /// ([`Event::Listed`]).
+    List {
         open: u64,
     },
     /// Download the sample ([`Event::Downloaded`]).
@@ -576,6 +593,17 @@ pub enum Beside {
         from: Origin,
         at: f64,
     },
+    /// A workbook, its sheets being listed: the same file, sniffed. That
+    /// takes seconds, the open file in use meanwhile: `asks`, whether an
+    /// export running once they're listed is one nothing asked about yet.
+    Listing {
+        number: Open,
+        name: String,
+        more: u32,
+        from: Origin,
+        at: f64,
+        asks: bool,
+    },
     /// An address, its host asked over the file shown, pressed in an ask of
     /// `command`'s.
     Probing { job: Box<Job>, command: u32 },
@@ -633,14 +661,28 @@ impl Machine {
         )
     }
 
-    /// The line over the file shown while an address is asked of its host.
-    pub fn probing_line(&self) -> Option<String> {
-        let (Some(Beside::Probing { job, .. }), State::Open { name }) = (&self.beside, &self.state)
-        else {
+    /// The line over the file shown while an address is asked of its host,
+    /// or a workbook's sheets are listed.
+    pub fn beside_line(&self) -> Option<String> {
+        let State::Open { name: open } = &self.state else {
             return None;
         };
-        let host = job.address()?.host();
-        Some(remote::probing(&job.what.name, &host, name))
+        match self.beside.as_ref()? {
+            Beside::Sniffing { .. } => None,
+            Beside::Listing { name, .. } => Some(crate::xlsx::listing(name, open)),
+            Beside::Probing { job, .. } => {
+                let host = job.address()?.host();
+                Some(remote::probing(&job.what.name, &host, open))
+            }
+        }
+    }
+
+    /// The workbook whose sheets are being listed.
+    pub fn listing(&self) -> Option<&str> {
+        match self.beside.as_ref()? {
+            Beside::Listing { name, .. } => Some(name),
+            Beside::Sniffing { .. } | Beside::Probing { .. } => None,
+        }
     }
 
     /// A number for what isn't an open: the tables a kept file is read
@@ -698,6 +740,7 @@ impl Machine {
                 told,
                 corrections,
             } => self.sniffed(open, told, corrections, facts, &mut out),
+            Event::Listed { open, told } => self.listed(open, told, facts, &mut out),
             Event::Sample { at } => self.sample(at, &mut out),
             Event::Downloaded { open, got } => self.downloaded(open, got, facts, &mut out),
             Event::Address {
@@ -768,10 +811,12 @@ impl Machine {
     /// The choice beside the page's file, given up.
     fn let_go_beside(&mut self, out: &mut Out) {
         match self.beside.take() {
-            Some(Beside::Sniffing { number, .. }) => out.push(Effect::GiveUp {
-                open: number.get(),
-                name: None,
-            }),
+            Some(Beside::Sniffing { number, .. } | Beside::Listing { number, .. }) => {
+                out.push(Effect::GiveUp {
+                    open: number.get(),
+                    name: None,
+                });
+            }
             Some(Beside::Probing { job, .. }) => out.push(Effect::GiveUp {
                 open: job.open(),
                 name: job.dropped(),
@@ -781,7 +826,8 @@ impl Machine {
     }
 
     /// An address asked of its host over the file shown is given up with
-    /// it. A file being sniffed isn't: it opens in whatever is there.
+    /// it. A file being sniffed, or listed, isn't: it opens in whatever is
+    /// there.
     fn let_go_probe(&mut self, out: &mut Out) {
         if matches!(self.beside, Some(Beside::Probing { .. })) {
             self.let_go_beside(out);
@@ -846,16 +892,88 @@ impl Machine {
         else {
             return;
         };
-        let read = match read_as(&name, size, told, corrections) {
-            Ok(read) => read,
+        match read_as(&name, size, told, corrections) {
+            Ok(Told::As(read)) => {
+                let asks = from == Origin::Drop;
+                self.take_place(number, name, read, more, from, at, asks, facts, out);
+            }
+            Ok(Told::Workbook) => {
+                self.beside = Some(Beside::Listing {
+                    number,
+                    name,
+                    more,
+                    from,
+                    at,
+                    // The page asked before its dialog of one running then.
+                    asks: from == Origin::Drop || !facts.exporting,
+                });
+                out.push(Effect::List { open });
+            }
             Err(text) => {
                 out.push(Effect::GiveUp { open, name: None });
                 out.push(Effect::Notice { text, error: true });
-                return;
             }
+        }
+    }
+
+    fn listed(
+        &mut self,
+        open: u64,
+        told: Result<String, crate::xlsx::Refused>,
+        facts: &Facts,
+        out: &mut Out,
+    ) {
+        if !matches!(&self.beside, Some(Beside::Listing { number, .. }) if number.get() == open) {
+            return;
+        }
+        let Some(Beside::Listing {
+            number,
+            name,
+            more,
+            from,
+            at,
+            asks,
+        }) = self.beside.take()
+        else {
+            return;
         };
-        if from == Origin::Drop && facts.exporting {
-            out.push(Effect::AskExport(Again::File { open, more, at }));
+        match told {
+            Ok(sheet) => {
+                let read = ReadAs::Sheet(sheet);
+                self.take_place(number, name, read, more, from, at, asks, facts, out);
+            }
+            Err(why) => {
+                out.push(Effect::GiveUp { open, name: None });
+                out.push(Effect::Notice {
+                    text: why.words(&name),
+                    error: true,
+                });
+            }
+        }
+    }
+
+    /// A file from the device, known to open, takes the page's file's place,
+    /// or asks first where that stops an export and `asks` says it may be one
+    /// nothing asked about.
+    #[expect(clippy::too_many_arguments, reason = "the choice's own parts, once")]
+    fn take_place(
+        &mut self,
+        number: Open,
+        name: String,
+        read: ReadAs,
+        more: u32,
+        from: Origin,
+        at: f64,
+        asks: bool,
+        facts: &Facts,
+        out: &mut Out,
+    ) {
+        if asks && facts.exporting {
+            out.push(Effect::AskExport(Again::File {
+                open: number.get(),
+                more,
+                at,
+            }));
             return;
         }
         out.push(if more > 0 {
@@ -1315,8 +1433,11 @@ impl Machine {
     // ---------- Its ends from outside ----------
 
     fn cancel(&mut self, out: &mut Out) {
-        if matches!(self.beside, Some(Beside::Probing { .. })) {
-            self.let_go_probe(out);
+        if matches!(
+            self.beside,
+            Some(Beside::Probing { .. } | Beside::Listing { .. })
+        ) {
+            self.let_go_beside(out);
         } else if self.job().is_some() {
             self.close(out);
         }
@@ -1357,6 +1478,13 @@ impl Machine {
     }
 }
 
+/// What a file's first and last bytes say of how it's read.
+enum Told {
+    As(ReadAs),
+    /// By a sheet of it, once they're listed.
+    Workbook,
+}
+
 /// What the file named `name`, of `size` bytes, is read as, by what its
 /// first and last bytes `told`; or why it isn't opened, in words.
 fn read_as(
@@ -1364,16 +1492,17 @@ fn read_as(
     size: u64,
     told: Result<Kind, String>,
     corrections: Corrections,
-) -> Result<ReadAs, String> {
+) -> Result<Told, String> {
     let kind = told.map_err(|error| format!("Couldn't read {name}: {error}"))?;
     if let Some(refusal) = crate::files::refusal(name, kind) {
         return Err(refusal);
     }
     let (read, format) = match kind {
-        Kind::Csv => (ReadAs::Csv(corrections), Format::Csv),
-        Kind::JsonLines => (ReadAs::JsonLines, Format::JsonLines),
+        Kind::Csv => (Told::As(ReadAs::Csv(corrections)), Format::Csv),
+        Kind::JsonLines => (Told::As(ReadAs::JsonLines), Format::JsonLines),
+        Kind::Workbook => (Told::Workbook, Format::Workbook),
         // Every other kind was refused.
-        _ => (ReadAs::Parquet, Format::Parquet),
+        _ => (Told::As(ReadAs::Parquet), Format::Parquet),
     };
     match crate::limits::too_large(name, size, format) {
         Some(refusal) => Err(refusal),
@@ -1394,6 +1523,8 @@ fn first_chunk(read: &ReadAs, name: &str, message: String) -> Result<String, Str
         ReadAs::Csv(_) if crate::csv::not_utf8(&message) => {
             Err(crate::files::not_utf8_refusal(name, false))
         }
+        ReadAs::Sheet(_) if crate::xlsx::is_refusal(name, &message) => Err(message),
+        ReadAs::Sheet(_) => Ok(message),
         // The load's own: a file cut before its first record ends.
         ReadAs::Csv(_) if message.starts_with(name) => Err(message),
         ReadAs::Csv(_) => Ok(message),

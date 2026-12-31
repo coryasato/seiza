@@ -8,6 +8,9 @@ target_dir := root / "target/wasm32-unknown-unknown"
 
 worker_scripts := app_dir / "worker/scripts"
 
+# What `wasm-opt` may use: what rustc's output for the target holds.
+wasm_features := "--enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types --enable-multivalue --enable-threads"
+
 # Build wasm (debug) and start the Vite dev server with COOP/COEP.
 dev: (wasm "debug") extensions
     npm run dev --workspace @seiza/tycho-web
@@ -133,6 +136,14 @@ read-check: data-deps
 jsonl-check: data-deps
     cd {{root}} && node {{app_dir}}/data/jsonl-check.ts
 
+# How a workbook is read, on native DuckDB: the test workbooks
+# (data/fixtures-src/xlsx/) read by Tycho's reader of `.xlsx` (xlsx/), their
+# rows made tables by the crate's statements (`crate/src/xlsx/check.rs`, run
+# once by data/xlsx-check.ts) and read by its page, whole and in small pieces,
+# against their cells by hand (data/xlsx-expected.ts, data/xlsx-table.ts).
+xlsx-check: data-deps
+    cd {{root}} && node {{app_dir}}/data/xlsx-check.ts
+
 # A nested column's profile (a list's lengths, an object's keys, a JSON
 # column by what most of its values are) and one row's nested values read
 # whole, on native DuckDB: the crate's SQL and its read
@@ -186,6 +197,7 @@ worker-check:
 check: lint build
     node {{root}}/shared-web/scripts/deps.ts advisories
     node {{root}}/shared-web/perf/home-paths.ts {{web}}/dist/assets/tycho_bg-*.wasm
+    node {{root}}/shared-web/perf/home-paths.ts {{web}}/dist/assets/tycho_xlsx_bg-*.wasm
     node {{app_dir}}/perf/size.ts
 
 # The home-path check's control: Tycho built without trim-paths (a cold build
@@ -257,7 +269,7 @@ waits-control:
 
 # The dependencies pinned (offline: every package.json exact, every lockfile
 # from the registry and in step, cargo deny's bans and sources over
-# Cargo.lock: shared-web/scripts/deps.ts), fmt, clippy (wasm target and native host; Tycho, seiza, the DuckDB engine, and the table component), TypeScript (host, perf, data, and worker scripts, shared-web scripts, the DuckDB engine's package), the sample's date parser's tests, the lanes' tests (Tycho's scheduler of the engine), the page's address module's tests, plus no milestone references outside the history files (check-terms), the page's rules (web/scripts/page-rules.ts), every timer in perf/ tagged with what it waits for (perf/wait-rules.ts), and each CLAUDE.md's and rule's word count, a report that never fails.
+# Cargo.lock: shared-web/scripts/deps.ts), fmt, clippy (wasm target and native host; Tycho, its reader of an `.xlsx`, seiza, the DuckDB engine, and the table component), TypeScript (host, perf, data, and worker scripts, shared-web scripts, the DuckDB engine's package), the sample's date parser's tests, the lanes' tests (Tycho's scheduler of the engine), the page's address module's tests, plus no milestone references outside the history files (check-terms), the page's rules (web/scripts/page-rules.ts), every timer in perf/ tagged with what it waits for (perf/wait-rules.ts), and each CLAUDE.md's and rule's word count, a report that never fails.
 lint:
     node {{root}}/shared-web/scripts/deps.ts pins
     cd {{root}} && node shared-web/scripts/check-terms.ts
@@ -265,8 +277,8 @@ lint:
     node {{app_dir}}/perf/wait-rules.ts
     cd {{root}} && node shared-web/scripts/word-counts.ts CLAUDE.md apps/tycho .claude/rules/tycho
     cargo fmt --all --check
-    cargo clippy -p tycho -p seiza -p seiza-duckdb -p seiza-tall-table --target wasm32-unknown-unknown -- -D warnings
-    cargo clippy -p tycho -p seiza -p seiza-duckdb -p seiza-tall-table --all-features --all-targets -- -D warnings
+    cargo clippy -p tycho -p tycho-xlsx -p seiza -p seiza-duckdb -p seiza-tall-table --target wasm32-unknown-unknown -- -D warnings
+    cargo clippy -p tycho -p tycho-xlsx -p seiza -p seiza-duckdb -p seiza-tall-table --all-features --all-targets -- -D warnings
     npm run typecheck --workspace @seiza/tycho-web
     @if [ -d {{app_dir}}/data/node_modules ]; then npx tsc -p {{app_dir}}/data; else echo "skipped data/ typecheck: its deps install with \`just tycho data-deps\`"; fi
     node --test {{app_dir}}/data/gcat-dates.test.ts
@@ -275,11 +287,17 @@ lint:
     node --test {{web}}/src/engine/remote.test.ts
     node --test {{web}}/src/frame/address.test.ts
 
-# Compile the crate and generate JS bindings into web/pkg/.
+# Compile the crate and generate JS bindings into web/pkg/; then the reader of
+# an `.xlsx` (xlsx/), a wasm of its own, into web/pkg/xlsx/: built for speed in
+# either profile (the workspace's `xlsx`), its glue a plain script, which goes
+# in its worker's `blob:` (web/src/xlsx/book.ts).
 wasm profile="debug":
     cargo build -p tycho --target wasm32-unknown-unknown {{ if profile == "release" { "--release" } else { "" } }}
     wasm-bindgen {{target_dir}}/{{profile}}/tycho.wasm --out-dir {{pkg}} --target web
-    {{ if profile == "release" { "wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types --enable-multivalue --enable-threads " + pkg + "/tycho_bg.wasm -o " + pkg + "/tycho_bg.wasm" } else { "true" } }}
+    {{ if profile == "release" { "wasm-opt -Oz " + wasm_features + " " + pkg + "/tycho_bg.wasm -o " + pkg + "/tycho_bg.wasm" } else { "true" } }}
+    cargo build -p tycho-xlsx --target wasm32-unknown-unknown --profile xlsx
+    wasm-bindgen {{target_dir}}/xlsx/tycho_xlsx.wasm --out-dir {{pkg}}/xlsx --target no-modules --no-typescript
+    wasm-opt -Oz {{wasm_features}} {{pkg}}/xlsx/tycho_xlsx_bg.wasm -o {{pkg}}/xlsx/tycho_xlsx_bg.wasm
 
 # Cross-browser shell check (Chromium, Firefox, WebKit) against a running
 # server: a first frame appears (its time printed, stored nowhere),
@@ -619,19 +637,12 @@ xlsx-files:
 xlsx-read url="http://localhost:4173/" *args: data-deps
     node {{app_dir}}/perf/xlsx-read.ts {{url}} {{args}}
 
-# By hand: the same workbooks through a reader in Rust (calamine), a bench's
-# crate with a lockfile of its own (perf/xlsx-rust/): built, then held to the
-# same cells on native and as a wasm module in three browsers. --browsers;
-# --case <regex>; --quiet: the header of perf/xlsx-rust.ts.
-xlsx-rust *args: xlsx-module
-    node {{app_dir}}/perf/xlsx-rust.ts {{args}}
-
-# The bench's crate built: native, and as wasm for a module worker (pkg/) and
-# for a classic one (pkg-plain/), all gitignored.
+# The bench's crate that writes a workbook (perf/xlsx-rust/, a lockfile of its
+# own) built: native, and as wasm for a classic worker (pkg-plain/), all
+# gitignored.
 xlsx-module:
     cd {{app_dir}}/perf/xlsx-rust && cargo build --locked --release --bin xlsx
     cd {{app_dir}}/perf/xlsx-rust && cargo build --locked --release --lib --target wasm32-unknown-unknown
-    cd {{app_dir}}/perf/xlsx-rust && wasm-bindgen --target web --out-dir pkg target/wasm32-unknown-unknown/release/xlsx_rust.wasm
     cd {{app_dir}}/perf/xlsx-rust && wasm-bindgen --target no-modules --out-dir pkg-plain target/wasm32-unknown-unknown/release/xlsx_rust.wasm
 
 # By hand: how a view is written as a workbook, by DuckDB's Excel extension
@@ -653,24 +664,22 @@ xlsx-full-files *names: data-deps
     cd {{app_dir}}/perf/xlsx-rust && cargo build --locked --release --bin xlsx
     node {{app_dir}}/data/xlsx_full.ts {{names}}
 
-# By hand, on the release build: a full sheet read into DuckDB and written
-# out of it, by the bench's Rust module in a worker of its own and by the
-# extension: seconds, the tab's memory, the page's longest pause, every row
-# held to native's. Needs `just tycho xlsx-module` and `just tycho
-# xlsx-full-files` (read, stop) or drop/asteroids-x3.parquet (write's x3-…).
-# --only read,write,stop; --browsers; --ways rust,extension; --files;
-# --rows; --routes; --second: the header of perf/xlsx-full.ts. One at a time,
+# By hand, on the release build: a full sheet written out of DuckDB, by the
+# bench's Rust module in a worker of its own and by the extension: seconds,
+# the tab's memory, the page's longest pause, the sheet held to native's.
+# Needs `just tycho xlsx-module` and drop/asteroids-x3.parquet (x3-…).
+# --browsers; --ways rust,extension; --rows; --routes: the header of
+# perf/xlsx-full.ts. (One read: `just tycho xlsx --only full`.) One at a time,
 # with nothing else running. Against the preview by default.
 xlsx-full url="http://localhost:4173/" *args: data-deps
     node {{app_dir}}/perf/xlsx-full.ts {{url}} {{args}}
 
 # By hand, on the release build: how what reads a workbook could be loaded
 # (the extension before the lock, fetched ahead, missing, or never answering;
-# a second DuckDB beside an open 1 GB file; DuckDB started again under it;
-# the Rust module under the page's policy). --only start,fails,beside,again,
-# module; --browsers; --runs n; --delay ms; --file path: the header of
-# perf/xlsx-load.ts. Needs `just tycho xlsx-module` (module) and `just tycho
-# drop-files x6.csv` (beside, again). Against the preview by default.
+# a second DuckDB beside an open 1 GB file; DuckDB started again under it).
+# --only start,fails,beside,again; --browsers; --runs n; --delay ms; --file
+# path: the header of perf/xlsx-load.ts. Needs `just tycho drop-files x6.csv`
+# (beside, again). Against the preview by default.
 xlsx-load url="http://localhost:4173/" *args:
     node {{app_dir}}/perf/xlsx-load.ts {{url}} {{args}}
 
@@ -854,6 +863,17 @@ read url="http://localhost:5173/" *args:
 # Against the dev server by default.
 jsonl url="http://localhost:5173/" *args: data-deps
     node {{app_dir}}/perf/jsonl.ts {{url}} {{args}}
+
+# A workbook through the page, in Chromium, Firefox, and WebKit: every test
+# workbook's cells drawn against its cells by hand, each refusal over an open
+# file, its reader never fetched, one held before the lock, and a full sheet
+# replaced, cut off, filled, and stopped under, with nothing left held. `load`
+# and `stops` need `just tycho xlsx-full-files 10`. --only <scenarios>,
+# --browsers <names>; `--only full --files 10,50,strings`, by hand, one browser
+# at a time and nothing else running, times the full sheets. Steps in
+# perf/xlsx.ts's header. On the release build's preview by default.
+xlsx url="http://localhost:4173/" *args: data-deps
+    node {{app_dir}}/perf/xlsx.ts {{url}} {{args}}
 
 # Nested values through the page, in Chromium, Firefox, and WebKit, one set of
 # them written by the script as JSON Lines and as Parquet: the Row tab's trees

@@ -1,18 +1,11 @@
-//! The bench's crate on native: `xlsx <file> [sheet]`, the reader's answer as
-//! one line of JSON; `xlsx write <csv> <columns.json> <out> [shared]`, a CSV
-//! written as a workbook, its counts printed (`xlsx-write.ts` makes both).
+//! The bench's crate on native: `xlsx write <csv> <columns.json> <out>
+//! [shared]`, a CSV written as a workbook, its counts printed.
 use std::io::{Read as _, Write as _};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args[0] == "write" {
-        return write(&args[1..]);
-    }
-    let bytes = std::fs::read(&args[0]).expect("read");
-    match xlsx_rust::reader::answer(bytes, args.get(1).map(String::as_str)) {
-        Ok(answer) => println!("{answer}"),
-        Err(error) => println!("{{\"error\":{}}}", xlsx_rust::json(&error)),
-    }
+    assert_eq!(args[0], "write", "xlsx write <csv> <columns.json> <out> [shared]");
+    write(&args[1..]);
 }
 
 /// `columns` is a file of the kinds' letters on its first line, then a name

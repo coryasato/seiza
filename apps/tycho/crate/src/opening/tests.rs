@@ -455,7 +455,7 @@ fn the_sample_pressed_takes_another_files_opening_place() {
 fn a_file_refused_leaves_the_samples_download_running() {
     let mut machine = Machine::default();
     machine.handle(Event::Sample { at: 0.0 }, &UP);
-    dropped(&mut machine, "b.xlsx", Kind::Spreadsheet, &UP);
+    dropped(&mut machine, "b.xlsb", Kind::OtherWorkbook, &UP);
     assert!(matches!(machine.state(), State::Downloading(_)));
     let (_, out) = dropped(&mut machine, "b.csv", Kind::Csv, &UP);
     assert!(out.contains(&gives_up(1, None)));
@@ -674,7 +674,7 @@ fn an_address_typed_over_a_file_asks_and_its_press_probes_with_the_file_shown() 
     );
     assert!(machine.asked().is_none());
     assert_eq!(
-        machine.probing_line().as_deref(),
+        machine.beside_line().as_deref(),
         Some("Asking files.example for b.parquet: a.parquet stays open until it answers.")
     );
     // It reads: the file gives way, and nothing is registered twice.
@@ -697,7 +697,7 @@ fn an_address_typed_over_a_file_asks_and_its_press_probes_with_the_file_shown() 
             }
         ]
     );
-    assert!(machine.probing_line().is_none());
+    assert!(machine.beside_line().is_none());
 }
 
 #[test]
@@ -1287,4 +1287,188 @@ fn an_address_opened_anew_keeps_its_address_and_leaves_the_notice() {
         out[0],
         gives_up(open, Some(&format!("file-a{open}.parquet")))
     );
+}
+
+// ---------- A workbook ----------
+
+/// A workbook dropped and sniffed: its number, and what follows.
+fn workbook(machine: &mut Machine, facts: &Facts) -> (u64, Out) {
+    dropped(machine, "b.xlsx", Kind::Workbook, facts)
+}
+
+fn listed(open: u64) -> Event {
+    Event::Listed {
+        open,
+        told: Ok("Orders".into()),
+    }
+}
+
+/// Nothing open is touched until its sheets are listed; then its first read
+/// names the sheet.
+#[test]
+fn a_workbook_takes_the_files_place_once_its_sheets_are_listed() {
+    let mut machine = open();
+    let (number, out) = workbook(&mut machine, &UP);
+    assert_eq!(out, vec![Effect::List { open: number }]);
+    assert!(matches!(machine.state(), State::Open { name } if name == "a.parquet"));
+    assert_eq!(machine.listing(), Some("b.xlsx"));
+    assert_eq!(
+        machine.beside_line().unwrap(),
+        "Opening b.xlsx: a.parquet stays open until its sheets are read."
+    );
+    let out = machine.handle(listed(number), &UP);
+    assert_eq!(out[0], Effect::ClearNotice);
+    assert!(out.contains(&Effect::Replace { again: false }));
+    let read = ReadAs::Sheet("Orders".into());
+    assert_eq!(
+        out.last(),
+        Some(&Effect::Read {
+            open: number,
+            name: None,
+            read: read.clone(),
+        })
+    );
+    let job = machine.job().unwrap();
+    assert!(job.over() && job.what().read == read);
+    assert_eq!(machine.beside_line(), None);
+    // Its answer a second time is nobody's.
+    assert_eq!(machine.handle(listed(number), &UP), vec![]);
+}
+
+#[test]
+fn a_workbook_that_cant_be_opened_leaves_the_file_as_it_was() {
+    use crate::xlsx::Refused as Why;
+    for (why, words) in [
+        (
+            Why::Password,
+            "b.xlsx is protected by a password. Save a copy without the password from your spreadsheet app, then drop that copy here.",
+        ),
+        (
+            Why::Unfetched,
+            "Tycho couldn't fetch what reads XLSX files. It is fetched the first time you open a workbook, and nothing answered. Check your connection, then drop the file again.",
+        ),
+    ] {
+        let mut machine = open();
+        let (number, _) = workbook(&mut machine, &UP);
+        let event = Event::Listed {
+            open: number,
+            told: Err(why),
+        };
+        let out = machine.handle(event, &UP);
+        let notice = Effect::Notice {
+            text: words.into(),
+            error: true,
+        };
+        assert_eq!(out, vec![gives_up(number, None), notice]);
+        assert!(matches!(machine.state(), State::Open { .. }));
+        assert!(machine.beside().is_none());
+    }
+}
+
+/// It asks of an export once it's known to open, and of an engine not yet up
+/// nothing at all: listed, it's held as any file is.
+#[test]
+fn a_workbook_asks_of_an_export_and_waits_for_the_engine_once_listed() {
+    let exporting = Facts {
+        exporting: true,
+        ..UP
+    };
+    let mut machine = open();
+    let (number, out) = workbook(&mut machine, &exporting);
+    assert_eq!(out, vec![Effect::List { open: number }]);
+    let out = machine.handle(listed(number), &exporting);
+    assert!(
+        matches!(&out[..], [Effect::AskExport(Again::File { open, .. })] if *open == number),
+        "{out:?}"
+    );
+
+    let down = Facts { ready: false, ..UP };
+    let mut machine = Machine::default();
+    let (number, _) = workbook(&mut machine, &down);
+    assert!(matches!(machine.beside(), Some(Beside::Listing { .. })));
+    machine.handle(listed(number), &down);
+    assert!(matches!(machine.state(), State::Held(_)));
+    let out = machine.handle(Event::EngineReady, &UP);
+    assert!(matches!(
+        out.last(),
+        Some(Effect::Read {
+            read: ReadAs::Sheet(_),
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_workbook_being_listed_is_given_up_by_a_press_or_a_newer_choice() {
+    let mut machine = open();
+    let (number, _) = workbook(&mut machine, &UP);
+    assert_eq!(
+        machine.handle(Event::Cancel, &UP),
+        vec![gives_up(number, None)]
+    );
+    assert!(matches!(machine.state(), State::Open { .. }));
+    let (number, _) = workbook(&mut machine, &UP);
+    let (_, out) = choose(&mut machine, "c.csv", Origin::Drop);
+    assert_eq!(out[0], gives_up(number, None));
+    assert_eq!(machine.handle(listed(number), &UP), vec![]);
+    // A file closed meanwhile leaves it to open.
+    let (number, _) = workbook(&mut machine, &UP);
+    machine.handle(Event::CloseFile, &UP);
+    assert_eq!(machine.listing(), Some("b.xlsx"));
+    assert_eq!(machine.beside_line(), None);
+    machine.handle(listed(number), &UP);
+    assert!(matches!(machine.state(), State::Reading(_)));
+}
+
+/// Too large by itself, it's refused before anything reads it.
+#[test]
+fn a_workbook_past_its_most_is_never_listed() {
+    let mut machine = Machine::default();
+    let size = crate::xlsx::MOST_BYTES + 1;
+    let (number, _) = machine.chosen("b.xlsx".into(), size, 0, Origin::Pick, 5.0);
+    let out = machine.handle(sniffed(number, Kind::Workbook), &UP);
+    assert!(
+        matches!(&out[1], Effect::Notice { error: true, .. }),
+        "{out:?}"
+    );
+    assert!(machine.beside().is_none());
+}
+
+/// A sheet whose first read is refused is said whole; any other failure is
+/// after its name.
+#[test]
+fn a_sheets_first_read_failing_is_said_once() {
+    let read = ReadAs::Sheet("Orders".into());
+    let of = |message: &str| first_chunk(&read, "b.xlsx", message.into());
+    let refused = crate::xlsx::Refused::Damaged.words("b.xlsx");
+    assert_eq!(of(&refused), Err(refused.clone()));
+    let unfetched = crate::xlsx::Refused::Unfetched.words("b.xlsx");
+    assert_eq!(of(&unfetched), Err(unfetched.clone()));
+    assert_eq!(of("no memory"), Ok("no memory".into()));
+}
+
+/// A pick's question is the page's, before its dialog, so one running then
+/// isn't asked of twice; an export begun while the sheets were listed is, and
+/// goes on until it's answered.
+#[test]
+fn an_export_begun_while_a_picked_workbook_is_listed_is_asked_of() {
+    let exporting = Facts {
+        exporting: true,
+        ..UP
+    };
+    let told = |open: u64| Event::Sniffed {
+        open,
+        told: Ok(Kind::Workbook),
+        corrections: Corrections::default(),
+    };
+    for (then, asked) in [(&UP, true), (&exporting, false)] {
+        let mut machine = open();
+        let (number, _) = machine.chosen("b.xlsx".into(), 100, 0, Origin::Pick, 0.0);
+        machine.handle(told(number), then);
+        let out = machine.handle(listed(number), &exporting);
+        let asks =
+            matches!(&out[..], [Effect::AskExport(Again::File { open, .. })] if *open == number);
+        assert_eq!(asks, asked, "{out:?}");
+        assert_eq!(out.contains(&Effect::Replace { again: false }), !asked);
+    }
 }

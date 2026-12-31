@@ -24,7 +24,7 @@ use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 use gpui_kit::*;
-use seiza_duckdb::Engine;
+use seiza_duckdb::{Engine, EngineError};
 
 use super::{
     About, CsvLoad, FILE_MARKS, FirstChunk, IngestState, LOAD_METRIC, Load, LoadReading, Loading,
@@ -63,7 +63,8 @@ struct Run {
     wake: Option<Task<()>>,
     /// An address's registration, given up.
     give_up: Option<GiveUp>,
-    /// The line over the file shown while an address's host is asked,
+    /// The line over the file shown while an address's host is asked, or a
+    /// workbook's sheets are listed,
     /// drawn in the notice's place over whatever the notice holds: no other
     /// notice takes its × away.
     asking: Option<Notice>,
@@ -73,6 +74,8 @@ struct Run {
     /// The queries its read sent.
     sent: Rc<RefCell<Vec<seiza_duckdb::RequestId>>>,
     stop: Option<crate::chunked::Stop>,
+    /// A workbook open in its reader's worker, which ends with it.
+    book: Option<crate::xlsx::Book>,
     /// What its read made, to be shown.
     read: Option<Read>,
 }
@@ -102,6 +105,41 @@ pub(super) fn source_of(
         Source::Url(address) => Some(remote_source(address, give_up)),
         Source::Device | Source::Sample => file.cloned().map(FileSource::File),
     }
+}
+
+/// Starts reading `sheet` of the workbook `file` into open `open`'s tables:
+/// through `book`, where it's open in its reader already, else opened here.
+pub(super) async fn start_sheet(
+    engine: &Engine,
+    file: web_sys::File,
+    stop: crate::chunked::Stop,
+    book: Option<crate::xlsx::Book>,
+    open: u64,
+    sheet: &str,
+) -> Result<
+    (
+        crate::chunked::Browser,
+        (crate::xlsx::Reader, crate::chunked::First),
+    ),
+    EngineError,
+> {
+    use crate::chunked::Browser;
+
+    let name = file.name();
+    let book = match book {
+        Some(book) => book,
+        None => crate::xlsx::Book::open(&file)
+            .await
+            .map_err(|why| EngineError::Engine(why.words(&name)))?,
+    };
+    let sheets = book.listed().sheets.clone();
+    book.read(sheet);
+    let host = Browser::sheet(engine.clone(), file, stop, book);
+    let Browser::Sheet(rows) = &host else {
+        unreachable!("a sheet's host");
+    };
+    let started = crate::xlsx::start(rows, open, &name, sheet, sheets).await?;
+    Ok((host, started))
 }
 
 impl Workbench {
@@ -287,15 +325,17 @@ impl Workbench {
     fn carry_open(&mut self, effect: Effect, cx: &mut Context<Self>) {
         match effect {
             Effect::Sniff { open } => self.sniff_file(open, cx),
+            Effect::List { open } => {
+                self.say_beside_file(open);
+                self.list_sheets(open, cx);
+            }
             Effect::Download { open } => self.download_sample(open, cx),
             Effect::Probe {
                 open,
                 name,
                 address,
             } => {
-                let line = self.opening.probing_line().unwrap_or_default();
-                let asking = Notice::new(line.into(), false, About::Probe);
-                self.opener.runs.entry(open).or_default().asking = Some(asking);
+                self.say_beside_file(open);
                 self.register_open(open, name, &Source::Url(address), true, cx);
             }
             Effect::Replace { again } => self.replace_for(again, cx),
@@ -400,12 +440,22 @@ impl Workbench {
         }
     }
 
-    /// The line over the file shown while an address is asked of its host.
+    /// What the open beside the file shown says over it, kept with it.
+    fn say_beside_file(&mut self, open: u64) {
+        let line = self.opening.beside_line();
+        self.opener.runs.entry(open).or_default().asking =
+            line.map(|line| Notice::new(line.into(), false, About::Probe));
+    }
+
+    /// The line over the file shown while an address is asked of its host,
+    /// or a workbook's sheets are listed.
     pub(super) fn asking_host(&self) -> Option<&Notice> {
-        match self.opening.beside()? {
-            Beside::Probing { job, .. } => self.opener.runs.get(&job.open())?.asking.as_ref(),
-            Beside::Sniffing { .. } => None,
-        }
+        let open = match self.opening.beside()? {
+            Beside::Probing { job, .. } => job.open(),
+            Beside::Listing { number, .. } => number.get(),
+            Beside::Sniffing { .. } => return None,
+        };
+        self.opener.runs.get(&open)?.asking.as_ref()
     }
 
     // ---------- Its steps ----------
@@ -436,6 +486,31 @@ impl Workbench {
                     corrections,
                 };
                 this.opening_event(event, cx);
+            });
+        }));
+    }
+
+    /// The workbook chosen as `open`, opened in its reader's worker and its
+    /// sheets listed: kept there for its read, or gone with its refusal.
+    fn list_sheets(&mut self, open: u64, cx: &mut Context<Self>) {
+        let Some(run) = self.opener.runs.get_mut(&open) else {
+            return;
+        };
+        let Some(file) = run.file.clone() else {
+            return;
+        };
+        run.task = Some(cx.spawn(async move |this, cx| {
+            let opened = crate::xlsx::Book::open(&file).await;
+            let _ = this.update(cx, |this, cx| {
+                let told = opened.map(|book| {
+                    let listed = book.listed();
+                    let sheet = listed.sheets[listed.first].name.clone();
+                    if let Some(run) = this.opener.runs.get_mut(&open) {
+                        run.book = Some(book);
+                    }
+                    sheet
+                });
+                this.opening_event(Event::Listed { open, told }, cx);
             });
         }));
     }
@@ -559,7 +634,7 @@ impl Workbench {
         }));
     }
 
-    /// Reads a CSV or a JSON Lines file (`read`): its first chunk becomes
+    /// Reads a CSV, a JSON Lines file, or a sheet (`read`): its first chunk becomes
     /// a table (schema and first rows), then the rest follows a chunk at a
     /// time while the table scrolls. One task does it all, detached, so a
     /// stop still drops the tables (`crate::chunked::Stop`).
@@ -574,17 +649,36 @@ impl Workbench {
         seiza::perf::set_metric(cx, LOAD_METRIC, "…");
         let stop = crate::chunked::Stop::default();
         run.stop = Some(stop.clone());
+        // Opened as it was listed; one opened anew opens it again.
+        let book = run.book.take();
         let window = self.window;
         cx.spawn(async move |this, cx| {
+            use crate::chunked::Browser;
+
             let name = file.name();
-            let host = crate::chunked::Browser::of(engine.clone(), file, stop.clone()).await;
-            let load = Loading { open, stop, window };
-            let keep = if let ReadAs::Csv(corrections) = read {
-                let started = crate::csv::start(&host, open, &name, corrections).await;
-                load.run(&this, cx, host, started).await
-            } else {
-                let started = crate::jsonl::start(&host, open, &name).await;
-                load.run(&this, cx, host, started).await
+            let load = Loading {
+                open,
+                stop: stop.clone(),
+                window,
+            };
+            let keep = match read {
+                ReadAs::Sheet(sheet) => {
+                    let started = start_sheet(&engine, file, stop, book, open, &sheet).await;
+                    match started {
+                        Ok((host, started)) => load.run(&this, cx, host, Ok(started)).await,
+                        Err(error) => load.failed(&this, cx, &error),
+                    }
+                }
+                ReadAs::Csv(corrections) => {
+                    let host = Browser::of(engine.clone(), file, stop).await;
+                    let started = crate::csv::start(&host, open, &name, corrections).await;
+                    load.run(&this, cx, host, started).await
+                }
+                ReadAs::JsonLines | ReadAs::Parquet => {
+                    let host = Browser::of(engine.clone(), file, stop).await;
+                    let started = crate::jsonl::start(&host, open, &name).await;
+                    load.run(&this, cx, host, started).await
+                }
             };
             if !keep {
                 // Whatever DuckDB was doing for this file has answered
@@ -797,6 +891,7 @@ impl Workbench {
                 (SourceKind::Csv, read, gone)
             }
             LoadReading::Lines { .. } => (SourceKind::Jsonl, None, Vec::new()),
+            LoadReading::Sheet { .. } => (SourceKind::Xlsx, None, Vec::new()),
         };
         let view = Controller::of_file(
             SourceView {
@@ -846,7 +941,7 @@ impl Workbench {
         self.watch_table(&table, Some(FILE_MARKS), file.at, cx);
         let said = match &reading {
             LoadReading::Csv { opening, .. } => opening.said(),
-            LoadReading::Lines { .. } => Vec::new(),
+            LoadReading::Lines { .. } | LoadReading::Sheet { .. } => Vec::new(),
         };
         let mut load = CsvLoad {
             state: IngestState::Loading,

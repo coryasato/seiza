@@ -64,6 +64,24 @@ export const EXPECTED: Record<string, Expected> = {
     sheets: ['Sheet1'],
     cells: rows('t:id | t:number | t:date | t:text | t:flag', 60, (y) => (y < 42 ? `n:${y} |  |  |  | ` : `n:${y} | n:${y * 1.5} | d:${after(y)} | t:late ${y} | b:${y % 2 === 0}`)),
   },
+  'turns.xlsx': {
+    sheets: ['Sheet1'],
+    cells: rows('t:id | t:whole | t:decimal | t:day | t:seen | t:clock | t:worked | t:paid | t:number_late | t:text_late | ', 160, (y) =>
+      [
+        `n:${y}`,
+        y === 150 ? 't:n/a' : y === 20 ? 'e:#N/A' : `n:${y * 100}`,
+        y === 150 ? 't:n/a' : `n:${y / 4}`,
+        y === 151 ? 't:TBD' : y === 10 ? 'e:#REF!' : `d:${after(y)}`,
+        y === 152 ? 't:soon' : y % 2 ? 's:2026-01-05 12:00:00' : y % 4 ? 'd:2026-01-05' : 's:2026-01-05 00:00:00',
+        y === 153 ? 't:noon' : 'h:08:30:00',
+        y === 154 ? 't:all week' : 'l:30:30:00',
+        y === 155 ? 't:maybe' : `b:${y % 2 === 0}`,
+        y === 30 ? 'e:#VALUE!' : y < 120 ? '' : `n:${y + 0.5}`,
+        y === 40 ? 'e:#NUM!' : y < 130 ? '' : `t:late ${y}`,
+        y === 141 ? 'n:7' : '',
+      ].join(' | '),
+    ),
+  },
   'dates.xlsx': {
     sheets: ['Sheet1'],
     cells: [

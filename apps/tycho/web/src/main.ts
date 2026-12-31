@@ -143,6 +143,9 @@ slotCanvas(document.getElementById('table-slot')!);
 // query the engine runs), a chunk the bridge asks for as the engine loads, after the first frame,
 // and again under a new address if it failed (`importAgain`).
 const importPlugins = importAgain(() => import('./engine/plugins.ts'));
+// What opens a workbook, a chunk asked for at the first one (`xlsx/book.ts`),
+// which fetches Tycho's reader of `.xlsx`: no visitor without one fetches it.
+const importXlsx = importAgain(() => import('./xlsx/book.ts'));
 type Plugins = Awaited<ReturnType<typeof importPlugins>>;
 // The chunk whose plugins the engine now loading or loaded was given: the
 // one instance whose `worker.ts` holds DuckDB's worker (a chunk imported
@@ -170,6 +173,13 @@ let calls = {
   registerCounted: (name: string, file: File) => call((chunk) => chunk.registerCounted(engine, name, file)),
   registerRemote: (name: string, source: string | RemoteSource) => call((chunk) => chunk.registerRemote(engine, name, source)),
   registerWritable: (name: string, path: string) => call((chunk) => chunk.registerWritable(engine, name, path)),
+  // Not the engine's: a workbook is opened in a worker of its own. A chunk
+  // that didn't come is what reads one not fetched.
+  openWorkbook: (file: File, signal?: AbortSignal) =>
+    importXlsx().then(
+      (chunk) => chunk.openWorkbook(file, signal),
+      () => Promise.reject(new Error('unfetched')),
+    ),
 };
 // What Rust calls as the bridge: the engine's, or under `?bench` an object
 // of the same six names the checks may wrap (below).
@@ -210,6 +220,7 @@ if (bench) {
   bridge = wrapped as Bridge;
   // Looked up at each call: a check's wrapper replaces `registerFile`.
   calls = {
+    ...calls,
     registerCounted: (name, file) => {
       counted.add(file);
       return wrapped.registerFile(name, file) as ReturnType<typeof registerCounted>;

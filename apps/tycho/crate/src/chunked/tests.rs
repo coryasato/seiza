@@ -364,7 +364,7 @@ fn a_chunk_taken_adds_its_late_columns_then_widens_then_grows() {
                 column: (*column).into(),
                 data_type: "VARCHAR".into(),
                 why: crate::read::Why::Value,
-                words: false,
+                respell: None,
             })
             .collect(),
         late,
@@ -906,4 +906,26 @@ fn a_checkpoint_refused_is_tried_again_and_the_load_goes_on_if_it_stays_refused(
         (Err(EngineError::Engine("Out of Memory Error".into())), 1)
     );
     assert_eq!(CHECKPOINT_SQL, "CHECKPOINT tycho_csv");
+}
+
+/// Every name the tables' SQL gives a column of its own, a sheet's errors
+/// among them.
+#[test]
+fn the_names_no_late_column_may_take() {
+    let columns = [ColumnInfo::new("a", "BIGINT")];
+    let plain = OwnNames::of(&columns);
+    assert!(plain.names().eq([ROWID, "tycho_part", "tycho_row"]));
+    let sheets = OwnNames::with_errors(&columns);
+    assert!(
+        sheets
+            .names()
+            .eq([ROWID, "tycho_part", "tycho_row", ERRORS_COLUMN])
+    );
+}
+
+/// A file read to its end isn't cut, its checksum right or wrong.
+#[test]
+fn only_a_file_ended_before_its_end_is_cut() {
+    assert!(!Ended::Whole.is_cut() && !Ended::WrongChecksum.is_cut());
+    assert!(Ended::Cut(Cut::TooLarge).is_cut());
 }
