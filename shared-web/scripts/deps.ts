@@ -31,8 +31,14 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
+// Both of `ws`'s: one reason.
+const WS_IN_WRANGLER =
+  'a denial of service in ws 8.23.1, which only wrangler\'s local server holds (miniflare pins it) and nothing shipped does; it goes with wrangler (Tycho\'s PLAN.md, "`cf` in `wrangler`\'s place"), read 2026-12-30';
 /** npm advisories ignored: `{ id: 'GHSA-…', reason: '…, read YYYY-MM-DD' }`. */
-const IGNORED_NPM: { id: string; reason: string }[] = [];
+const IGNORED_NPM: { id: string; reason: string }[] = [
+  { id: 'GHSA-rx28-c24h-x234', reason: WS_IN_WRANGLER },
+  { id: 'GHSA-w7p6-25gg-jppr', reason: WS_IN_WRANGLER },
+];
 
 const REGISTRY = 'https://registry.npmjs.org/';
 const EXACT = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;

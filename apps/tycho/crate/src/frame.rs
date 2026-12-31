@@ -955,96 +955,67 @@ pub struct AskView {
     pub host: String,
     pub shown: String,
     pub fragment: String,
-    /// What "Open the file" opens.
-    #[serde(skip)]
-    pub address: crate::remote::Address,
-    /// Where the address came from, the file's opening entry's origin
-    /// once pressed (`replace`'s; a link's is `link`).
-    #[serde(skip)]
-    pub from: crate::log::Origin,
-    /// The command whose answer is this ask's title (`Answer::ask`, kind
-    /// `switch`), which says what became of the address; 0 for none (a
-    /// link's, or one asked again after an export's question).
-    #[serde(skip)]
-    pub command: u32,
 }
 
 impl AskView {
-    /// An address typed or pasted (`from`) over `open`, a file still
-    /// shown with its `views` (none while it's still opening), on the
-    /// page in its remote state (Context 7): nothing is asked of its host
-    /// before the press, and the file stays until the address reads.
-    pub fn replace(
-        address: &crate::remote::Address,
-        open: &str,
-        views: Option<usize>,
-        from: crate::log::Origin,
-    ) -> Self {
-        let host = address.host();
-        let words = crate::remote::replace_ask(open, views, &host);
-        Self {
-            kind: "replace",
-            lead: None,
-            title: words.title,
-            detail: words.detail,
-            foot: String::new(),
-            allow: crate::remote::OPEN_FILE,
-            not_now: words.keep,
-            name: address.name(),
-            shown: address.shown(),
-            fragment: address.fragment(),
-            address: address.clone(),
-            from,
-            command: 0,
-            host,
-        }
-    }
+    /// What `asked` asks, over the file it would replace.
+    pub fn of(asked: &crate::opening::Asked) -> Self {
+        use crate::opening::{Asks, Replaced};
+        use crate::remote::{self, Ask};
 
-    /// A link's address on the page in its remote state: nothing is asked
-    /// of its host before the press.
-    pub fn open_link(address: &crate::remote::Address) -> Self {
+        let address = &asked.address;
         let host = address.host();
-        Self {
-            kind: "open",
-            lead: Some(crate::remote::LINK_LEAD),
-            title: String::new(),
-            detail: crate::remote::open_detail(&host),
-            foot: crate::remote::open_foot(&host),
-            allow: crate::remote::OPEN_FILE,
-            not_now: crate::remote::NOT_NOW.into(),
-            name: address.name(),
-            shown: address.shown(),
-            fragment: address.fragment(),
-            address: address.clone(),
-            from: crate::log::Origin::Link,
-            command: 0,
-            host,
-        }
-    }
-
-    pub fn of(address: &crate::remote::Address, ask: crate::remote::Ask) -> Self {
-        use crate::remote::Ask;
-        let host = address.host();
-        Self {
+        let over = asked.over.as_ref();
+        let switch = |ask| Self {
             kind: match ask {
                 Ask::Typed => "typed",
                 Ask::OverFile(_) | Ask::OverOpening(_) => "over",
                 Ask::Link => "link",
             },
-            lead: (ask == Ask::Link).then_some(crate::remote::LINK_LEAD),
-            title: crate::remote::ASK_TITLE.into(),
-            detail: crate::remote::ask_detail(ask, &host),
-            foot: crate::remote::ask_foot(&host),
-            allow: crate::remote::ALLOW,
-            not_now: crate::remote::NOT_NOW.into(),
+            lead: (ask == Ask::Link).then_some(remote::LINK_LEAD),
+            title: remote::ASK_TITLE.into(),
+            detail: remote::ask_detail(ask, &host),
+            foot: remote::ask_foot(&host),
+            allow: remote::ALLOW,
+            not_now: remote::NOT_NOW.into(),
             name: address.name(),
+            host: host.clone(),
             shown: address.shown(),
             fragment: address.fragment(),
-            address: address.clone(),
-            // The strict page's press reloads it: the open is the link's.
-            from: crate::log::Origin::Link,
-            command: 0,
-            host,
+        };
+        match asked.asks {
+            Asks::AllowLink => switch(Ask::Link),
+            Asks::Allow => switch(match over {
+                Some(Replaced {
+                    name,
+                    views: Some(_),
+                }) => Ask::OverFile(name),
+                Some(Replaced { name, views: None }) => Ask::OverOpening(name),
+                None => Ask::Typed,
+            }),
+            // Nothing is asked of its host before the press.
+            Asks::OpenLink => Self {
+                kind: "open",
+                title: String::new(),
+                detail: remote::open_detail(&host),
+                foot: remote::open_foot(&host),
+                allow: remote::OPEN_FILE,
+                ..switch(Ask::Link)
+            },
+            // Nor here, and the file stays until the address reads.
+            Asks::Replace => {
+                let (open, views) = over.map_or(("", None), |over| (&over.name, over.views));
+                let words = remote::replace_ask(open, views, &host);
+                Self {
+                    kind: "replace",
+                    title: words.title,
+                    detail: words.detail,
+                    foot: String::new(),
+                    allow: remote::OPEN_FILE,
+                    not_now: words.keep,
+                    ..switch(Ask::Typed)
+                }
+            }
         }
     }
 }
@@ -1065,41 +1036,30 @@ pub struct RefusedView {
 }
 
 impl RefusedView {
-    pub fn from_refused(why: crate::remote::Refused, host: &str, name: &str) -> Self {
-        let wide = crate::remote::refusal(why, host, name, false);
-        let phone = crate::remote::refusal(why, host, name, true);
-        Self {
-            title: wide.title,
-            detail: wide.detail,
-            detail_phone: phone.detail,
-            restart: why.restarts(),
-        }
-    }
-
-    /// The alert for a URL's open that ended in `error`: a limit's is its
-    /// words alone, as a dropped file's; none where the one line says it
-    /// (DuckDB's own failure).
-    pub fn of(
-        error: &crate::dataset::Unopened,
-        address: &crate::remote::Address,
-        name: &str,
-    ) -> Option<Self> {
-        use crate::dataset::Unopened;
-        use crate::remote::Refused;
-        let why = match error {
-            Unopened::Host(refusal) => Refused::Host(*refusal),
-            Unopened::Told(why) => *why,
-            Unopened::TooLarge(words) => {
-                return Some(Self {
-                    title: words.clone(),
-                    detail: String::new(),
-                    detail_phone: String::new(),
-                    restart: false,
-                });
+    /// The alert for an address's open that ended `unopened`: a limit's is
+    /// its words alone, as a dropped file's; none where the one line says
+    /// it (DuckDB's own failure, or a file from the device).
+    pub fn of(unopened: &crate::opening::Unopened) -> Option<Self> {
+        use crate::opening::Why;
+        match &unopened.why {
+            Why::Download(_) | Why::Words(_) => None,
+            Why::TooLarge(words) => Some(Self {
+                title: words.clone(),
+                detail: String::new(),
+                detail_phone: String::new(),
+                restart: false,
+            }),
+            Why::Refused { host, why } => {
+                let wide = crate::remote::refusal(*why, host, &unopened.name, false);
+                let phone = crate::remote::refusal(*why, host, &unopened.name, true);
+                Some(Self {
+                    title: wide.title,
+                    detail: wide.detail,
+                    detail_phone: phone.detail,
+                    restart: why.restarts(),
+                })
             }
-            Unopened::Engine(_) | Unopened::NotNow => return None,
-        };
-        Some(Self::from_refused(why, &address.host(), name))
+        }
     }
 }
 
@@ -1632,8 +1592,8 @@ mod web {
             "pick" => Origin::Pick,
             _ => return refuse("open_file", "from", &from),
         };
-        send(on_workbench(move |workbench, window, cx| {
-            workbench.file_chosen(file, at, more, from, window, cx)
+        send(on_workbench(move |workbench, _, cx| {
+            workbench.file_chosen(file, at, more, from, cx)
         }));
     }
 
@@ -1650,17 +1610,15 @@ mod web {
     #[wasm_bindgen]
     pub fn open_url(fragment: String, at: f64, noted: bool, footer: Option<f64>) {
         let footer = footer.filter(|_| noted).map(|bytes| bytes as u64);
-        send(on_workbench(move |workbench, window, cx| {
-            workbench.open_link(&fragment, at, noted, footer, window, cx)
+        send(on_workbench(move |workbench, _, cx| {
+            workbench.open_link(&fragment, at, noted, footer, cx)
         }));
     }
 
     /// "Open the file": a link's address on the page in its remote state.
     #[wasm_bindgen]
     pub fn ask_open() {
-        send(on_workbench(|workbench, window, cx| {
-            workbench.open_asked(window, cx)
-        }));
+        send(on_workbench(|workbench, _, cx| workbench.open_asked(cx)));
     }
 
     /// The first screen's Cancel while a file from a URL opens: the open
@@ -2730,8 +2688,8 @@ mod web {
     /// The first screen's sample row, pressed at `at`.
     #[wasm_bindgen]
     pub fn open_sample(at: f64) {
-        send(on_workbench(move |workbench, window, cx| {
-            workbench.open_sample(at, window, cx)
+        send(on_workbench(move |workbench, _, cx| {
+            workbench.open_sample(at, cx)
         }));
     }
 

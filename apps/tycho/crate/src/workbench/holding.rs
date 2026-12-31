@@ -177,13 +177,13 @@ impl Workbench {
         self.holding.asked = false;
         let engine = cx.global::<seiza_duckdb::Engine>().clone();
         let (_, result) = engine.query(crate::holds::READ_SQL);
-        let open = self.file_open;
+        let open = self.file_open();
         self.holding.out = Some(cx.spawn(async move |this, cx| {
             let result = result.await;
             let _ = this.update(cx, |this, cx| {
                 this.holding.out = None;
                 // Another file since: its own reading follows.
-                if this.file_open != open {
+                if this.file_open() != open {
                     return;
                 }
                 let Some(reading) = result.ok().as_ref().and_then(reading_of) else {

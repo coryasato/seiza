@@ -186,19 +186,11 @@ pub(super) enum Closing {
 pub(super) enum Held {
     /// `undo` of the step that opened exporting view `view`.
     Undo { view: ViewId },
-    /// A file dropped on the page.
+    /// A file dropped on the page, or one from a URL on the page in its
+    /// remote state: its open sent again whole (`crate::opening::Again`).
     Open {
-        file: web_sys::File,
-        at: f64,
-        more: u32,
-        from: Origin,
-    },
-    /// A file from a URL, on the page in its remote state.
-    OpenUrl {
-        address: crate::remote::Address,
-        from: Origin,
-        at: f64,
-        through: super::Through,
+        again: crate::opening::Again,
+        file: Option<web_sys::File>,
     },
     /// A correction of how the CSV is read (`read`, `undo` of one, "Read
     /// the whole file"), which stops every task (`docs/DECISIONS.md`,
@@ -306,7 +298,7 @@ impl Workbench {
         let named = self.export_named(view);
         let run = Run {
             format,
-            file: self.file_open,
+            file: self.file_open(),
             picked: None,
             ask,
             line,
@@ -1399,7 +1391,7 @@ impl Workbench {
 
     /// Whether `file` is still the file open.
     fn is_open(&self, file: u64) -> bool {
-        file == self.file_open && matches!(self.load, Load::Open { .. })
+        file == self.file_open() && matches!(self.load, Load::Open { .. })
     }
 
     /// What the notice said of the exports DuckDB's last stop failed,
@@ -1573,7 +1565,7 @@ impl Workbench {
             log: self.log.view().revision,
             tasks: self.tasks.revision(),
             rows,
-            file: self.file_open,
+            file: self.file_open(),
             held: table.read(cx).delegate().holds_rows(),
         };
         if self.exports.gate.as_ref() == Some(&gate) {
@@ -2035,23 +2027,9 @@ impl Workbench {
                         self.notice = carried;
                     }
                 }
-                Held::Open {
-                    file,
-                    at,
-                    more,
-                    from,
-                } => {
+                Held::Open { again, file } => {
                     self.stop_exports_of(None, cx);
-                    self.file_chosen(file, at, more, from, window, cx);
-                }
-                Held::OpenUrl {
-                    address,
-                    from,
-                    at,
-                    through,
-                } => {
-                    self.stop_exports_of(None, cx);
-                    self.open_address(address, from, at, through, window, cx);
+                    self.open_again(again, file, cx);
                 }
                 Held::Read { mut asked } => {
                     asked.replaced = asked.replaced.or(carried);

@@ -212,12 +212,10 @@ mod web {
     }
 
     /// What to register, to read: a dropped file, or a URL, on any origin
-    /// (alone, or as a [`Remote`] with a wait and a way to give the open
-    /// up). A file to write is [`register_writable`]'s.
+    /// ([`Remote`]). A file to write is [`register_writable`]'s.
     #[derive(Clone)]
     pub enum FileSource {
         File(web_sys::File),
-        Url(String),
         Remote(Remote),
     }
 
@@ -362,7 +360,6 @@ mod web {
     ) -> impl Future<Output = Result<FileInfo, Unregistered>> + 'static {
         let sent = engine.host_call(|| match source {
             FileSource::File(file) => call(|calls| calls.register_counted(name, &file)),
-            FileSource::Url(url) => call(|calls| calls.register_remote(name, &url.into())),
             FileSource::Remote(remote) => {
                 let source = js_sys::Object::new();
                 let set = |key: &str, value: JsValue| {

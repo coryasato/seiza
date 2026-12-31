@@ -2938,3 +2938,9 @@ Results: no results note (Tycho records no measurements); the tables are in [the
 - **The rule that a stalled host refuses every open has a gap, and it is before the deadline, not after.** The model's drain wouldn't end: a read given up early takes its deadline with it, while DuckDB's worker stays held. No case would have asked, since each half is right.
 - **Two of today's branches can't be reached.** An address refused over an open file because the worker is held, and its words changed when it lets go: a stall always closes the file first. The model says so on every sequence, so they aren't carried over.
 - **The model answered a stop too promptly to meet what follows one.** Its DuckDB failed everything it was asked in the same breath as it stopped, so nothing could happen in between, and a name was dropped on an engine that was gone; the code review found it by reading. With the failed answers left waiting like any other, the model meets it in 627 seeds. A fake that answers at once hides every fault that lives in the wait.
+
+### The second session: the workbench on it (2026-12-30)
+
+**Surprises:**
+- **Carrying out one effect can bring the next event.** Closing the old file asks things of DuckDB, and one of those answers may be the first word that it stopped, heard with the new file's registration still to be sent. The effects wait in one queue and the events don't, so what a new event asks for comes after what was already asked, the give-up included.
+- **Writing the holder trimmed the machine.** One effect had nothing left to carry out and another a number nobody read, which neither the cases nor the model could say: both only check what comes out, not whether anyone needs it.

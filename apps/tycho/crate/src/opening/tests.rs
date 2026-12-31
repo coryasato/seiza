@@ -156,7 +156,7 @@ fn a_dropped_parquet_file_is_sniffed_registered_read_and_shown() {
                 open: 1,
                 what: file.clone()
             },
-            Effect::Started { open: 1, at: 5.0 },
+            Effect::Started { at: 5.0 },
             Effect::Register {
                 open: 1,
                 name: path("file-1.parquet"),
@@ -218,7 +218,7 @@ fn a_chunked_file_is_read_with_nothing_registered() {
         assert_eq!(
             out[3..],
             [
-                Effect::Started { open, at: 5.0 },
+                Effect::Started { at: 5.0 },
                 Effect::Read {
                     open,
                     name: None,
@@ -502,6 +502,54 @@ fn the_sample_that_does_not_come_says_why() {
 }
 
 #[test]
+fn what_the_first_screen_says_of_a_file_unopened() {
+    let said = |why| {
+        let unopened = Unopened {
+            name: "a.parquet".into(),
+            why,
+        };
+        (unopened.line(), unopened.words())
+    };
+    let refused = |why| Why::Refused {
+        host: "files.example".into(),
+        why,
+    };
+    let whole = |words: &str| (words.to_owned(), words.to_owned());
+    let after = |words: &str| {
+        (
+            format!("Couldn't open a.parquet: {words}"),
+            words.to_owned(),
+        )
+    };
+    assert_eq!(
+        said(Why::Download(Unfetched::Network)),
+        whole(crate::files::SAMPLE_NEEDS_NETWORK)
+    );
+    assert_eq!(
+        said(Why::Download(Unfetched::Answered(500))),
+        after("the server answered 500")
+    );
+    assert_eq!(said(Why::Words("no memory".into())), after("no memory"));
+    assert_eq!(
+        said(Why::TooLarge("Too large.".into())),
+        whole("Too large.")
+    );
+    let line = |why| {
+        let said = remote::refusal(why, "files.example", "a.parquet", false);
+        format!("{}. {}", said.title, said.detail)
+    };
+    let gone = Refused::Host(Refusal::Status(404));
+    assert_eq!(
+        said(refused(gone)),
+        (line(gone), Refusal::Status(404).to_string())
+    );
+    assert_eq!(
+        said(refused(Refused::Stalled)),
+        (line(Refused::Stalled), String::new())
+    );
+}
+
+#[test]
 fn the_sample_pressed_gives_up_a_file_being_sniffed() {
     let mut machine = Machine::default();
     choose(&mut machine, "a.csv", Origin::Pick);
@@ -537,7 +585,7 @@ fn a_file_chosen_before_the_engine_is_ready_waits_for_it() {
         [
             Effect::Replace { again: false },
             kept,
-            Effect::Started { open, at: 5.0 }
+            Effect::Started { at: 5.0 }
         ]
     );
     assert!(matches!(machine.state(), State::Reading(_)));
@@ -600,13 +648,10 @@ fn a_links_address_waits_for_a_press_unless_this_tab_opened_it() {
         Some(Asks::OpenLink)
     );
     let out = machine.handle(Event::AskPressed, &at(9.0));
-    assert!(
-        out.contains(&Effect::Started { open: 1, at: 9.0 }),
-        "{out:?}"
-    );
+    assert!(out.contains(&Effect::Started { at: 9.0 }), "{out:?}");
     let mut machine = Machine::default();
     let out = machine.handle(link(false), &UP);
-    assert!(out.contains(&Effect::Started { open: 1, at: 5.0 }));
+    assert!(out.contains(&Effect::Started { at: 5.0 }));
     assert!(machine.asked().is_none());
 }
 
@@ -644,10 +689,7 @@ fn an_address_typed_over_a_file_asks_and_its_press_probes_with_the_file_shown() 
     assert_eq!(
         out[2..],
         [
-            Effect::Started {
-                open: 2,
-                at: 1_000.0
-            },
+            Effect::Started { at: 1_000.0 },
             Effect::AskFooter {
                 open: 2,
                 address: url("b.parquet"),
@@ -1063,10 +1105,7 @@ fn a_stalled_read_refuses_every_open_until_the_worker_lets_go() {
     );
     assert_eq!(*failed(&machine), refused("c.csv", Refused::Stalled));
     assert_eq!(machine.handle(Event::Freed { hold: 9 }, &UP), vec![]);
-    let freed = vec![Effect::LetGo {
-        host: "files.example".into(),
-    }];
-    assert_eq!(machine.handle(Event::Freed { hold: 1 }, &UP), freed);
+    assert_eq!(machine.handle(Event::Freed { hold: 1 }, &UP), vec![]);
     assert_eq!(*failed(&machine), refused("c.csv", Refused::LetGo));
     assert_eq!(machine.handle(Event::Freed { hold: 1 }, &UP), vec![]);
     dropped(&mut machine, "c.csv", Kind::Csv, &UP);

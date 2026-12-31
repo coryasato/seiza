@@ -76,7 +76,7 @@ fn credit(credit: Option<&str>, fetched: Option<&str>) -> Option<String> {
     })
 }
 
-/// A Parquet file registered and its summary read ([`open`]).
+/// A Parquet file registered and its summary read ([`read`]).
 #[cfg(target_family = "wasm")]
 pub struct Opened {
     pub summary: ParquetSummary,
@@ -91,7 +91,7 @@ pub struct Opened {
     pub footer: Option<crate::fetch::Layout>,
 }
 
-/// Why [`open`] didn't open the file.
+/// Why a file wasn't opened ([`register`], [`read`], [`open`]).
 #[derive(Debug)]
 pub enum Unopened {
     /// The engine's answer: DuckDB couldn't read the file, the engine
@@ -104,8 +104,8 @@ pub enum Unopened {
     Told(crate::remote::Refused),
     /// A URL's file is past the limit (`crate::limits`), in its words.
     TooLarge(String),
-    /// A URL's footer was asked about, and not allowed: "Not now", or an
-    /// open with no press to ask for it (DuckDB's reopen).
+    /// A URL's footer isn't allowed, in an open with no press to ask for it
+    /// (DuckDB's reopen).
     NotNow,
 }
 
@@ -123,37 +123,38 @@ pub fn unread(error: seiza_duckdb::EngineError, remote: bool, status: Option<u16
 }
 
 /// Registers `source` under the SQL name `name` and reads its summary
-/// (shown as `display_name`; [`FileSummary::parquet`] makes it the frame's).
-/// A URL's two ends and its size are read before DuckDB is asked anything
-/// of it: a file they refuse is dropped from the engine, and so is a URL's
-/// that fails after it's registered, so nothing of it stays. Each query's
-/// id goes to `sent` as it's sent. A URL's footer is `gate`d before DuckDB
+/// (shown as `display_name`; [`FileSummary::parquet`] makes it the frame's):
+/// [`register`], then [`read`]. A URL's footer is `gate`d before DuckDB
 /// reads it: given the file's size and the footer's length its tail
 /// claims, it answers what reads the file where the read may go on (the
-/// ledger's `Step::Open`), held until the open's last query answers, and
-/// the open ends [`Unopened::NotNow`] where it may not.
+/// ledger's `Step::Open`), and the open ends [`Unopened::NotNow`] where it
+/// may not. The recovery's way to open the file again; a file chosen takes
+/// the two steps apart (`crate::opening`).
 #[cfg(target_family = "wasm")]
 pub async fn open(
     engine: &seiza_duckdb::Engine,
     name: &str,
     display_name: &str,
     source: crate::sources::FileSource,
-    sent: impl Fn(seiza_duckdb::RequestId),
     gate: impl AsyncFnOnce(u64, u64) -> Option<crate::consent::Read>,
 ) -> Result<Opened, Unopened> {
-    open_from(
-        engine,
-        name,
-        display_name,
-        Registering::Source(source),
-        sent,
-        gate,
-    )
-    .await
+    let probed = register(engine, name, display_name, source).await?;
+    // Nothing has read the footer yet: the probe read the file's ends.
+    let granted = match &probed.remote {
+        Some((size, _, footer)) => match gate(*size, *footer).await {
+            Some(read) => Some(read),
+            None => {
+                let _ = engine.drop_file(name).await;
+                return Err(Unopened::NotNow);
+            }
+        },
+        None => None,
+    };
+    read(engine, name, probed, granted, |_| {}).await
 }
 
 /// A file registered and its two ends read, before DuckDB is asked
-/// anything of it ([`probe`]): what [`open_from`] goes on from.
+/// anything of it ([`register`], [`probe`]): what [`read`] goes on from.
 #[cfg(target_family = "wasm")]
 pub struct Probed {
     info: crate::sources::FileInfo,
@@ -161,18 +162,23 @@ pub struct Probed {
     remote: Option<(u64, crate::sources::RemoteFacts, u64)>,
 }
 
-/// What [`open_from`] registers, or what was registered already.
 #[cfg(target_family = "wasm")]
-pub enum Registering {
-    Source(crate::sources::FileSource),
-    Probed(Probed),
+impl Probed {
+    /// A URL's size, and the footer's length its last bytes claim.
+    pub fn footer(&self) -> Option<crate::opening::Footer> {
+        let (size, _, length) = self.remote.as_ref()?;
+        Some(crate::opening::Footer {
+            size: *size,
+            length: *length,
+        })
+    }
 }
 
 /// Registers a URL's `source` under `name` and reads what its host
 /// answered of the file's size and two ends, asking DuckDB nothing: an
 /// address that reads nothing (refused, not Parquet, past the limit, no
 /// answer in the probe's wait) is refused here, its name dropped. An open
-/// over a file still shown asks this first (`Workbench::open_address`), so
+/// over a file still shown asks this first (`crate::opening`'s `Probe`), so
 /// the file stays where the address reads nothing.
 #[cfg(target_family = "wasm")]
 pub async fn probe(
@@ -181,13 +187,38 @@ pub async fn probe(
     display_name: &str,
     source: crate::sources::FileSource,
 ) -> Result<Probed, Unopened> {
+    let url = matches!(source, crate::sources::FileSource::Remote(_));
     let registered = crate::sources::register_file(engine, name, source).await;
     let probed = checked(registered, display_name);
-    if probed.is_err() {
-        // As an open's own failure: no name is left behind.
+    if probed.is_err() && url {
+        // A refused URL leaves no name behind; while the engine is down
+        // this fails as any call does, with nothing to drop.
         let _ = engine.drop_file(name).await;
     }
     probed
+}
+
+/// [`probe`], for a file DuckDB reads next: its Parquet extension's
+/// download, independent, overlaps the registration.
+#[cfg(target_family = "wasm")]
+pub async fn register(
+    engine: &seiza_duckdb::Engine,
+    name: &str,
+    display_name: &str,
+    source: crate::sources::FileSource,
+) -> Result<Probed, Unopened> {
+    let url = matches!(source, crate::sources::FileSource::Remote(_));
+    let parquet = engine.load_parquet();
+    let probed = probe(engine, name, display_name, source).await;
+    let parquet = parquet.await;
+    let probed = probed?;
+    if let Err(error) = parquet {
+        if url {
+            let _ = engine.drop_file(name).await;
+        }
+        return Err(Unopened::Engine(error));
+    }
+    Ok(probed)
 }
 
 /// What a registration answered, read: a URL's two ends and its size
@@ -218,45 +249,23 @@ fn checked(
     Ok(Probed { info, remote })
 }
 
-/// [`open`], from a source or from a file [`probe`] registered already.
+/// Reads the summary of the file registered as `name` ([`register`], or
+/// [`probe`]), `granted` what reads a URL's, held until the last query
+/// answers. Each query's id goes to `sent` as it's sent. A URL's that fails
+/// is dropped from the engine, so nothing of it stays.
 #[cfg(target_family = "wasm")]
-pub async fn open_from(
+pub async fn read(
     engine: &seiza_duckdb::Engine,
     name: &str,
-    display_name: &str,
-    registering: Registering,
+    probed: Probed,
+    granted: Option<crate::consent::Read>,
     sent: impl Fn(seiza_duckdb::RequestId),
-    gate: impl AsyncFnOnce(u64, u64) -> Option<crate::consent::Read>,
 ) -> Result<Opened, Unopened> {
-    use crate::sources::FileSource;
-
-    let url = match &registering {
-        Registering::Source(source) => {
-            matches!(source, FileSource::Url(_) | FileSource::Remote(_))
-        }
-        Registering::Probed(probed) => probed.info.remote.is_some(),
-    };
-    // Independent: the extension's download overlaps the registration.
-    let parquet = engine.load_parquet();
-    let probed = match registering {
-        Registering::Source(source) => {
-            let info = crate::sources::register_file(engine, name, source);
-            checked(info.await, display_name)
-        }
-        Registering::Probed(probed) => Ok(probed),
-    };
-    let parquet = parquet.await;
+    let Probed { info, remote } = probed;
+    let url = remote.is_some();
     let opened = async {
-        let Probed { info, remote } = probed?;
-        parquet.map_err(Unopened::Engine)?;
-        // Nothing has read the footer yet: the probe read the file's ends.
-        let _granted = match &remote {
-            Some((size, _, footer)) => match gate(*size, *footer).await {
-                Some(read) => Some(read),
-                None => return Err(Unopened::NotNow),
-            },
-            None => None,
-        };
+        // A probe over a file shown loaded nothing; else it's loaded.
+        engine.load_parquet().await.map_err(Unopened::Engine)?;
         let remote = remote.map(|(size, facts, _)| (size, facts));
         let summary = seiza_duckdb::tall_table::read_parquet_summary(
             engine,
@@ -298,9 +307,9 @@ pub async fn open_from(
         })
     }
     .await;
+    drop(granted);
     if opened.is_err() && url {
-        // A refused or unreadable URL leaves no name behind; while the
-        // engine is down this fails as any call does, with nothing to drop.
+        // Unreadable: as a refused one, no name is left behind.
         let _ = engine.drop_file(name).await;
     }
     opened

@@ -1486,7 +1486,7 @@ impl Workbench {
         let view = view.ok()??;
         let (rows, known) = this
             .update(cx, |this, _| {
-                let rows = (this.file_open, asked.of.clone());
+                let rows = (this.file_open(), asked.of.clone());
                 let measured = this.works.sorted.as_ref();
                 let known = measured.and_then(|(of, varying)| (*of == rows).then_some(*varying));
                 (rows, known)
@@ -1653,7 +1653,7 @@ impl Workbench {
     /// The next grouping's table's name.
     fn next_stored(&mut self) -> String {
         self.stored_count += 1;
-        crate::table::stored_name(self.file_open, self.stored_count)
+        crate::table::stored_name(self.file_open(), self.stored_count)
     }
 
     /// Task `id` answered: it leaves the queue, the next starts.

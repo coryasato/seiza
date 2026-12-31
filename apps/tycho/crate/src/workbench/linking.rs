@@ -101,7 +101,7 @@ impl Workbench {
         let shown = views.shown();
         let name = (shown.id != crate::views::ALL_ROWS).then_some(&shown.name);
         let written = Written::linked(view, name);
-        let address = self.remote.as_ref().map(|remote| &remote.address);
+        let address = self.remote().map(|remote| &remote.address);
         let key = format!(
             "{}\n{}",
             address.map(Address::fragment).unwrap_or_default(),
@@ -153,7 +153,7 @@ impl Workbench {
         self.linking.unread = None;
         cx.notify();
         let open = matches!(self.load, Load::Open { .. });
-        self.linking.over = open.then_some(self.file_open);
+        self.linking.over = open.then_some(self.file_open());
         // Over the open file: a view of no address, or of the open file's
         // own; of another address, it waits for that file, which the built
         // ask opens.
@@ -161,8 +161,7 @@ impl Workbench {
             && match &address {
                 None => true,
                 Some(address) => self
-                    .remote
-                    .as_ref()
+                    .remote()
                     .is_some_and(|remote| remote.address == *address),
             };
         let written = match view {
@@ -341,7 +340,7 @@ impl Workbench {
     /// whatever was held over the file before go. A CSV read otherwise than
     /// the link's view reads it (one chosen as the link arrived) is said.
     pub(super) fn link_ready(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.linking.over != Some(self.file_open) {
+        if self.linking.over != Some(self.file_open()) {
             self.link_let_go();
             self.linking.unread = None;
         }
@@ -351,8 +350,7 @@ impl Workbench {
         };
         if let Some(address) = &linked.address
             && !self
-                .remote
-                .as_ref()
+                .remote()
                 .is_some_and(|remote| remote.address == *address)
         {
             return;

@@ -71,7 +71,7 @@ impl Workbench {
         step: Step,
         queries: Option<&[&[&str]]>,
     ) -> Option<(u64, Option<Asks>)> {
-        let remote = self.remote.as_ref()?;
+        let remote = self.remote()?;
         let (size, _) = remote.facts.as_ref()?;
         let host = remote.address.host();
         let layout = remote.footer.as_ref();
@@ -86,7 +86,7 @@ impl Workbench {
     pub(super) fn figure_of(&self, step: Step, columns: &[&str]) -> u64 {
         match self.remote_figure(step, Some(&[columns])) {
             Some((bytes, _)) => bytes,
-            None if self.remote.is_some() => u64::MAX,
+            None if self.remote().is_some() => u64::MAX,
             None => 0,
         }
     }
@@ -150,7 +150,7 @@ impl Workbench {
         work: &Work,
         cx: &App,
     ) -> Option<(u64, Option<Asks>)> {
-        self.remote.as_ref()?;
+        self.remote()?;
         let (_, controller) = self.view_parts(view)?;
         let owned = |columns: Vec<&str>| -> Vec<String> {
             columns.into_iter().map(str::to_owned).collect()
@@ -316,7 +316,7 @@ impl Workbench {
         let Some(current) = self.views().map(crate::views::Views::current) else {
             return unasked();
         };
-        if self.remote.is_none() || !self.reads_file(current, cx) {
+        if self.remote().is_none() || !self.reads_file(current, cx) {
             return unasked();
         }
         let Load::Open { view, .. } = &self.load else {
@@ -570,7 +570,7 @@ impl Workbench {
     /// whatever the view's sort (a profile's scan is the source's). None
     /// for any other source.
     pub(super) fn profile_fetch(&self, cx: &App) -> Option<crate::profile::Fetch> {
-        let remote = self.remote.as_ref()?;
+        let remote = self.remote()?;
         let (size, _) = remote.facts.as_ref()?;
         let current = self.views()?.current();
         if !self.reads_file(current, cx) {
@@ -673,7 +673,7 @@ impl Workbench {
         selected: &crate::summary::Selected,
         cx: &App,
     ) -> Option<(u64, Option<Asks>)> {
-        let remote = self.remote.as_ref()?;
+        let remote = self.remote()?;
         if !self.reads_file_rows(view, cx) {
             return None;
         }
@@ -784,43 +784,22 @@ impl Workbench {
     /// The open of `address`, a file of `size` bytes whose tail claims a
     /// footer of `length`, asks the ledger before DuckDB reads the footer
     /// (URL 20): what reads it where it's granted (under the line, or no
-    /// larger than the footer allowed this address in this tab), else what
-    /// the open awaits, sent at the box's press
-    /// ([`Workbench::answer_footer`]; then [`Workbench::footer_read`]).
+    /// larger than the footer allowed this address in this tab), else none,
+    /// the box drawn, and asked again once it's pressed
+    /// ([`Workbench::answer_footer`]).
     #[cfg(target_family = "wasm")]
     pub(super) fn ask_footer(
         &mut self,
         address: String,
         size: u64,
         length: u64,
-        cx: &mut Context<Self>,
-    ) -> Result<consent::Read, futures::channel::oneshot::Receiver<()>> {
+    ) -> Option<consent::Read> {
         let bytes = crate::fetch::footer(length);
         let mut consent = self.consent.borrow_mut();
         // The file it opens is the ledger's from here: what was open
         // closed before the open began.
         consent.file(Some(size));
         match consent.request(consent::Step::Open { address }, bytes) {
-            Answer::Granted(read) => Ok(read),
-            Answer::Ask(id) => {
-                let (send, press) = futures::channel::oneshot::channel();
-                self.footer_wait = Some((id, send));
-                cx.notify();
-                Err(press)
-            }
-        }
-    }
-
-    /// The open of `address` after its footer's box was pressed: what
-    /// reads it, the press's grant covering its footer of `length`.
-    #[cfg(target_family = "wasm")]
-    pub(super) fn footer_read(&mut self, address: String, length: u64) -> Option<consent::Read> {
-        let step = consent::Step::Open { address };
-        match self
-            .consent
-            .borrow_mut()
-            .request(step, crate::fetch::footer(length))
-        {
             Answer::Granted(read) => Some(read),
             Answer::Ask(_) => None,
         }
@@ -873,13 +852,7 @@ impl Workbench {
         if !opens || self.consent.borrow_mut().answer(id, shown, press).is_none() {
             return;
         }
-        match self.footer_wait.take() {
-            Some((waiting, send)) if waiting == id && allow => {
-                let _ = send.send(());
-                cx.notify();
-            }
-            _ => self.cancel_open(cx),
-        }
+        self.opening_event(crate::opening::Event::FooterPressed { allow }, cx);
     }
 
     /// The footer's ask, as the first screen's box draws it (URL 20).
@@ -893,7 +866,7 @@ impl Workbench {
         let consent::Figure::Bytes(bytes) = ask.figure else {
             return None;
         };
-        let address = &self.remote.as_ref()?.address;
+        let address = self.opening.job()?.address()?;
         let words = crate::remote::footer_ask(&address.name(), bytes, &address.host());
         Some(crate::frame::FooterAskView {
             ask: ask.id.0,
@@ -947,7 +920,7 @@ impl Workbench {
     /// workbench's counter is read at each poll: a file registered again
     /// meanwhile counts on from the last one's (`ReadCounter::continuing`).
     pub(super) fn watch_fetch(&mut self, id: TaskId, whole: u64, cx: &mut Context<Self>) {
-        let (Some(counter), Some(remote)) = (&self.read_counter, &self.remote) else {
+        let (Some(counter), Some(remote)) = (&self.read_counter, self.remote()) else {
             return;
         };
         let host = remote.address.host();
@@ -1004,7 +977,7 @@ impl Workbench {
         let Load::Open { table, .. } = &self.load else {
             return None;
         };
-        let host = self.remote.as_ref()?.address.host();
+        let host = self.remote()?.address.host();
         let table = table.read(cx);
         let asked = table.delegate().asked()?;
         let words = crate::remote::rows_ask(&asked, table.rows(), &host);

@@ -631,7 +631,7 @@ impl Workbench {
         {
             return Err(crate::table::still_loading(crate::table::ADD_A_VIEW));
         }
-        let open = self.opens_of_file();
+        let open = self.file_open();
         let Load::Open { views, .. } = &mut self.load else {
             return Err("No file is open.".into());
         };
@@ -747,7 +747,7 @@ impl Workbench {
             .map(super::tasks::Remake::of_a_copy);
         // Added through the list's own duplicate, so it's numbered and
         // placed after its view; its table is made here.
-        let open = self.opens_of_file();
+        let open = self.file_open();
         let engine = cx.global::<seiza_duckdb::Engine>().clone();
         let Load::Open { views, .. } = &mut self.load else {
             return;
@@ -1098,11 +1098,6 @@ impl Workbench {
         {
             self.notice = None;
         }
-    }
-
-    /// The open's number, which names its tables.
-    pub(super) fn opens_of_file(&self) -> u64 {
-        self.file_open
     }
 
     /// A press in the list refused: said in the notice, as a menu's

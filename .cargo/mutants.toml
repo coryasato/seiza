@@ -28,9 +28,25 @@ exclude_re = [
     # The same: `just tycho remote --only signed` holds it, whose link
     # expires before its footer's read and is said with the host's 403.
     'sources\.rs:.* replace web::ReadCounter::refused_status -> Option<u16> with ',
-    # Built for the wasm alone: every scenario of `just tycho remote` that
-    # opens a file goes through it.
-    'dataset\.rs:.* replace open_from -> Result<Opened, Unopened> with ',
+    # Built for the wasm alone, the engine's half of an open: every check
+    # that opens a Parquet file registers it, then reads it.
+    'dataset\.rs:.* replace register -> Result<Probed, Unopened> with ',
+    'dataset\.rs:.* replace read -> Result<Opened, Unopened> with ',
+    # The same: `just tycho recovery` opens the file again through it.
+    'dataset\.rs:.* replace open -> Result<Opened, Unopened> with ',
+    # The same: `just tycho remote --only open` opens an address over a file
+    # through it.
+    'dataset\.rs:.* replace probe -> Result<Probed, Unopened> with ',
+    # The same: a URL's file that reads would lose its name, so every
+    # scenario of `just tycho remote` that opens one fails.
+    'dataset\.rs:.* replace && with \|\| in (probe|read)$',
+    # The same: with none, or another's length, no footer is asked about
+    # (`just tycho remote --only footer`).
+    'dataset\.rs:.* replace Probed::footer -> Option<crate::opening::Footer> with ',
+    # The page's calls, built for the wasm alone: `just tycho engine` presses
+    # the sample, `read` drops a file, and `remote --only links` follows a
+    # link and presses its ask.
+    'frame\.rs:.* replace web::(open_file|open_url|ask_open|open_sample) with \(\)$',
     # Past the `COPY`, the bytes read are said only as a stored file is
     # saved to the one picked (`Machine::save`): a file built in DuckDB's
     # memory has none stored, so nothing reads what this would keep.

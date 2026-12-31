@@ -6,9 +6,8 @@
 //! the page's (`crate::frame::open_file`). A Parquet file goes through one pipeline (register, read
 //! the footer's metadata, page rows); a CSV through another (cut into
 //! chunks, each copied into a table, the rows growing as they come;
-//! `crate::csv`). A new file replaces the current one, whether it's still
-//! opening or already showing rows: its queries are cancelled, its answers
-//! ignored, and a CSV's tables dropped.
+//! `crate::csv`). What opens, and what it replaces, is the open's machine's
+//! (`crate::opening`; `opening` carries it out).
 //!
 //! The command bar's actions run here too (`crate::frame::command`):
 //! parsed and checked by `crate::command`, run on the controller and then
@@ -36,6 +35,8 @@ mod linking;
 #[cfg(target_family = "wasm")]
 mod nesting;
 #[cfg(target_family = "wasm")]
+mod opening;
+#[cfg(target_family = "wasm")]
 mod recovering;
 #[cfg(target_family = "wasm")]
 mod remoting;
@@ -56,15 +57,18 @@ use gpui_kit::*;
 use crate::command::Catalog;
 use crate::dataset::FileSummary;
 #[cfg(target_family = "wasm")]
-use crate::dataset::format_count;
+use crate::dataset::format_bytes;
 #[cfg(target_family = "wasm")]
-use crate::dataset::{format_bytes, sample};
+use crate::dataset::format_count;
 use crate::frame::{ActiveCell, Answer, ColumnFacts, EngineView, FileView, FrameView, Line};
-use crate::log::{Log, Origin};
+use crate::log::Log;
+#[cfg(target_family = "wasm")]
+use crate::log::Origin;
+#[cfg(target_family = "wasm")]
+use crate::opening::Through;
+use crate::opening::{Source, State};
 use crate::table::RowTable;
 use crate::view::{Controller, ViewState};
-#[cfg(target_family = "wasm")]
-use crate::view::{SourceKind, SourceView};
 use seiza_duckdb::EngineStatus;
 use seiza_tall_table::TallTable;
 #[cfg(target_family = "wasm")]
@@ -122,11 +126,6 @@ const ROWS_MOVED: &str =
 /// "Shared copies").
 #[cfg(target_family = "wasm")]
 const SORT_HOLD: std::time::Duration = std::time::Duration::from_millis(500);
-
-/// How often an open's deadline is looked at while its clock is stopped
-/// (the footer's ask waiting on the visitor).
-#[cfg(target_family = "wasm")]
-const DEADLINE_POLL_MS: u64 = 250;
 
 /// The panel's waterfall section for the current open, timed from the
 /// click, drop, or choice.
@@ -222,32 +221,9 @@ struct ProfileSeen {
     expect(dead_code, reason = "only the web build opens files")
 )]
 enum Load {
-    Idle,
-    /// Registering the file and reading its metadata; or, before the engine
-    /// is locked down, held unregistered in [`Workbench::held`] until it is
-    /// ([`Workbench::hold`]): nothing reaches the engine before the lock.
-    Opening {
-        name: SharedString,
-        /// The sample, downloading or opening (its button spins, not the
-        /// file button).
-        sample: bool,
-        /// The sample's download, before it's registered.
-        downloading: bool,
-        /// Dropping it stops the open at its next await. None for a CSV,
-        /// whose task runs on to drop its tables (`csv`).
-        #[cfg(target_family = "wasm")]
-        _task: Option<Task<()>>,
-        /// The metadata queries sent so far, to cancel if a new file comes.
-        #[cfg(target_family = "wasm")]
-        sent: std::rc::Rc<std::cell::RefCell<Vec<seiza_duckdb::RequestId>>>,
-        #[cfg(target_family = "wasm")]
-        csv: Option<crate::chunked::Stop>,
-        /// A URL's open sent to the engine: its way to give the open up,
-        /// and the SQL name it registers under, dropped if it's replaced
-        /// (the registration may land after it's given up).
-        #[cfg(target_family = "wasm")]
-        url: Option<(crate::sources::GiveUp, String)>,
-    },
+    /// No file open: where one that's opening is, or why one didn't, is the
+    /// open's machine's (`crate::opening`).
+    None,
     Open {
         summary: Box<FileSummary>,
         /// The sample, not a file from this device.
@@ -257,190 +233,43 @@ enum Load {
         /// table's events and a CSV's growth keep up to date.
         view: Box<Controller>,
         /// A CSV's load, which runs on after its first rows show.
-        csv: Option<CsvLoad>,
+        csv: Option<Box<CsvLoad>>,
         /// The file's views: the shown one's table and controller are
         /// `table` and `view`, the others parked in theirs
         /// (`viewing::Slot`).
         views: crate::views::Views<viewing::Slot>,
-    },
-    Failed {
-        name: SharedString,
-        message: SharedString,
-        /// `message` is the whole line, not what follows "Couldn't open
-        /// {name}: " (the sample with no network, `files::Unfetched`).
-        whole: bool,
-        /// A file from a URL refused: the first screen's alert, its
-        /// heading and its line wide and at a phone (URL 12 and 15).
-        refused: Option<crate::frame::RefusedView>,
+        /// What its open handed over with it.
+        #[cfg(target_family = "wasm")]
+        file: Box<OpenFile>,
     },
 }
 
-/// The file from a URL being opened or open: its address, kept from the
-/// visitor's ask until another file replaces it, and what its open read of
-/// its host, compared when a later read fails.
+/// What the open file keeps of its open (`crate::opening::File`), gone with
+/// it.
+#[cfg(target_family = "wasm")]
+struct OpenFile {
+    /// The open's number, which names its tables, and the groupings stored
+    /// for it.
+    open: u64,
+    /// A Parquet file's SQL name and source, to register it again after a
+    /// failed read (`TallTableEvent::ReadFailed`).
+    parquet: Option<(String, crate::sources::FileSource)>,
+    /// Its address and what its host said, where it's from a URL.
+    remote: Option<RemoteFile>,
+}
+
+/// The open file from a URL: its address, and what its open read of its
+/// host, compared when a later read fails.
 #[cfg(target_family = "wasm")]
 #[derive(Debug, Clone)]
 struct RemoteFile {
     address: crate::remote::Address,
-    /// Its size and `Last-Modified` at the open, once registered.
+    /// Its size and `Last-Modified` at the open.
     facts: Option<(u64, Option<String>)>,
-    /// Its row groups and column chunks, once open
+    /// Its row groups and column chunks
     /// (`crate::dataset::Opened`): what every figure said of it reckons
     /// from (`crate::fetch`).
     footer: Option<crate::fetch::Layout>,
-}
-
-/// How an address reached [`Workbench::open_address`].
-#[cfg(target_family = "wasm")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Through {
-    /// Typed or pasted in a box: asked about over a file it would replace.
-    Typed,
-    /// "Open the file" pressed in that ask: the command whose answer was
-    /// the ask's title (0 for none), where what became of it is said.
-    Pressed(u32),
-    /// A link's, the page's own `#`.
-    Link,
-}
-
-/// An address's probe over a file still shown ([`Workbench::probe_over`]):
-/// its task, and what gives it up (the notice's ×, any other open, the
-/// file closed), its registration dropped.
-#[cfg(target_family = "wasm")]
-struct Probing {
-    _task: Task<()>,
-    give_up: Option<crate::sources::GiveUp>,
-    sql_name: String,
-    /// Its line, drawn in the notice's place while it's out, over
-    /// whatever the notice holds (an ask waiting on a press stays under
-    /// it, and is drawn again if the address reads nothing or is given
-    /// up; the last address's refusal is cleared as this one starts): no
-    /// other notice takes its × away.
-    notice: Notice,
-}
-
-#[cfg(target_family = "wasm")]
-impl Probing {
-    /// Given up: its registration answers `Cancelled` and leaves no name,
-    /// whenever it lands; one that landed already is dropped.
-    fn give_up(self, engine: &seiza_duckdb::Engine) {
-        if let Some(give_up) = &self.give_up {
-            give_up.now();
-        }
-        drop(engine.drop_file(&self.sql_name));
-    }
-}
-
-/// `source` for an open of its own: a URL's with a way to give it up (a
-/// kept one has none: [`lasting`]), so Cancel, a replace, or a stop always
-/// reaches its registration.
-#[cfg(target_family = "wasm")]
-fn giving_up(source: crate::sources::FileSource) -> crate::sources::FileSource {
-    use crate::sources::{FileSource, GiveUp, Remote};
-    match source {
-        FileSource::Remote(Remote {
-            url,
-            wait_ms,
-            give_up: None,
-        }) => FileSource::Remote(Remote {
-            url,
-            wait_ms,
-            give_up: GiveUp::new(),
-        }),
-        other => other,
-    }
-}
-
-/// `source` as it is kept to be registered again: a URL's without its
-/// way to give up, which belonged to the open that's over.
-#[cfg(target_family = "wasm")]
-fn lasting(source: &crate::sources::FileSource) -> crate::sources::FileSource {
-    use crate::sources::{FileSource, Remote};
-    match source {
-        FileSource::Remote(remote) => FileSource::Remote(Remote {
-            url: remote.url.clone(),
-            wait_ms: remote.wait_ms,
-            give_up: None,
-        }),
-        other => other.clone(),
-    }
-}
-
-impl Load {
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        expect(dead_code, reason = "only the web build opens files")
-    )]
-    /// Whether the sample (`true`) or a file from this device is opening.
-    fn opening(&self, which_sample: bool) -> bool {
-        matches!(self, Self::Opening { sample, .. } if *sample == which_sample)
-    }
-}
-
-/// An open held until the engine is locked down ([`Workbench::held`]).
-#[cfg(target_family = "wasm")]
-enum Held {
-    Parquet {
-        name: SharedString,
-        sql_name: String,
-        source: crate::sources::FileSource,
-        open: crate::opens::Open,
-        started_at: f64,
-    },
-    /// A CSV or a JSON Lines file.
-    Chunked {
-        name: SharedString,
-        file: web_sys::File,
-        open: crate::opens::Open,
-        started_at: f64,
-        /// What it's read as, a CSV with the corrections it's read with
-        /// (a file opened anew by one).
-        read: Chunked,
-    },
-}
-
-#[cfg(target_family = "wasm")]
-impl Held {
-    /// Whether it opens a kept handle (`Open::is_again`).
-    fn is_again(&self) -> bool {
-        match self {
-            Self::Parquet { open, .. } | Self::Chunked { open, .. } => open.is_again(),
-        }
-    }
-
-    fn name(&self) -> SharedString {
-        match self {
-            Self::Parquet { name, .. } | Self::Chunked { name, .. } => name.clone(),
-        }
-    }
-
-    /// Starts the open it held: the sample's still shows as the sample.
-    fn open(self, workbench: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>) {
-        let sample = workbench.load.opening(true);
-        match self {
-            Self::Parquet {
-                name,
-                sql_name,
-                source,
-                open,
-                started_at,
-            } => workbench.open(name, sql_name, source, open, started_at, window, cx),
-            Self::Chunked {
-                name,
-                file,
-                open,
-                started_at,
-                read,
-            } => workbench.open_chunked(name, file, open, started_at, read, window, cx),
-        }
-        if let Load::Opening { sample: shown, .. } = &mut workbench.load {
-            *shown = sample;
-        }
-        // The open kept its handle anew: the sample's is the sample still.
-        if sample {
-            workbench.kept_is_sample();
-        }
-    }
 }
 
 /// Whether the engine takes files: with Tycho's lockdown, `Ready` only once
@@ -561,19 +390,10 @@ impl LoadReading {
     }
 }
 
-/// What a file read in chunks is read as: a CSV, with the corrections it
-/// is read with, or a JSON Lines file.
-#[cfg(target_family = "wasm")]
-#[derive(Debug, Clone, PartialEq)]
-enum Chunked {
-    Csv(crate::read::Corrections),
-    Lines,
-}
-
 /// A format's reader of the chunked load, as the workbench shows it.
 #[cfg(target_family = "wasm")]
 trait ShownReader: crate::chunked::Reader {
-    /// A JSON Lines file's: its first chunk's refusals are its own words.
+    /// A JSON Lines file's: a read again's words are its own.
     const LINES: bool;
 
     /// How the file is read so far.
@@ -618,10 +438,47 @@ impl ShownReader for crate::jsonl::Reader {
 /// A chunked file's load, as its task runs it.
 #[cfg(target_family = "wasm")]
 struct Loading {
-    name: SharedString,
     open: u64,
     stop: crate::chunked::Stop,
-    started_at: f64,
+    /// The file takes the focus as it's shown.
+    window: AnyWindowHandle,
+}
+
+/// A chunked file's first chunk in, as its task hands it to the open.
+#[cfg(target_family = "wasm")]
+struct FirstChunk {
+    chunk: crate::chunked::Chunk,
+    /// The file's bytes, as shown.
+    bytes: u64,
+    columns: Vec<seiza_duckdb::sql::ColumnInfo>,
+    names: crate::chunked::OwnNames,
+    reading: LoadReading,
+    unzipped: Option<crate::chunked::Unzipped>,
+    met: Option<crate::chunked::Ended>,
+    /// It ends where a damaged file is cut: the load's next step says so.
+    cut: bool,
+    stop: crate::chunked::Stop,
+}
+
+#[cfg(target_family = "wasm")]
+impl FirstChunk {
+    fn of<R: ShownReader>(
+        ingest: &crate::chunked::Ingest<crate::chunked::Browser, R>,
+        chunk: crate::chunked::Chunk,
+        stop: crate::chunked::Stop,
+    ) -> Self {
+        Self {
+            chunk,
+            bytes: ingest.size() as u64,
+            columns: ingest.columns(),
+            names: ingest.own_names(),
+            reading: ingest.reader().shown(),
+            unzipped: ingest.unzipped(),
+            met: ingest.met_end(),
+            cut: ingest.cut().is_some(),
+            stop,
+        }
+    }
 }
 
 /// A chunked load's next step, as its task tells the workbench.
@@ -650,7 +507,7 @@ impl Loading {
     async fn run<R: ShownReader>(
         &self,
         this: &WeakEntity<Workbench>,
-        cx: &mut AsyncWindowContext,
+        cx: &mut AsyncApp,
         host: crate::chunked::Browser,
         started: Result<(R, crate::chunked::First), seiza_duckdb::EngineError>,
     ) -> bool {
@@ -675,24 +532,18 @@ impl Loading {
             _ if stop.stopped() => false,
             Err(error) => {
                 let _ = this.update(cx, |this, cx| {
-                    this.chunked_failed(self.name.clone(), error, R::LINES, self.started_at, cx);
+                    this.first_chunk_failed(open, &error, cx);
                 });
                 false
             }
             Ok((mut ingest, chunk)) => {
-                let shown = this.update_in(cx, |this, window, cx| {
-                    this.chunked_opened(
-                        self.name.clone(),
-                        &ingest,
-                        chunk,
-                        open,
-                        stop.clone(),
-                        self.started_at,
-                        window,
-                        cx,
-                    );
+                let first = FirstChunk::of(&ingest, chunk, stop.clone());
+                let shown = self.window.update(cx, |_, window, cx| {
+                    this.update(cx, |this, cx| {
+                        this.first_chunk_in(open, first, window, cx);
+                    })
                 });
-                let mut keep = shown.is_ok();
+                let mut keep = matches!(shown, Ok(Ok(())));
                 while keep {
                     let next = ingest.next().await;
                     if stop.stopped() {
@@ -1197,7 +1048,8 @@ enum About {
     /// find's term goes or is searched.
     Find,
     /// An address opened over the file shown, asked of its host first
-    /// (`Workbench::probe_over`): cleared as it answers, or by its ×.
+    /// (`crate::opening::Beside::Probing`): it goes as its host answers, or
+    /// by its ×.
     Probe,
     /// Kept views this file doesn't fit, with their button ("Forget it",
     /// `Workbench::kept_forget_unopened`): cleared by it, or the next
@@ -1236,39 +1088,17 @@ pub(crate) struct SpreadAsk {
 pub struct Workbench {
     load: Load,
     notice: Option<Notice>,
-    /// Numbers opens, each once (`crate::opens`): every file registers
-    /// under its own SQL name, and a sniff that isn't the last choice is
-    /// dropped.
-    opens: crate::opens::Opens,
-    /// Reading a chosen file's first and last bytes (`files::sniff`). A newer
-    /// choice replaces it.
+    /// Where a file being opened is, and why the last one wasn't: the open's
+    /// machine, which decides everything of an open up to the file shown
+    /// (`workbench/opening.rs` carries out what it answers).
+    opening: crate::opening::Machine,
+    /// What the page has of each open under way.
     #[cfg(target_family = "wasm")]
-    sniffing: Option<Task<()>>,
-    /// An open chosen before the engine was locked down: nothing reaches
-    /// the engine until it is (`engine::lockdown`), so it waits here, shown
-    /// as opening, and starts when the engine is ready.
-    #[cfg(target_family = "wasm")]
-    held: Option<Held>,
-    /// The file from a URL opening or open ([`Workbench::open_url`]): set
-    /// before its open starts, carried by every open of the same source
-    /// (held, opened afresh), and gone with anything else.
-    #[cfg(target_family = "wasm")]
-    remote: Option<RemoteFile>,
+    opener: opening::Opener,
     /// The worker has registered a remote file since DuckDB started: its
     /// read-ahead is counted as held at every build's admission
     /// (`crate::peak::held`), until DuckDB stops.
     read_ahead: bool,
-    /// An address the strict page asks about before it reads from another
-    /// site (`crate::remote::Ask`): the page draws the ask (URL 1, 4, 6),
-    /// and its "Not now" or any open lets it go.
-    ask: Option<crate::frame::AskView>,
-    /// An address opened over a file still shown, on the page in its
-    /// remote state: its host asked for the file's size and two ends
-    /// ([`crate::dataset::probe`]) while the file stays, replaced only
-    /// once the address reads (`docs/DECISIONS.md`, "Scope", 2026-12-15,
-    /// "An address typed while a file is open, as built…").
-    #[cfg(target_family = "wasm")]
-    probing: Option<Probing>,
     /// When the current open started (ms from `timeOrigin`), and, until the
     /// first render showing its summary, the marks to set then.
     #[cfg(target_family = "wasm")]
@@ -1282,11 +1112,8 @@ pub struct Workbench {
     /// What DuckDB has read of the open Parquet file (a CSV counts its own).
     #[cfg(target_family = "wasm")]
     read_counter: Option<crate::sources::ReadCounter>,
-    /// The open Parquet file's SQL name and source, to register it again
-    /// after a failed read (`TallTableEvent::ReadFailed`).
-    #[cfg(target_family = "wasm")]
-    parquet_source: Option<(String, crate::sources::FileSource)>,
-    /// Registering it again: its machine (`crate::register_again`), reset
+    /// Registering the open Parquet file again after a failed read: its
+    /// machine (`crate::register_again`), reset
     /// as the file closes or opens again after a stop.
     #[cfg(target_family = "wasm")]
     again: crate::register_again::Again,
@@ -1298,14 +1125,6 @@ pub struct Workbench {
     /// failed read after it goes.
     #[cfg(target_family = "wasm")]
     again_owed: bool,
-    /// DuckDB's worker held by a read whose host stalled past an open's
-    /// deadline, and that host: every open is refused in its words until
-    /// the worker lets go or DuckDB restarts. Numbered, so a late let-go
-    /// clears only its own.
-    #[cfg(target_family = "wasm")]
-    held_by: Option<(u32, String)>,
-    #[cfg(target_family = "wasm")]
-    holds: u32,
     /// What sends each view's rows their events (`rowing`): the ids, the
     /// events waiting, the jobs out.
     #[cfg(target_family = "wasm")]
@@ -1374,10 +1193,6 @@ pub struct Workbench {
     /// of it asks (`crate::consent`), shared with every table it makes
     /// (`crate::table::Ledgers`).
     consent: crate::consent::Ledger,
-    /// The open waiting on its footer's ask (URL 20): its id, and what the
-    /// press sends the open (`remoting`'s `ask_footer`).
-    #[cfg(target_family = "wasm")]
-    footer_wait: Option<(crate::consent::AskId, futures::channel::oneshot::Sender<()>)>,
     /// The command being run is the group editor's with its shade's
     /// switch off (`crate::frame::pivot`): the pivot it opens opens
     /// unshaded (`Workbench::open_view`).
@@ -1414,8 +1229,6 @@ pub struct Workbench {
     /// What DuckDB holds, as last read (`workbench/holding.rs`).
     #[cfg(target_family = "wasm")]
     holding: holding::Holding,
-    /// Where the file opening now came from, for its log entry.
-    origin: Origin,
     /// Each column's width as drawn, by index, after the table's last
     /// change: a resize's entry says which way it went.
     drawn: Vec<f32>,
@@ -1430,9 +1243,6 @@ pub struct Workbench {
     /// only once the page says the clipboard took it
     /// (`Workbench::context_copied`): a refused copy leaves the note.
     context_written: Option<Vec<String>>,
-    /// What's opening took an open file's place, or that of one that had
-    /// (`FrameView::coming`): said at each close, by what it closed.
-    over: bool,
     /// The profiles' revision its column lines were written at.
     catalog_lines: u64,
     /// The table's active cell, by the column's index: its selection's
@@ -1480,13 +1290,7 @@ pub struct Workbench {
     /// The views and tasks last published to `globalThis.__tychoViews`.
     #[cfg(target_family = "wasm")]
     shown_views: Option<String>,
-    /// The open file's number, which names its tables, and the groupings
-    /// stored for it.
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        expect(dead_code, reason = "only the web build opens files")
-    )]
-    file_open: u64,
+    /// The groupings stored for the open file, counted: each table's name.
     #[cfg_attr(
         not(target_family = "wasm"),
         expect(dead_code, reason = "only the web build stores groupings")
@@ -1563,19 +1367,12 @@ impl Workbench {
             cx.notify();
         });
         Self {
-            load: Load::Idle,
+            load: Load::None,
             notice: None,
-            opens: Default::default(),
+            opening: Default::default(),
             #[cfg(target_family = "wasm")]
-            sniffing: None,
-            #[cfg(target_family = "wasm")]
-            held: None,
-            #[cfg(target_family = "wasm")]
-            remote: None,
+            opener: Default::default(),
             read_ahead: false,
-            ask: None,
-            #[cfg(target_family = "wasm")]
-            probing: None,
             #[cfg(target_family = "wasm")]
             opened_at: 0.0,
             #[cfg(target_family = "wasm")]
@@ -1585,22 +1382,11 @@ impl Workbench {
             #[cfg(target_family = "wasm")]
             read_counter: None,
             #[cfg(target_family = "wasm")]
-            parquet_source: None,
-            #[cfg(target_family = "wasm")]
-            #[cfg(target_family = "wasm")]
-            #[cfg(target_family = "wasm")]
             again: Default::default(),
             #[cfg(target_family = "wasm")]
             again_wake: None,
             #[cfg(target_family = "wasm")]
             again_owed: false,
-            #[cfg(target_family = "wasm")]
-            held_by: None,
-            #[cfg(target_family = "wasm")]
-            holds: 0,
-            #[cfg(target_family = "wasm")]
-            #[cfg(target_family = "wasm")]
-            #[cfg(target_family = "wasm")]
             #[cfg(target_family = "wasm")]
             rowing: rowing::Rowing::default(),
             #[cfg(target_family = "wasm")]
@@ -1631,8 +1417,6 @@ impl Workbench {
             #[cfg(target_family = "wasm")]
             fetching: Default::default(),
             consent,
-            #[cfg(target_family = "wasm")]
-            footer_wait: None,
             unshaded: false,
             #[cfg(target_family = "wasm")]
             spread_ask: None,
@@ -1648,12 +1432,10 @@ impl Workbench {
             unloading: Vec::new(),
             #[cfg(target_family = "wasm")]
             holding: holding::Holding::default(),
-            origin: Origin::Pick,
             drawn: Vec::new(),
             shown_catalog: None,
             context_columns: None,
             context_written: None,
-            over: false,
             catalog_lines: 0,
             active: None,
             open_after_frame: None,
@@ -1671,7 +1453,6 @@ impl Workbench {
             exports: Default::default(),
             #[cfg(target_family = "wasm")]
             shown_views: None,
-            file_open: 0,
             stored_count: 0,
             #[cfg(target_family = "wasm")]
             copies: Default::default(),
@@ -1707,357 +1488,13 @@ impl Workbench {
     /// (`recovering`), which decides what a stop means for what's open. A
     /// held file never reached the engine, so it stays held, and opens
     /// once the engine is ready.
-    fn engine_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // A worker gone takes the read that held it.
-        #[cfg(target_family = "wasm")]
-        if !engine_ready(cx) {
-            self.held_by = None;
-        }
+    fn engine_changed(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         #[cfg(target_family = "wasm")]
         self.engine_status(cx);
         #[cfg(target_family = "wasm")]
-        if engine_ready(cx)
-            && let Some(held) = self.held.take()
-        {
-            held.open(self, window, cx);
+        if engine_ready(cx) {
+            self.opening_event(crate::opening::Event::EngineReady, cx);
         }
-        #[cfg(not(target_family = "wasm"))]
-        let _ = window;
-        cx.notify();
-    }
-
-    /// Downloads the sample whole, then opens it from memory as a dropped
-    /// file opens. A file opened meanwhile replaces it (dropping the
-    /// download's task with the state); a dropped file Tycho refuses leaves
-    /// it running, as it leaves an open file.
-    #[cfg(target_family = "wasm")]
-    pub(crate) fn open_sample(&mut self, at: f64, window: &mut Window, cx: &mut Context<Self>) {
-        if self.load.opening(true) {
-            return;
-        }
-        self.replace_current(cx);
-        self.sniffing = None;
-        self.notice = None;
-        self.origin = Origin::Sample;
-        self.kept_fresh();
-        let open = self.opens.chosen();
-        let url = cx.global::<sample::Url>().0.clone();
-        let task = cx.spawn_in(window, async move |this, cx| {
-            let file = crate::files::download(&url, sample::NAME).await;
-            // Still this download's state: anything that replaced it dropped
-            // this task.
-            let _ = this.update_in(cx, |this, window, cx| {
-                match file {
-                    Ok(file) => {
-                        this.open(
-                            sample::NAME.into(),
-                            crate::engine::path(&format!("sample-{}.parquet", open.get())),
-                            crate::sources::FileSource::File(file),
-                            open,
-                            at,
-                            window,
-                            cx,
-                        );
-                        if let Load::Opening { sample, .. } = &mut this.load {
-                            *sample = true;
-                        }
-                        this.kept_is_sample();
-                    }
-                    Err(failed) => {
-                        this.load = Load::Failed {
-                            name: "the sample".into(),
-                            whole: failed.is_network(),
-                            message: failed.words().into(),
-                            refused: None,
-                        };
-                    }
-                }
-                cx.notify();
-            });
-        });
-        self.load = Load::Opening {
-            name: "the sample".into(),
-            sample: true,
-            downloading: true,
-            _task: Some(task),
-            sent: Default::default(),
-            csv: None,
-            url: None,
-        };
-        cx.notify();
-    }
-
-    /// A file from a URL, `address`, asked for at `at` (`from` the bar, or
-    /// a link's), `through` a box, the ask over a file pressed, or a link:
-    /// on the strict page it's asked about first, nothing asked of its host
-    /// (the ask's `Link` for a link's); on the page in its remote state an
-    /// address typed over a file the open would replace is asked about
-    /// first too (Context 7), and once pressed it's asked of its host
-    /// while the file stays shown ([`Workbench::probe_over`]); otherwise it
-    /// opens as a Parquet file opens, registered under a name of Tycho's
-    /// own, given up at Cancel, any other open, or
-    /// [`crate::remote::WAIT_MS`] without its host's answer.
-    #[cfg(target_family = "wasm")]
-    pub(crate) fn open_address(
-        &mut self,
-        address: crate::remote::Address,
-        from: Origin,
-        at: f64,
-        through: Through,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        use crate::remote::Ask;
-        use crate::sources::{FileSource, GiveUp, Remote};
-
-        self.kept_fresh();
-        let replaced = self.replaced();
-        if !crate::remote::served_remote() {
-            let ask = match &replaced {
-                _ if through == Through::Link => Ask::Link,
-                Some((name, Some(_))) => Ask::OverFile(name),
-                Some((name, None)) => Ask::OverOpening(name),
-                None => Ask::Typed,
-            };
-            let mut view = crate::frame::AskView::of(&address, ask);
-            view.command = if through == Through::Typed {
-                self.asking
-            } else {
-                0
-            };
-            self.ask = Some(view);
-            cx.notify();
-            return;
-        }
-        // An open that would stop an export being written waits for the
-        // export's question, as a dropped file does; the ask over a file
-        // comes after it.
-        if self.exporting() {
-            self.hold_for_export(
-                exporting::Held::OpenUrl {
-                    address,
-                    from,
-                    at,
-                    through,
-                },
-                cx,
-            );
-            return;
-        }
-        // An address typed over a file the open would replace asks first:
-        // nothing is asked of its host, and the file stands, until the
-        // press (`docs/DECISIONS.md`, "Scope", 2026-12-15).
-        if through == Through::Typed
-            && let Some((name, views)) = &replaced
-        {
-            let mut view = crate::frame::AskView::replace(&address, name, *views, from);
-            view.command = self.asking;
-            self.ask = Some(view);
-            cx.notify();
-            return;
-        }
-        // A file shown stays until the address reads; with DuckDB down
-        // the open is held for it, as any open is.
-        if matches!(self.load, Load::Open { .. }) && engine_ready(cx) {
-            let command = match through {
-                Through::Pressed(command) => command,
-                Through::Typed | Through::Link => 0,
-            };
-            self.probe_over(address, from, at, command, window, cx);
-            return;
-        }
-        // A dropped file still being sniffed is overtaken.
-        self.sniffing = None;
-        self.notice = None;
-        self.origin = from;
-        let open = self.opens.chosen();
-        let sql_name = crate::engine::path(&format!("url-{}.parquet", open.get()));
-        let source = FileSource::Remote(Remote {
-            url: address.href(),
-            wait_ms: Some(crate::remote::WAIT_MS),
-            give_up: GiveUp::new(),
-        });
-        let name = SharedString::from(address.name());
-        // Taken by the open, across the replace of what was open.
-        self.remote = Some(RemoteFile {
-            address,
-            facts: None,
-            footer: None,
-        });
-        self.open(name, sql_name, source, open, at, window, cx);
-    }
-
-    /// The file an open would replace: its name, and its views' count
-    /// while it's open (none while it's still opening). None with no file,
-    /// or a failed open's refusal in its place.
-    #[cfg(target_family = "wasm")]
-    fn replaced(&self) -> Option<(String, Option<usize>)> {
-        match &self.load {
-            Load::Open { summary, views, .. } => {
-                Some((summary.name.clone(), Some(views.list().len())))
-            }
-            Load::Opening { name, .. } => Some((name.to_string(), None)),
-            Load::Idle | Load::Failed { .. } => None,
-        }
-    }
-
-    /// `address`, pressed over the file shown on the page in its remote
-    /// state: registered under its own name while the file stays, its
-    /// host asked only for the file's size and two ends
-    /// ([`crate::dataset::probe`]), said in the notice with its × to give
-    /// it up. Where it reads, the file is replaced and the open goes on
-    /// from what the probe registered; where it reads nothing, the
-    /// refusal is said in the notice and the file stays.
-    #[cfg(target_family = "wasm")]
-    fn probe_over(
-        &mut self,
-        address: crate::remote::Address,
-        from: Origin,
-        at: f64,
-        command: u32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        use crate::sources::{FileSource, GiveUp, Remote};
-        use seiza_duckdb::Engine;
-
-        let engine = cx.global::<Engine>().clone();
-        // The newest press wins.
-        if let Some(probing) = self.probing.take() {
-            probing.give_up(&engine);
-        }
-        let Some((open_name, _)) = self.replaced() else {
-            return;
-        };
-        let (name, host) = (address.name(), address.host());
-        // DuckDB's worker is held by a stalled read: refused in its words,
-        // the file kept.
-        if let Some((_, held)) = self.held_by.clone() {
-            let refused =
-                crate::remote::refusal(crate::remote::Refused::Stalled, &held, &name, false);
-            self.say_kept(
-                crate::remote::kept_open(&refused.title, &refused.detail, &open_name),
-                command,
-                cx,
-            );
-            cx.notify();
-            return;
-        }
-        // The last address's refusal is about one the visitor has left.
-        self.clear_notice_about(&[About::Address]);
-        let open = self.opens.chosen();
-        let sql_name = crate::engine::path(&format!("url-{}.parquet", open.get()));
-        let give_up = GiveUp::new();
-        let source = FileSource::Remote(Remote {
-            url: address.href(),
-            wait_ms: Some(crate::remote::WAIT_MS),
-            give_up: give_up.clone(),
-        });
-        let notice = Notice::new(
-            crate::remote::probing(&name, &host, &open_name).into(),
-            false,
-            About::Probe,
-        );
-        let task = {
-            let (sql_name, source) = (sql_name.clone(), source.clone());
-            cx.spawn_in(window, async move |this, cx| {
-                let probed = crate::dataset::probe(&engine, &sql_name, &name, source.clone()).await;
-                let _ = this.update_in(cx, |this, window, cx| {
-                    // Given up meanwhile (its ×, another open, the file
-                    // closed): its name is dropped already.
-                    if this
-                        .probing
-                        .as_ref()
-                        .is_none_or(|probing| probing.sql_name != sql_name)
-                    {
-                        return;
-                    }
-                    this.probing = None;
-                    // A file chosen since (a drop, the sample) is the newer
-                    // open: the address gives way to it.
-                    if !this.opens.is_last(&open) {
-                        drop(cx.global::<Engine>().drop_file(&sql_name));
-                        cx.notify();
-                        return;
-                    }
-                    match probed {
-                        // An export being written since is asked about
-                        // first, as any open over it is; the address is
-                        // asked of its host again after the answer.
-                        Ok(_) if this.exporting() => {
-                            drop(cx.global::<Engine>().drop_file(&sql_name));
-                            this.hold_for_export(
-                                exporting::Held::OpenUrl {
-                                    address,
-                                    from,
-                                    at,
-                                    through: Through::Pressed(command),
-                                },
-                                cx,
-                            );
-                        }
-                        Ok(probed) => {
-                            this.sniffing = None;
-                            this.origin = from;
-                            this.remote = Some(RemoteFile {
-                                address,
-                                facts: None,
-                                footer: None,
-                            });
-                            this.open_from(
-                                name.into(),
-                                sql_name,
-                                source,
-                                open,
-                                at,
-                                Some(probed),
-                                window,
-                                cx,
-                            );
-                        }
-                        // DuckDB stopped under it: the recovery's to say.
-                        Err(crate::dataset::Unopened::Engine(error))
-                            if this.failed_by_stop(&error, cx) => {}
-                        // A host's refusal heard with DuckDB down: the same.
-                        Err(crate::dataset::Unopened::Host(_)) if this.engine_went_down(cx) => {}
-                        Err(error) => {
-                            let kept = this.replaced().map(|(name, _)| name).unwrap_or_default();
-                            let line = match crate::frame::RefusedView::of(&error, &address, &name)
-                            {
-                                Some(refused) => {
-                                    crate::remote::kept_open(&refused.title, &refused.detail, &kept)
-                                }
-                                // DuckDB's own failure, in its words.
-                                None => {
-                                    let words = match &error {
-                                        crate::dataset::Unopened::Engine(error) => {
-                                            error.to_string()
-                                        }
-                                        crate::dataset::Unopened::Host(refusal) => {
-                                            refusal.to_string()
-                                        }
-                                        _ => String::new(),
-                                    };
-                                    crate::remote::kept_open(
-                                        &format!("Couldn't open {name}: {words}"),
-                                        "",
-                                        &kept,
-                                    )
-                                }
-                            };
-                            this.say_kept(line, command, cx);
-                        }
-                    }
-                    cx.notify();
-                });
-            })
-        };
-        self.probing = Some(Probing {
-            _task: task,
-            give_up,
-            sql_name,
-            notice,
-        });
         cx.notify();
     }
 
@@ -2088,122 +1525,6 @@ impl Workbench {
         }
     }
 
-    /// The page's own address after its `#` (`crate::frame::open_url`):
-    /// a file's address, a view's link (`crate::written::address`), or
-    /// both. A view goes to the workbench's links ([`Workbench::link_arrived`]);
-    /// an address opens as a link's always has.
-    #[cfg(target_family = "wasm")]
-    pub(crate) fn open_link(
-        &mut self,
-        fragment: &str,
-        at: f64,
-        noted: bool,
-        footer: Option<u64>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        use crate::written::address::Carried;
-        let address = match crate::written::address::carried(fragment) {
-            None => return,
-            Some(Carried::Address(address)) => address,
-            Some(Carried::View { address, view }) => {
-                match self.link_arrived(fragment, address, view, cx) {
-                    Some(address) => address,
-                    None => return,
-                }
-            }
-            Some(Carried::Neither) => {
-                self.notice = Some(Notice::new(
-                    crate::remote::LINK_UNREAD.into(),
-                    true,
-                    About::File,
-                ));
-                cx.notify();
-                return;
-            }
-        };
-        // The tab's note: the footer this tab allowed for the address
-        // asks nothing again at its reload (URL 20).
-        if let Some(bytes) = footer {
-            self.consent.borrow_mut().restore(&address.href(), bytes);
-        }
-        // On the page in its remote state, a link's address waits for one
-        // press, unless this tab opened it before.
-        if crate::remote::served_remote() && !noted {
-            self.ask = Some(crate::frame::AskView::open_link(&address));
-            cx.notify();
-        } else {
-            self.open_address(address, Origin::Link, at, Through::Link, window, cx);
-        }
-    }
-
-    /// Cancel, while a file opens: given up, the first screen back, and
-    /// nothing of it kept. An address asked of its host over the file
-    /// shown (the notice's ×) is given up, the file kept.
-    #[cfg(target_family = "wasm")]
-    pub(crate) fn cancel_open(&mut self, cx: &mut Context<Self>) {
-        if let Some(probing) = self.probing.take() {
-            probing.give_up(cx.global::<seiza_duckdb::Engine>());
-            cx.notify();
-            return;
-        }
-        if matches!(self.load, Load::Opening { .. }) {
-            self.replace_current(cx);
-            self.notice = None;
-            cx.notify();
-        }
-    }
-
-    /// "Open the file": a link's address on the page in its remote state,
-    /// or an address typed over a file still shown (Context 7).
-    #[cfg(target_family = "wasm")]
-    pub(crate) fn open_asked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ask) = self
-            .ask
-            .take_if(|ask| ask.kind == "open" || ask.kind == "replace")
-        else {
-            return;
-        };
-        let through = if ask.kind == "open" {
-            Through::Link
-        } else {
-            Through::Pressed(ask.command)
-        };
-        self.open_address(
-            ask.address,
-            ask.from,
-            seiza::marks::now(),
-            through,
-            window,
-            cx,
-        );
-        cx.notify();
-    }
-
-    /// The ask's "Not now" (or "Keep gcat.parquet", or Escape in it):
-    /// `turned_down`; false where the ask is let go without a press (the
-    /// first box's text edited), which says nothing.
-    #[cfg(target_family = "wasm")]
-    pub(crate) fn dismiss_ask(&mut self, turned_down: bool, cx: &mut Context<Self>) {
-        let Some(ask) = self.ask.take() else {
-            return;
-        };
-        // A remote file's link's view goes with its ask.
-        self.link_turned_down();
-        // An address typed over a file, turned down: the kept answer,
-        // which held this ask's title, says what became of it, aloud,
-        // since no notice does.
-        if turned_down
-            && (ask.kind == "over" || ask.kind == "replace")
-            && let (Some(said), Some((open, views))) =
-                (self.asked_answer(ask.command), self.replaced())
-        {
-            let words = crate::remote::kept_over(&ask.name, &open, views.is_none());
-            self.say_for(said, "refused", words, false, cx);
-        }
-        cx.notify();
-    }
-
     /// `command`, where its kept answer is still the title of the ask it
     /// drew (`switch`): what became of its address is said under it.
     /// None for 0 (no command) or another answer since.
@@ -2215,231 +1536,13 @@ impl Workbench {
             .map(|answer| answer.ask)
     }
 
-    /// A file was dropped or picked (`from`) at `at`. Its first and last
-    /// bytes decide first: a file Tycho can't open gets a message and
-    /// leaves the current file where it is.
-    #[cfg(target_family = "wasm")]
-    pub(crate) fn file_chosen(
-        &mut self,
-        file: web_sys::File,
-        at: f64,
-        more: u32,
-        from: Origin,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        use crate::files::{Kind, sniff};
-
-        let open = self.opens.chosen();
-        // An address asked of its host over the file shown gives way to
-        // the newer choice.
-        if let Some(probing) = self.probing.take() {
-            probing.give_up(cx.global::<seiza_duckdb::Engine>());
-        }
-        self.sniffing = Some(cx.spawn_in(window, async move |this, cx| {
-            let kind = sniff(&file).await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                if !this.opens.is_last(&open) {
-                    return;
-                }
-                this.sniffing = None;
-                let name = SharedString::from(file.name());
-                let refused = match &kind {
-                    Ok(kind) => crate::files::refusal(&name, *kind),
-                    Err(error) => Some(format!("Couldn't read {name}: {error}")),
-                };
-                let refused = refused.or_else(|| {
-                    let format = match kind {
-                        Ok(Kind::Csv) => crate::limits::Format::Csv,
-                        Ok(Kind::JsonLines) => crate::limits::Format::JsonLines,
-                        _ => crate::limits::Format::Parquet,
-                    };
-                    crate::limits::too_large(&name, file.size() as u64, format)
-                });
-                if let Some(text) = refused {
-                    this.notice = Some(Notice::new(text.into(), true, About::File));
-                    cx.notify();
-                    return;
-                }
-                // A drop on the page that would open, while an export is
-                // written, is held until the notice's question is answered
-                // (a file it refuses stops nothing); the file dialog and the
-                // sample ask before they open (the page's, `web/src/frame/`).
-                if from == Origin::Drop && this.exporting() {
-                    this.hold_for_export(
-                        exporting::Held::Open {
-                            file,
-                            at,
-                            more,
-                            from,
-                        },
-                        cx,
-                    );
-                    return;
-                }
-                this.notice =
-                    (more > 0).then(|| {
-                        Notice::new(format!(
-                        "Opened {name}, the first of {} files. Tycho shows one file at a time.",
-                        more + 1
-                    )
-                    .into(), false, About::File)
-                    });
-                this.origin = from;
-                this.kept_fresh();
-                if kind == Ok(Kind::Csv) {
-                    // A kept CSV is read with its corrections from its
-                    // first chunk; one a link's view of a CSV waits for,
-                    // with the link's (`docs/DECISIONS.md`, "Scope", 2026-12-19,
-                    // "A view's link in the workbench as built…").
-                    let corrections = this
-                        .link_corrections()
-                        .unwrap_or_else(|| this.kept_corrections(&name));
-                    let read = Chunked::Csv(corrections);
-                    this.open_chunked(name, file, open, at, read, window, cx);
-                    return;
-                }
-                if kind == Ok(Kind::JsonLines) {
-                    this.open_chunked(name, file, open, at, Chunked::Lines, window, cx);
-                    return;
-                }
-                let sql_name = crate::engine::path(&format!("file-{}.parquet", open.get()));
-                this.open(
-                    name,
-                    sql_name,
-                    crate::sources::FileSource::File(file),
-                    open,
-                    at,
-                    window,
-                    cx,
-                );
-            });
-        }));
-    }
-
-    /// DuckDB's worker is held by `host`'s stalled read, which still
-    /// registers `name`: held until that name's drop answers (the read let
-    /// go) or DuckDB restarts.
-    #[cfg(target_family = "wasm")]
-    fn worker_held(&mut self, host: String, name: String, cx: &mut Context<Self>) {
-        self.holds += 1;
-        let hold = self.holds;
-        self.held_by = Some((hold, host));
-        let dropped = cx.global::<seiza_duckdb::Engine>().drop_file(&name);
-        cx.spawn(async move |this, cx| {
-            let _ = dropped.await;
-            let _ = this.update(cx, |this, cx| {
-                if this.held_by.as_ref().is_some_and(|(held, _)| *held == hold)
-                    && let Some((_, host)) = this.held_by.take()
-                {
-                    this.let_go(&host);
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
-    /// DuckDB's worker let go of `host`'s stalled read by itself: what says
-    /// "Restart DuckDB" of it (the first screen's alert, a notice over a
-    /// file kept) says the host's silence alone.
-    #[cfg(target_family = "wasm")]
-    fn let_go(&mut self, host: &str) {
-        use crate::remote::{Refused, refusal};
-        if let Load::Failed {
-            name,
-            refused: Some(refused),
-            ..
-        } = &mut self.load
-            && refused.restart
-        {
-            *refused = crate::frame::RefusedView::from_refused(Refused::LetGo, host, name);
-        }
-        if let Some(notice) = &mut self.notice
-            && notice.about == About::Address
-        {
-            let held = refusal(Refused::Stalled, host, "", false).detail;
-            let free = refusal(Refused::LetGo, host, "", false).detail;
-            notice.text = notice.text.replace(&held, &free).into();
-        }
-    }
-
-    /// An open while DuckDB's worker is held (`worker_held`) would wait
-    /// behind it with nothing said: it's refused in the held read's words,
-    /// with Restart DuckDB. Whether it was.
-    #[cfg(target_family = "wasm")]
-    fn refused_held(&mut self, name: &SharedString, cx: &mut Context<Self>) -> bool {
-        let Some((_, host)) = self.held_by.clone() else {
-            return false;
-        };
-        self.replace_current(cx);
-        self.notice = None;
-        self.load = Load::Failed {
-            name: name.clone(),
-            whole: false,
-            message: SharedString::default(),
-            refused: Some(crate::frame::RefusedView::from_refused(
-                crate::remote::Refused::Stalled,
-                &host,
-                name,
-            )),
-        };
-        cx.notify();
-        true
-    }
-
-    /// Replaces what's open for an open. One of a kept handle (`again`:
-    /// the file that was open, opened again after a stop, "Open it as it
-    /// is now", or read anew by a correction) keeps a context copied of it
-    /// noted, so a column's number is refused as moved where its columns
-    /// changed (`plan::Numbered`), never as uncopied; a file chosen lets
-    /// it go.
-    #[cfg(target_family = "wasm")]
-    fn replace_for(&mut self, again: bool, cx: &mut Context<Self>) {
-        let noted = if again {
-            self.context_columns.take()
-        } else {
-            None
-        };
-        self.replace_current(cx);
-        self.context_columns = noted;
-    }
-
-    /// Holds `held` until the engine is ready, in place of what was open
-    /// or opening: the file shows as opening, "waiting for the engine".
-    #[cfg(target_family = "wasm")]
-    /// A drop or a pick is never the sample, whatever it replaced: the
-    /// sample's download marks its own hold as the sample once `open` returns
-    /// (`open_sample`), as it marks a real open.
-    fn hold(&mut self, held: Held, cx: &mut Context<Self>) {
-        let name = held.name();
-        self.replace_for(held.is_again(), cx);
-        self.held = Some(held);
-        self.load = Load::Opening {
-            name,
-            sample: false,
-            downloading: false,
-            _task: None,
-            sent: Default::default(),
-            csv: None,
-            url: None,
-        };
-        cx.notify();
-    }
-
     /// Stops whatever is loading or showing, so a new file can take over.
     #[cfg(target_family = "wasm")]
     fn close_current(&mut self, cx: &mut Context<Self>) {
         // What's due of its kept views is written before they go.
         self.keep_now(cx);
         self.let_go_row(cx);
-        self.over = match self.load {
-            Load::Open { .. } => true,
-            Load::Opening { .. } => self.over,
-            Load::Idle | Load::Failed { .. } => false,
-        };
         let engine = cx.global::<seiza_duckdb::Engine>().clone();
-        self.held = None;
         // A context copied of this file numbers no other's columns.
         self.context_columns = None;
         self.context_written = None;
@@ -2449,21 +1552,12 @@ impl Workbench {
         // A read again of this file has no end to say from here.
         self.recovering.forget_news_begun();
         self.stop_reopening(&engine);
-        self.ask = None;
-        // An address asked of its host over this file goes with it.
-        if let Some(probing) = self.probing.take() {
-            probing.give_up(&engine);
-        }
-        // The open its footer's ask held ends with it.
-        self.footer_wait = None;
         // A file from a URL is dropped from the engine once replaced: its
         // name and the worker's handle (`docs/DECISIONS.md`, "Scope",
         // 2026-12-10, "What a remote read holds…"), with every name a
         // failed read registered it under again (`register_again`).
-        if let Some((
-            name,
-            crate::sources::FileSource::Url(_) | crate::sources::FileSource::Remote(_),
-        )) = &self.parquet_source
+        if self.remote().is_some()
+            && let Some((name, _)) = self.parquet_source()
         {
             drop(engine.drop_file(name));
             let base = name.trim_end_matches(".parquet");
@@ -2471,24 +1565,8 @@ impl Workbench {
                 drop(engine.drop_file(&format!("{base}-r{again}.parquet")));
             }
         }
-        match std::mem::replace(&mut self.load, Load::Idle) {
-            Load::Opening { sent, csv, url, .. } => {
-                // The task is dropped with the state; its sent queries go on
-                // in DuckDB unless cancelled.
-                for request in sent.borrow().iter() {
-                    engine.cancel(*request);
-                }
-                if let Some(csv) = csv {
-                    csv.stop(&engine);
-                }
-                // A URL's open given up: its registration answers
-                // `Cancelled` and leaves no name, whenever it lands; one
-                // that landed already is dropped.
-                if let Some((give_up, name)) = url {
-                    give_up.now();
-                    drop(engine.drop_file(&name));
-                }
-            }
+        match std::mem::replace(&mut self.load, Load::None) {
+            Load::None => {}
             Load::Open {
                 table, csv, views, ..
             } => {
@@ -2526,14 +1604,12 @@ impl Workbench {
                     None => {}
                 }
             }
-            Load::Idle | Load::Failed { .. } => {}
         }
         seiza::perf::set_metric(cx, LOAD_METRIC, "—");
         seiza::perf::set_metric(cx, CHUNKS_METRIC, "—");
         self.shown_csv = None;
         self.mark_shown = None;
         self.read_counter = None;
-        self.parquet_source = None;
         self.again.reset();
         self.again_wake = None;
         self.again_owed = false;
@@ -2549,669 +1625,6 @@ impl Workbench {
         self.active = None;
         self.find.set_term(None);
         self.clipboard.closed();
-    }
-
-    /// Registers `source` as `sql_name` and reads its summary, then shows its
-    /// rows. `name` is what the header shows. The SQL name is ours, never the
-    /// file's: `read_parquet` would expand a name like `data[1].parquet` as a
-    /// glob. `started_at` is the click, drop, or choice.
-    #[cfg(target_family = "wasm")]
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "an open's every part, and the number it was given"
-    )]
-    fn open(
-        &mut self,
-        name: SharedString,
-        sql_name: String,
-        source: crate::sources::FileSource,
-        open: crate::opens::Open,
-        started_at: f64,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_from(name, sql_name, source, open, started_at, None, window, cx);
-    }
-
-    /// [`Workbench::open`], going on from what a probe registered of
-    /// `source` as `sql_name` already where `probed` holds it
-    /// ([`Workbench::probe_over`]).
-    #[cfg(target_family = "wasm")]
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "an open's every part, the number it was given, and its probe"
-    )]
-    fn open_from(
-        &mut self,
-        name: SharedString,
-        sql_name: String,
-        source: crate::sources::FileSource,
-        open: crate::opens::Open,
-        started_at: f64,
-        probed: Option<crate::dataset::Probed>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        use std::cell::RefCell;
-        use std::rc::Rc;
-
-        use crate::remote::{Deadline, Refused};
-        use crate::sources::FileSource;
-        use seiza_duckdb::Engine;
-
-        // An open from a kept source ("Open it as it is now", a reopen
-        // afresh) gets a way to give it up of its own.
-        let source = giving_up(source);
-        // A URL's address goes on with its open (held, then sent; opened
-        // afresh after a stop); any other open lets it go.
-        let remote = match &source {
-            FileSource::Url(_) | FileSource::Remote(_) => self.remote.take(),
-            FileSource::File(_) => None,
-        };
-        if !engine_ready(cx) {
-            let held = Held::Parquet {
-                name: name.clone(),
-                sql_name,
-                source: source.clone(),
-                open,
-                started_at,
-            };
-            self.hold(held, cx);
-            self.keep_parquet(name, lasting(&source), cx);
-            self.remote = remote;
-            return;
-        }
-        if self.refused_held(&name, cx) {
-            return;
-        }
-        self.replace_for(open.is_again(), cx);
-        self.remote = remote;
-        // Kept from here, to be opened again if the engine stops.
-        self.keep_parquet(name.clone(), lasting(&source), cx);
-        let url = match &source {
-            FileSource::Remote(remote) => remote
-                .give_up
-                .clone()
-                .map(|give_up| (give_up, sql_name.clone())),
-            _ => None,
-        };
-        // Names its view's tables: a later open has another.
-        let open = open.get();
-        self.file_open = open;
-        self.stored_count = 0;
-        let marks = FILE_MARKS;
-        self.opened_at = started_at;
-        seiza::marks::mark_at(marks.start, started_at);
-        marks.start(started_at, cx);
-
-        let engine = cx.global::<Engine>().clone();
-        let sent = Rc::new(RefCell::new(Vec::new()));
-        let task = {
-            let (sent, name) = (sent.clone(), name.clone());
-            let kept = lasting(&source);
-            let address = address_of(&source);
-            // A URL's open has one deadline, from here to the file open,
-            // its clock stopped while the footer's ask waits on the
-            // visitor (`crate::remote::Deadline`); past it the open is
-            // given up as Cancel gives it up.
-            // It starts at the probe's answer: before it the probe's own
-            // wait bounds the host, in its words, and the time the
-            // registration queues behind DuckDB's worker is no host's.
-            let deadline = address
-                .is_some()
-                .then(|| Rc::new(std::cell::Cell::new(None::<Deadline>)));
-            let ending = url.clone();
-            let executor = cx.background_executor().clone();
-            cx.spawn_in(window, async move |this, cx| {
-                use crate::dataset::Unopened;
-
-                // The footer's read asks the ledger first (URL 20): past
-                // the line, the open waits for the press.
-                let gate = async |size: u64, length: u64| {
-                    // A file of the device's read by range (a check's,
-                    // `perf/remote-cost.ts`): the ledger grants it at once.
-                    let Some(address) = address else {
-                        return this
-                            .update(cx, |this, _| this.consent.borrow().small(0))
-                            .ok()
-                            .flatten();
-                    };
-                    if let Some(deadline) = &deadline {
-                        deadline.set(Some(Deadline::reading(seiza::marks::now(), length)));
-                    }
-                    let asked = this.update(cx, |this, cx| {
-                        this.ask_footer(address.clone(), size, length, cx)
-                    });
-                    match asked.ok()? {
-                        Ok(read) => Some(read),
-                        Err(press) => {
-                            let clock = |stop: bool| {
-                                if let Some(deadline) = &deadline
-                                    && let Some(mut now) = deadline.get()
-                                {
-                                    if stop {
-                                        now.pause(seiza::marks::now());
-                                    } else {
-                                        now.resume(seiza::marks::now());
-                                    }
-                                    deadline.set(Some(now));
-                                }
-                            };
-                            clock(true);
-                            let pressed = press.await;
-                            clock(false);
-                            pressed.ok()?;
-                            this.update(cx, |this, _| this.footer_read(address, length))
-                                .ok()
-                                .flatten()
-                        }
-                    }
-                };
-                let result = {
-                    let registering = match probed {
-                        Some(probed) => crate::dataset::Registering::Probed(probed),
-                        None => crate::dataset::Registering::Source(source),
-                    };
-                    let opening = crate::dataset::open_from(
-                        &engine,
-                        &sql_name,
-                        &name,
-                        registering,
-                        |id| sent.borrow_mut().push(id),
-                        gate,
-                    );
-                    match &deadline {
-                        None => opening.await,
-                        Some(deadline) => {
-                            let passed = async {
-                                loop {
-                                    let left = deadline
-                                        .get()
-                                        .and_then(|deadline| deadline.left(seiza::marks::now()));
-                                    let wait = match left {
-                                        Some(left) if left <= 0.0 => return,
-                                        Some(left) => left.ceil() as u64,
-                                        None => DEADLINE_POLL_MS,
-                                    };
-                                    executor.timer(std::time::Duration::from_millis(wait)).await;
-                                }
-                            };
-                            futures::pin_mut!(opening);
-                            futures::pin_mut!(passed);
-                            match futures::future::select(opening, passed).await {
-                                futures::future::Either::Left((result, _)) => result,
-                                futures::future::Either::Right(((), _)) => {
-                                    // Given up as Cancel gives it up; its
-                                    // name is dropped once the worker lets
-                                    // go (`worker_held`).
-                                    if let Some((give_up, _)) = &ending {
-                                        give_up.now();
-                                    }
-                                    Err(Unopened::Told(Refused::Stalled))
-                                }
-                            }
-                        }
-                    }
-                };
-                let _ = this.update_in(cx, |this, window, cx| {
-                    // The footer's "Not now" took the open back already;
-                    // an ask let go otherwise does the same.
-                    if let Err(Unopened::NotNow) = &result {
-                        this.cancel_open(cx);
-                        return;
-                    }
-                    // The engine stopped under it: the recovery's to say.
-                    let stopped = match &result {
-                        Err(Unopened::Engine(error)) => this.failed_by_stop(error, cx),
-                        // A host's refusal heard with DuckDB down.
-                        Err(Unopened::Host(_)) => this.engine_went_down(cx),
-                        _ => false,
-                    };
-                    if stopped {
-                        cx.notify();
-                        return;
-                    }
-                    let sample = this.load.opening(true);
-                    // The log's next entry is the file's opening.
-                    let opening = this.log.next_id();
-                    this.load = match result {
-                        Ok(opened) => {
-                            let summary = FileSummary::parquet(&name, opened.summary, sample);
-                            let read_counter = opened.counter;
-                            if let (Some(remote), Some((size, facts))) =
-                                (&mut this.remote, opened.remote)
-                            {
-                                remote.facts = Some((size, facts.modified));
-                                remote.footer = opened.footer;
-                                this.read_ahead = true;
-                                let layout = remote.footer.clone().map(Rc::new);
-                                this.consent_to(size, layout);
-                            }
-                            let mut view = Controller::of_file(
-                                SourceView {
-                                    kind: if sample {
-                                        SourceKind::Sample
-                                    } else if this.remote.is_some() {
-                                        SourceKind::Url
-                                    } else {
-                                        SourceKind::Parquet
-                                    },
-                                    name: summary.name.clone(),
-                                    rows: summary.rows,
-                                    read: None,
-                                },
-                                &summary.columns,
-                            );
-                            // A file too large to sort draws no arrow.
-                            if let Some(why) =
-                                summary.bytes.and_then(crate::table::parquet_sort_refusal)
-                            {
-                                view = view.unsortable(why);
-                            }
-                            this.mark_shown = Some(marks);
-                            this.first_open_ended();
-                            this.read_counter = read_counter;
-                            if this.remote.is_some() {
-                                this.again.limit();
-                            }
-                            this.parquet_source = Some((sql_name.clone(), kept));
-                            let table = cx.new(|cx| {
-                                crate::table::new(
-                                    crate::table::Source::Parquet(crate::table::Parquet::new(
-                                        sql_name,
-                                        summary.rows,
-                                        summary.bytes,
-                                        this.remote.is_some(),
-                                        this.remote
-                                            .as_ref()
-                                            .and_then(|remote| remote.footer.clone())
-                                            .map(Rc::new),
-                                    )),
-                                    open,
-                                    crate::views::ALL_ROWS,
-                                    summary.rows,
-                                    view.calls(),
-                                    engine,
-                                    cx,
-                                )
-                            });
-                            this.watch_table(&table, Some(marks), started_at, cx);
-                            let focus = table.read(cx).focus_handle().clone();
-                            window.focus(&focus, cx);
-                            Load::Open {
-                                summary: Box::new(summary),
-                                sample,
-                                table,
-                                view: Box::new(view),
-                                csv: None,
-                                views: crate::views::Views::new(viewing::Slot::new(
-                                    crate::rows::Machine::file(opening),
-                                )),
-                            }
-                        }
-                        Err(error) => {
-                            // Queries still running (a failed DESCRIBE leaves
-                            // the other two) would hold up the next open.
-                            let engine = cx.global::<Engine>();
-                            for request in sent.borrow().iter() {
-                                engine.cancel(*request);
-                            }
-                            // The failure says it all; an "Opened …, the first
-                            // of N files" line would bury it.
-                            this.notice = None;
-                            marks.fail(started_at, cx);
-                            // Nothing of a file refused is kept to open
-                            // again, and nothing registered (`dataset::open`).
-                            let remote = this.remote.take();
-                            if remote.is_some() {
-                                this.forget_kept();
-                            }
-                            let refused = remote.as_ref().and_then(|remote| {
-                                crate::frame::RefusedView::of(&error, &remote.address, &name)
-                            });
-                            // DuckDB's worker is held by the stalled read:
-                            // every open waits behind it, so each is
-                            // refused in its words until it lets go.
-                            if let (
-                                Unopened::Told(Refused::Stalled),
-                                Some(remote),
-                                Some((_, held)),
-                            ) = (&error, &remote, &ending)
-                            {
-                                this.worker_held(remote.address.host(), held.clone(), cx);
-                            }
-                            Load::Failed {
-                                name,
-                                whole: false,
-                                message: match error {
-                                    Unopened::Engine(error) => error.to_string(),
-                                    Unopened::Host(refusal) => refusal.to_string(),
-                                    Unopened::TooLarge(words) => words,
-                                    Unopened::Told(_) | Unopened::NotNow => String::new(),
-                                }
-                                .into(),
-                                refused,
-                            }
-                        }
-                    };
-                    this.start_log();
-                    if matches!(this.load, Load::Open { .. }) {
-                        this.kept_opened();
-                    }
-                    cx.notify();
-                });
-            })
-        };
-        self.load = Load::Opening {
-            name,
-            sample: false,
-            downloading: false,
-            _task: Some(task),
-            sent,
-            csv: None,
-            url,
-        };
-        cx.notify();
-    }
-
-    /// Opens a CSV or a JSON Lines file (`read`): its first chunk becomes
-    /// a table (schema and first rows), then the rest follows a chunk at a
-    /// time while the table scrolls. One task does it all, detached, so a
-    /// stop still drops the tables (`crate::chunked::Stop`).
-    #[cfg(target_family = "wasm")]
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "an open's every part, and what it is read as"
-    )]
-    fn open_chunked(
-        &mut self,
-        name: SharedString,
-        file: web_sys::File,
-        open: crate::opens::Open,
-        started_at: f64,
-        read: Chunked,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        use crate::chunked::Browser;
-        use seiza_duckdb::Engine;
-
-        if !engine_ready(cx) {
-            let held = Held::Chunked {
-                name: name.clone(),
-                file: file.clone(),
-                open,
-                started_at,
-                read: read.clone(),
-            };
-            self.hold(held, cx);
-            self.keep_chunked(name, file, read, cx);
-            return;
-        }
-        if self.refused_held(&name, cx) {
-            return;
-        }
-        self.replace_for(open.is_again(), cx);
-        let open = open.get();
-        // Kept from here, to be read again if the engine stops.
-        self.keep_chunked(name.clone(), file.clone(), read.clone(), cx);
-        let marks = FILE_MARKS;
-        self.opened_at = started_at;
-        seiza::marks::mark_at(marks.start, started_at);
-        marks.start(started_at, cx);
-        seiza::perf::set_metric(cx, LOAD_METRIC, "…");
-
-        let engine = cx.global::<Engine>().clone();
-        let stop = crate::chunked::Stop::default();
-        {
-            let (stop, name) = (stop.clone(), name.clone());
-            cx.spawn_in(window, async move |this, cx| {
-                let host = Browser::of(engine.clone(), file, stop.clone()).await;
-                let load = Loading {
-                    name,
-                    open,
-                    stop,
-                    started_at,
-                };
-                let keep = match read {
-                    Chunked::Csv(corrections) => {
-                        let started = crate::csv::start(&host, open, &load.name, corrections).await;
-                        load.run(&this, cx, host, started).await
-                    }
-                    Chunked::Lines => {
-                        let started = crate::jsonl::start(&host, open, &load.name).await;
-                        load.run(&this, cx, host, started).await
-                    }
-                };
-                if !keep {
-                    // Whatever DuckDB was doing for this file has answered
-                    // (the loop waits on it), so its tables can go.
-                    let _ = engine.query(&crate::chunked::drop_sql(open)).1.keep().await;
-                }
-            })
-            .detach();
-        }
-        self.load = Load::Opening {
-            name,
-            sample: false,
-            downloading: false,
-            _task: None,
-            sent: Default::default(),
-            csv: Some(stop),
-            url: None,
-        };
-        cx.notify();
-    }
-
-    /// A chunked file's first chunk failed: the engine's stop is the
-    /// recovery's to say; a file DuckDB refused (a CSV not UTF-8, a file
-    /// that isn't JSON Lines, keys it can't name apart) is the first
-    /// screen's refusal, with nothing kept of it; anything else, the
-    /// open's failure.
-    #[cfg(target_family = "wasm")]
-    fn chunked_failed(
-        &mut self,
-        name: SharedString,
-        error: seiza_duckdb::EngineError,
-        lines: bool,
-        started_at: f64,
-        cx: &mut Context<Self>,
-    ) {
-        if self.failed_by_stop(&error, cx) {
-            cx.notify();
-            return;
-        }
-        FILE_MARKS.fail(started_at, cx);
-        seiza::perf::set_metric(cx, LOAD_METRIC, "failed");
-        let message = error.to_string();
-        let (refused, message) = if lines {
-            match crate::jsonl::first_failed(&name, &message) {
-                crate::jsonl::FirstFailed::Refused(refusal) => (Some(refusal), message),
-                crate::jsonl::FirstFailed::Failed(why) => (None, why),
-            }
-        } else if crate::csv::not_utf8(&message) {
-            (Some(crate::files::not_utf8_refusal(&name, false)), message)
-        } else if message.starts_with(name.as_ref()) {
-            // The load's own: a file cut before its first record ends.
-            (Some(message.clone()), message)
-        } else {
-            (None, message)
-        };
-        if let Some(refusal) = refused {
-            self.forget_kept();
-            self.notice = Some(Notice::new(refusal.into(), true, About::File));
-            self.load = Load::Idle;
-            cx.notify();
-            return;
-        }
-        self.notice = None;
-        self.load = Load::Failed {
-            name,
-            whole: false,
-            message: message.into(),
-            refused: None,
-        };
-        cx.notify();
-    }
-
-    /// A chunked file's first chunk is a table: show it.
-    #[cfg(target_family = "wasm")]
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the hand-off from the load task to the view"
-    )]
-    fn chunked_opened<R: ShownReader>(
-        &mut self,
-        name: SharedString,
-        ingest: &crate::chunked::Ingest<crate::chunked::Browser, R>,
-        chunk: crate::chunked::Chunk,
-        open: u64,
-        stop: crate::chunked::Stop,
-        started_at: f64,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let marks = FILE_MARKS;
-        let summary = FileSummary {
-            name: name.to_string(),
-            bytes: Some(ingest.size() as u64),
-            rows: chunk.rows,
-            row_groups: None,
-            columns: ingest.columns(),
-            credit: None,
-        };
-        let mut reading = ingest.reader().shown();
-        let (kind, read, gone) = match &mut reading {
-            // A file opened anew by a correction keeps a column's
-            // correction where a column of its name is still there.
-            LoadReading::Csv { reading, .. } => {
-                let (kept, gone) = reading.corrections.carried(&reading.sniffed);
-                reading.corrections = kept.clone();
-                self.kept_reads(kept);
-                // The corrections alone: every view of the file opens
-                // from this one's source.
-                let read = reading.corrections.clone().stored();
-                (SourceKind::Csv, read, gone)
-            }
-            LoadReading::Lines { .. } => (SourceKind::Jsonl, None, Vec::new()),
-        };
-        let view = Controller::of_file(
-            SourceView {
-                kind,
-                name: summary.name.clone(),
-                rows: summary.rows,
-                read,
-            },
-            &summary.columns,
-        );
-        // The first chunk holds more rows than a CSV's sniffer read: a
-        // column it widened is text in every row.
-        let widened: Vec<crate::read::Widened> = match reading.csv() {
-            Some((reading, _)) => {
-                let first = reading.columns();
-                chunk
-                    .widened
-                    .iter()
-                    .map(|widened| crate::read::Widened {
-                        column: widened.column.clone(),
-                        was: first
-                            .iter()
-                            .find(|info| info.name == widened.column)
-                            .map(|info| info.data_type.clone())
-                            .unwrap_or_default(),
-                        rows: 0,
-                        why: widened.why,
-                    })
-                    .collect()
-            }
-            None => Vec::new(),
-        };
-        let mut chunks = crate::chunked::Chunks::new(ingest.own_names());
-        chunks.take(&chunk);
-        let engine = cx.global::<seiza_duckdb::Engine>().clone();
-        let table = cx.new(|cx| {
-            crate::table::new(
-                crate::table::Source::Chunks(chunks),
-                open,
-                crate::views::ALL_ROWS,
-                summary.rows,
-                view.calls(),
-                engine,
-                cx,
-            )
-        });
-        self.watch_table(&table, Some(marks), started_at, cx);
-        let focus = table.read(cx).focus_handle().clone();
-        window.focus(&focus, cx);
-        self.file_open = open;
-        self.stored_count = 0;
-        let said = match &reading {
-            LoadReading::Csv { opening, .. } => opening.said(),
-            LoadReading::Lines { .. } => Vec::new(),
-        };
-        let mut load = CsvLoad {
-            state: IngestState::Loading,
-            bytes: ingest.size() as u64,
-            read: chunk.bytes_read as u64,
-            chunks: 1,
-            slowest_ms: chunk.ms,
-            started_at,
-            finished_at: None,
-            widened: widened.clone(),
-            reading,
-            unzipped: ingest.unzipped(),
-            rereading: false,
-            halted: false,
-            met: ingest.met_end(),
-            said: None,
-            early: None,
-            open,
-            stop,
-        };
-        // A damaged file's one chunk is its last too, and the load's next
-        // step says why it stopped.
-        if chunk.last && ingest.cut().is_none() {
-            load.state = IngestState::Done;
-            load.finished_at = Some(seiza::marks::now());
-            table.update(cx, |table, _| crate::table::finish(table, chunk.memory));
-            self.first_open_ended();
-        }
-        self.mark_shown = Some(marks);
-        self.load = Load::Open {
-            summary: Box::new(summary),
-            sample: false,
-            table,
-            view: Box::new(view),
-            csv: Some(load),
-            views: crate::views::Views::new(viewing::Slot::new(crate::rows::Machine::file(
-                self.log.next_id(),
-            ))),
-        };
-        self.start_log();
-        // Its kept views come back once it's read to its end.
-        self.kept_opened();
-        // What the opening says of how the file was read: its entry's
-        // lines, then an entry for each column the first chunk widened.
-        self.log.opening_says(said);
-        for column in gone {
-            self.log.note(
-                None,
-                format!("{column} is read as Tycho finds it"),
-                crate::log::Reply::Answer(
-                    "The file has no column of that name now, so its correction was dropped."
-                        .into(),
-                ),
-                Origin::Tycho,
-                crate::log::now(),
-            );
-        }
-        for widened in &widened {
-            self.say_widened(widened);
-        }
-        // A JSON Lines file's first chunk widens nothing (it is sniffed
-        // whole), and one read whole in it has no late column to show.
-        self.show_csv_stats(cx);
-        cx.notify();
     }
 
     /// A chunk made a column text: the log says so, in an entry of
@@ -4372,7 +2785,7 @@ impl Workbench {
     /// name, whichever query asked it.
     #[cfg(target_family = "wasm")]
     fn url_refused(&self) -> bool {
-        self.remote.is_some()
+        self.remote().is_some()
             && self
                 .read_counter
                 .as_ref()
@@ -4413,7 +2826,7 @@ impl Workbench {
         if engine_up && !failed {
             self.clear_notice_about(&[About::Unanswered]);
         }
-        engine_up && failed && self.parquet_source.is_some()
+        engine_up && failed && self.parquet_source().is_some()
     }
 
     /// Carries out what registering again's machine answered.
@@ -4470,7 +2883,7 @@ impl Workbench {
         if !self.again_owed {
             return;
         }
-        let Some(host) = self.remote.as_ref().map(|remote| remote.address.host()) else {
+        let Some(host) = self.remote().map(|remote| remote.address.host()) else {
             self.again_owed = false;
             return;
         };
@@ -4485,17 +2898,14 @@ impl Workbench {
     /// under `epoch`.
     #[cfg(target_family = "wasm")]
     fn send_again(&mut self, number: u32, epoch: u32, cx: &mut Context<Self>) {
-        let Some((name, source)) = self.parquet_source.clone() else {
+        let Some((name, source)) = self.parquet_source().cloned() else {
             return;
         };
         // "Try now" is drawn waiting till it lands.
         cx.notify();
         let name = format!("{}-r{number}.parquet", name.trim_end_matches(".parquet"));
         let engine = cx.global::<seiza_duckdb::Engine>().clone();
-        let url = matches!(
-            source,
-            crate::sources::FileSource::Url(_) | crate::sources::FileSource::Remote(_)
-        );
+        let url = self.remote().is_some();
         cx.spawn(async move |this, cx| {
             let registered = crate::sources::register_file(&engine, &name, source).await;
             let _ = this.update(cx, |this, cx| {
@@ -4598,7 +3008,7 @@ impl Workbench {
     /// now".
     #[cfg(target_family = "wasm")]
     fn host_unanswered(&mut self, error: &crate::sources::Unregistered, cx: &mut Context<Self>) {
-        let Some(host) = self.remote.as_ref().map(|remote| remote.address.host()) else {
+        let Some(host) = self.remote().map(|remote| remote.address.host()) else {
             return;
         };
         let why = match error {
@@ -4634,7 +3044,7 @@ impl Workbench {
     #[cfg(target_family = "wasm")]
     fn host_answered(&mut self, info: &crate::sources::FileInfo, cx: &mut Context<Self>) -> bool {
         use crate::remote::Since;
-        let Some(remote) = &self.remote else {
+        let Some(remote) = self.remote() else {
             return false;
         };
         let (Some((size, date)), Some(now)) = (&remote.facts, info.size) else {
@@ -4769,20 +3179,24 @@ impl Workbench {
         } else {
             None
         };
-        let (state, name, rows) = match &self.load {
-            Load::Idle => ("idle", None, None),
-            Load::Opening { name, .. } => ("opening", Some(name.as_ref()), None),
-            Load::Open { summary, .. } => ("open", Some(summary.name.as_str()), Some(summary.rows)),
-            Load::Failed { name, .. } => ("failed", Some(name.as_ref()), None),
+        let (state, name, rows) = match (&self.load, self.opening.state()) {
+            (Load::Open { summary, .. }, _) => {
+                ("open", Some(summary.name.as_str()), Some(summary.rows))
+            }
+            (Load::None, State::Failed(unopened)) => ("failed", Some(unopened.name.as_str()), None),
+            (Load::None, _) => match self.opening.job() {
+                Some(job) => ("opening", Some(job.what().name.as_str()), None),
+                None => ("idle", None, None),
+            },
         };
         let csv = match &self.load {
             Load::Open {
                 csv: Some(load), ..
-            } => Some(load),
+            } => Some(&**load),
             _ => None,
         };
-        let message = match &self.load {
-            Load::Failed { message, .. } => Some(message.as_ref()),
+        let message = match self.opening.state() {
+            State::Failed(unopened) => Some(unopened.words()),
             _ => None,
         };
         let status = self.message(cx);
@@ -4790,7 +3204,7 @@ impl Workbench {
             state,
             name,
             rows,
-            message,
+            message: message.as_deref(),
             notice: self.notice.as_ref().map(|notice| notice.text.as_ref()),
             ingest: csv.map(CsvLoad::state_name),
             read_bytes: csv.map(|load| load.read),
@@ -4818,7 +3232,7 @@ impl Workbench {
         #[cfg(target_family = "wasm")]
         {
             if !matches!(engine, EngineStatus::Failed(_))
-                && matches!(self.load, Load::Idle)
+                && matches!(self.opening.state(), State::Idle)
                 && let Some(closed) = self.closed_line()
             {
                 return Some(closed);
@@ -4827,6 +3241,8 @@ impl Workbench {
                 return None;
             }
         }
+        let job = self.opening.job();
+        let downloading = matches!(self.opening.state(), State::Downloading(_));
         match (&engine, &self.load, &self.notice) {
             (EngineStatus::Failed(message), _, _) if crate::frame::unable(message) => {
                 line(format!("{message}. A newer browser can."), true)
@@ -4844,38 +3260,12 @@ impl Workbench {
                 true,
             ),
             // A file refused while the sample downloads says why.
-            (
-                _,
-                Load::Opening {
-                    downloading: true, ..
-                },
-                Some(notice),
-            ) if notice.error => line(notice.text.to_string(), true),
-            (
-                _,
-                Load::Opening {
-                    downloading: true, ..
-                },
-                _,
-            ) => line("Downloading the sample…".into(), false),
-            (EngineStatus::Loading, Load::Opening { .. }, _) => {
-                line("Waiting for the engine to load…".into(), false)
+            (_, _, Some(notice)) if downloading && notice.error => {
+                line(notice.text.to_string(), true)
             }
-            // A file from a URL: its host is asked for every byte of the
-            // open, the footer's too, so the whole open waits for it.
-            #[cfg(target_family = "wasm")]
-            (_, Load::Opening { .. }, _) if self.remote.is_some() => line(
-                crate::remote::waiting(
-                    &self
-                        .remote
-                        .as_ref()
-                        .map(|remote| remote.address.host())
-                        .unwrap_or_default(),
-                ),
-                false,
-            ),
-            (_, Load::Opening { name, .. }, _) => {
-                line(format!("Reading {}…", crate::command::said(name)), false)
+            _ if downloading => line("Downloading the sample…".into(), false),
+            (EngineStatus::Loading, ..) if job.is_some() => {
+                line("Waiting for the engine to load…".into(), false)
             }
             (_, Load::Open { .. }, _) if self.counting_now() => line("Filtering…".into(), false),
             (_, Load::Open { table, view, .. }, _) if table.read(cx).delegate().sorting() => {
@@ -4891,36 +3281,22 @@ impl Workbench {
             // With a file open a notice is the page's own, over the
             // table's foot (`Workbench::notice_view`).
             (_, Load::Open { .. }, _) => None,
+            // A file from a URL: its host is asked for every byte of the
+            // open, the footer's too, so the whole open waits for it.
+            _ if let Some(job) = job => line(
+                match job.address() {
+                    Some(address) => crate::remote::waiting(&address.host()),
+                    None => format!("Reading {}…", crate::command::said(&job.what().name)),
+                },
+                false,
+            ),
             (_, _, Some(notice)) => line(notice.text.to_string(), notice.error),
-            (
-                _,
-                Load::Failed {
-                    refused: Some(refused),
-                    ..
-                },
-                _,
-            ) if refused.detail.is_empty() => line(refused.title.clone(), true),
-            (
-                _,
-                Load::Failed {
-                    refused: Some(refused),
-                    ..
-                },
-                _,
-            ) => line(format!("{}. {}", refused.title, refused.detail), true),
-            (
-                _,
-                Load::Failed {
-                    message,
-                    whole: true,
-                    ..
-                },
-                _,
-            ) => line(message.to_string(), true),
-            (_, Load::Failed { name, message, .. }, _) => {
-                line(format!("Couldn't open {name}: {message}"), true)
+            (EngineStatus::Loading | EngineStatus::Ready { .. }, _, None) => {
+                match self.opening.state() {
+                    State::Failed(unopened) => line(unopened.line(), true),
+                    _ => None,
+                }
             }
-            (EngineStatus::Loading | EngineStatus::Ready { .. }, _, _) => None,
         }
     }
 
@@ -5010,8 +3386,8 @@ impl Workbench {
     /// (`docs/DECISIONS.md`, "Scope", 2026-11-29).
     fn notice_view(&self) -> Option<crate::frame::NoticeView> {
         #[cfg(target_family = "wasm")]
-        if let (Load::Open { .. }, Some(probing)) = (&self.load, &self.probing) {
-            return Some(probing.notice.view());
+        if let (Load::Open { .. }, Some(asking)) = (&self.load, self.asking_host()) {
+            return Some(asking.view());
         }
         match (&self.load, &self.notice) {
             (Load::Open { .. }, Some(notice)) => {
@@ -5045,21 +3421,19 @@ impl Workbench {
     /// The file opening in another's place, by its name, while nothing of
     /// the open is asked of the visitor ([`FrameView::coming`]).
     fn coming(&self, engine: &EngineStatus) -> Option<String> {
-        let Load::Opening { name, sample, .. } = &self.load else {
-            return None;
-        };
+        let job = self.opening.job()?;
         // The sample's download is held under words, not its file's name.
-        let name = if *sample {
+        let name = if job.is_sample() {
             crate::dataset::sample::NAME
         } else {
-            name
+            &job.what().name
         };
         #[cfg(target_family = "wasm")]
-        let asked = self.ask.is_some() || self.footer_view().is_some();
+        let asked = self.opening.asked().is_some() || self.footer_view().is_some();
         #[cfg(not(target_family = "wasm"))]
-        let asked = self.ask.is_some();
+        let asked = self.opening.asked().is_some();
         let down = matches!(engine, EngineStatus::Failed(_) | EngineStatus::Stopped(_));
-        (self.over && !asked && !down).then(|| name.to_string())
+        (job.over() && !asked && !down).then(|| name.to_owned())
     }
 
     /// What the page's frame shows ([`crate::frame`]).
@@ -5094,7 +3468,7 @@ impl Workbench {
                 }),
                 credit: summary.credit.clone(),
                 #[cfg(target_family = "wasm")]
-                remote: self.remote.as_ref().map(|remote| crate::frame::RemoteView {
+                remote: self.remote().map(|remote| crate::frame::RemoteView {
                     footer: self.consent.borrow().opened(&remote.address.href()),
                     ..crate::frame::RemoteView::of(
                         &remote.address,
@@ -5163,14 +3537,12 @@ impl Workbench {
             }),
             _ => None,
         };
-        let busy = match &self.load {
-            Load::Opening { sample: true, .. } => Some("sample"),
-            // A file from a URL: the first screen offers Cancel.
-            #[cfg(target_family = "wasm")]
-            Load::Opening { .. } if self.remote.is_some() => Some("url"),
-            Load::Opening { .. } => Some("file"),
-            _ => None,
-        };
+        let busy = self.opening.job().map(|job| match job.what().source {
+            Source::Sample => "sample",
+            // The first screen offers Cancel.
+            Source::Url(_) => "url",
+            Source::Device => "file",
+        });
         let panel = self.panel();
         let trust = std::rc::Rc::new(self.trust_view(&engine, file.as_ref(), cx));
         FrameView {
@@ -5196,27 +3568,27 @@ impl Workbench {
             #[cfg(not(target_family = "wasm"))]
             restart: None,
             #[cfg(target_family = "wasm")]
-            opening: self.remote.as_ref().and_then(|remote| match &self.load {
-                Load::Opening { .. } => Some(crate::remote::opening(
-                    &remote.address.name(),
-                    &remote.address.host(),
-                )),
-                _ => file
+            opening: match self.opening.job() {
+                Some(job) => job
+                    .address()
+                    .map(|address| crate::remote::opening(&address.name(), &address.host())),
+                None => file
                     .as_ref()
+                    .filter(|_| self.remote().is_some())
                     .map(|file| crate::remote::opened(&file.name, &file.facts)),
-            }),
+            },
             #[cfg(not(target_family = "wasm"))]
             opening: None,
             file,
             busy,
             coming: self.coming(&engine),
-            ask: self.ask.clone(),
+            ask: self.opening.asked().map(crate::frame::AskView::of),
             #[cfg(target_family = "wasm")]
             footer: self.footer_view(),
             #[cfg(not(target_family = "wasm"))]
             footer: None,
-            refused: match &self.load {
-                Load::Failed { refused, .. } => refused.clone(),
+            refused: match self.opening.state() {
+                State::Failed(unopened) => crate::frame::RefusedView::of(unopened),
                 _ => None,
             },
             message: self.message(cx),
@@ -5633,7 +4005,7 @@ impl Workbench {
             lines: self.profiling.lines(view.columns()),
             spans: self.profiling.spans(),
             building: self.rows_wait(),
-            reading: csv.as_ref().and_then(read_facts),
+            reading: csv.as_deref().and_then(read_facts),
             #[cfg(target_family = "wasm")]
             export: self.export_facts(cx),
             #[cfg(not(target_family = "wasm"))]
@@ -5679,7 +4051,7 @@ impl Workbench {
                     lines: Default::default(),
                     spans: Default::default(),
                     building: self.rows_wait_of(id),
-                    reading: csv.as_ref().and_then(read_facts),
+                    reading: csv.as_deref().and_then(read_facts),
                     // An export runs in the view in front, never here.
                     export: Default::default(),
                     numbered: self.numbered(),
@@ -5731,7 +4103,7 @@ impl Workbench {
                         == csv
                             .as_ref()
                             .is_some_and(|load| load.state == IngestState::Loading)
-                    && shown.reading == csv.as_ref().and_then(read_facts)
+                    && shown.reading == csv.as_deref().and_then(read_facts)
             }
             (Some(None), Load::Open { .. }) | (None, _) | (Some(Some(_)), _) => false,
             (Some(None), _) => true,
@@ -5785,15 +4157,6 @@ impl Workbench {
         #[cfg(not(target_family = "wasm"))]
         {
             *published == Default::default()
-        }
-    }
-
-    /// The log starts again with the file just opened.
-    #[cfg(target_family = "wasm")]
-    fn start_log(&mut self) {
-        if let Load::Open { summary, view, .. } = &self.load {
-            self.log
-                .open(&summary.name, view, self.origin, crate::log::now());
         }
     }
 
@@ -5929,8 +4292,7 @@ impl Workbench {
                     address,
                     origin,
                     seiza::marks::now(),
-                    Through::Typed,
-                    window,
+                    Through::Typed(self.asking),
                     cx,
                 );
                 self.say(
@@ -5949,17 +4311,20 @@ impl Workbench {
                     address,
                     origin,
                     seiza::marks::now(),
-                    Through::Typed,
-                    window,
+                    Through::Typed(self.asking),
                     cx,
                 );
                 if held {
                     // Held for the export's question, asked in the notice.
                     self.say("ask", exporting::STOP_IT.into(), Vec::new(), false, cx);
-                } else if let Some(ask) = self.ask.as_ref().filter(|ask| ask.kind == "replace") {
+                } else if let Some(asked) = self
+                    .opening
+                    .asked()
+                    .filter(|asked| asked.asks == crate::opening::Asks::Replace)
+                {
                     // Over a file it would replace: the ask (Context 7),
                     // drawn under the box, as the strict page's is.
-                    let title = ask.title.clone();
+                    let title = crate::frame::AskView::of(asked).title;
                     self.say("switch", title, Vec::new(), false, cx);
                 } else {
                     // What the first screen says of it: the engine still
@@ -6975,8 +5340,7 @@ impl Workbench {
         // line (`find_refusal`): what reads it is the ledger's, at the
         // file's size.
         let bytes = self
-            .remote
-            .as_ref()
+            .remote()
             .and_then(|remote| remote.facts.as_ref())
             .map_or(0, |(size, _)| *size);
         let ledger = self.consent.clone();
@@ -7068,7 +5432,7 @@ impl Workbench {
     /// row, and nothing stops it once it starts).
     #[cfg(target_family = "wasm")]
     fn find_refusal(&self, cx: &App) -> Option<String> {
-        let remote = self.remote.as_ref()?;
+        let remote = self.remote()?;
         let (size, _) = remote.facts.as_ref()?;
         // A sorted view's rows are its copy's, in DuckDB's memory.
         let current = self.views()?.current();
@@ -7507,17 +5871,5 @@ mod line_tests {
         assert!(outlives_switch(About::Refused, None, 0));
         // Lines not about a view's rows aren't the switch's.
         assert!(outlives_switch(About::Click, Some(1), 0));
-    }
-}
-
-/// The address a remote source's open is allowed by in the ledger
-/// (`crate::consent::Step::Open`): the URL it fetches. None for a file
-/// from the device.
-#[cfg(target_family = "wasm")]
-pub(super) fn address_of(source: &crate::sources::FileSource) -> Option<String> {
-    match source {
-        crate::sources::FileSource::Url(url) => Some(url.clone()),
-        crate::sources::FileSource::Remote(remote) => Some(remote.url.clone()),
-        crate::sources::FileSource::File(_) => None,
     }
 }

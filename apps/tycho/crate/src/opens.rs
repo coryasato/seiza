@@ -1,7 +1,7 @@
 //! An open's number, given once (the hardening audit of 2026-12-12): every
 //! name an open gives DuckDB carries it (`tycho/file-<n>.parquet`, a CSV's
 //! `tycho_csv.f<n>`, a view's stored tables), and an answer is held to the
-//! open that asked by it (`file_open`'s guards; the recovery's "names never
+//! open that asked by it (`crate::opening`'s; the recovery's "names never
 //! used again").
 //!
 //! - **A choice is numbered as it's made** ([`Opens::chosen`]: a drop, the
@@ -54,12 +54,6 @@ impl Opens {
         self.again += 1;
         Open(AGAIN_FROM + self.again)
     }
-
-    /// Whether `open` is the last choice: a sniff that answers after
-    /// another was chosen opens nothing.
-    pub fn is_last(&self, open: &Open) -> bool {
-        open.0 == self.chosen
-    }
 }
 
 #[cfg(test)]
@@ -74,8 +68,6 @@ mod tests {
         let held = opens.chosen();
         let csv = opens.chosen();
         assert_ne!(held, csv);
-        assert!(!opens.is_last(&held));
-        assert!(opens.is_last(&csv));
         assert_eq!((held.get(), csv.get()), (1, 2));
     }
 
@@ -94,8 +86,5 @@ mod tests {
                 assert_ne!(a, b);
             }
         }
-        // An open afresh is no choice: the last choice is still the last.
-        assert!(opens.is_last(&next));
-        assert!(!opens.is_last(&again));
     }
 }

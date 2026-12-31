@@ -42,6 +42,7 @@ Each feature's crate, page, and checks are one rule in `.claude/rules/tycho/`, w
 | `frame.md` | The frame's seam: what the workbench publishes, the page's calls, a row's values |
 | `table.md` | The table's source: `Rows`, paging, a land; what a sort draws while its copy builds |
 | `controller.md` | The controller and the view state; its check |
+| `opening.md` | A file's open: the state machine, its contract with the workbench, what the open file keeps of it |
 | `rows.md` | A view's rows: the state machine, its contract with the workbench, the model test |
 | `recovery.md` | When DuckDB stops under an open file: the recovery's machine, "Restart DuckDB", their check |
 | `command.md` | The command bar, the log, jump; the bar, the log, and the kept answer on the page; their check |

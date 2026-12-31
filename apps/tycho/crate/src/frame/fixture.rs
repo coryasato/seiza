@@ -285,7 +285,13 @@ fn frame() -> FrameView {
         }),
         busy: Some("url"),
         coming: Some("launches.parquet".into()),
-        ask: Some(AskView::of(&address, crate::remote::Ask::Link)),
+        ask: Some(AskView::of(&crate::opening::Asked {
+            asks: crate::opening::Asks::AllowLink,
+            address: address.clone(),
+            from: crate::log::Origin::Link,
+            command: 0,
+            over: None,
+        })),
         footer: Some(FooterAskView {
             ask: 2,
             bytes: 1_200_000,

@@ -338,9 +338,8 @@ pub enum Effect {
     },
     /// Nothing is kept to open again.
     ForgetKept,
-    /// It starts, pressed at `at`: the marks, and its tables' number.
+    /// It starts, pressed at `at`: the marks.
     Started {
-        open: u64,
         at: f64,
     },
     /// Register it ([`Event::Registered`]).
@@ -408,11 +407,6 @@ pub enum Effect {
     },
     /// The ask of an address is gone: a link's view goes with it.
     AskGone,
-    /// A stalled read of `host` let go: what says "Restart DuckDB" of it
-    /// says its silence alone.
-    LetGo {
-        host: String,
-    },
 }
 
 type Out = Vec<Effect>;
@@ -462,7 +456,8 @@ impl Job {
         self.over
     }
 
-    fn address(&self) -> Option<&Address> {
+    /// Its address, where it has one.
+    pub fn address(&self) -> Option<&Address> {
         match &self.what.source {
             Source::Url(address) => Some(address),
             Source::Device | Source::Sample => None,
@@ -517,6 +512,39 @@ pub enum Why {
     Refused { host: String, why: Refused },
     /// An address's file past the size limit: the alert's words alone.
     TooLarge(String),
+}
+
+impl Unopened {
+    /// The first screen's line.
+    pub fn line(&self) -> String {
+        match &self.why {
+            Why::Download(Unfetched::Network) | Why::TooLarge(_) => self.words(),
+            Why::Download(_) | Why::Words(_) => {
+                format!("Couldn't open {}: {}", self.name, self.words())
+            }
+            Why::Refused { host, why } => {
+                let said = remote::refusal(*why, host, &self.name, false);
+                if said.detail.is_empty() {
+                    said.title
+                } else {
+                    format!("{}. {}", said.title, said.detail)
+                }
+            }
+        }
+    }
+
+    /// Why, in the words of what failed, for the checks' probe; none of an
+    /// address whose own bytes, or its host's silence, refused it.
+    pub fn words(&self) -> String {
+        match &self.why {
+            Why::Download(why) => why.words(),
+            Why::Words(words) | Why::TooLarge(words) => words.clone(),
+            Why::Refused { why, .. } => match why {
+                Refused::Host(refusal) => refusal.to_string(),
+                _ => String::new(),
+            },
+        }
+    }
 }
 
 /// The page's one file.
@@ -717,7 +745,7 @@ impl Machine {
                     self.state = State::Idle;
                 }
             }
-            Event::Freed { hold } => self.freed(hold, &mut out),
+            Event::Freed { hold } => self.freed(hold),
         }
         out
     }
@@ -1079,7 +1107,7 @@ impl Machine {
             self.state = State::Held(job);
             return;
         }
-        out.push(Effect::Started { open, at: job.at });
+        out.push(Effect::Started { at: job.at });
         match (job.footer, job.sql_name()) {
             (Some(_), _) => self.ask_footer(job, facts, out),
             (None, Some(name)) => {
@@ -1313,11 +1341,12 @@ impl Machine {
         )
     }
 
-    fn freed(&mut self, hold: u32, out: &mut Out) {
-        let Some(stalled) = self.stalled.take_if(|stalled| stalled.hold == hold) else {
-            return;
-        };
-        if self.failed_stalled()
+    /// The worker let go of the read `hold`: a refusal that said "Restart
+    /// DuckDB" of it says its host's silence alone.
+    fn freed(&mut self, hold: u32) {
+        let let_go = self.stalled.take_if(|stalled| stalled.hold == hold);
+        if let_go.is_some()
+            && self.failed_stalled()
             && let State::Failed(Unopened {
                 why: Why::Refused { why, .. },
                 ..
@@ -1325,7 +1354,6 @@ impl Machine {
         {
             *why = Refused::LetGo;
         }
-        out.push(Effect::LetGo { host: stalled.host });
     }
 }
 

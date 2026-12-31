@@ -621,7 +621,10 @@ impl Model {
             Await::Free(hold, name) => {
                 self.stuck = false;
                 self.names.remove(&name);
+                let held = self.machine.stalled.is_some();
                 self.send(Event::Freed { hold });
+                let let_go = held && self.machine.stalled.is_none();
+                self.tally.let_go += u64::from(let_go);
             }
         }
     }
@@ -711,7 +714,7 @@ impl Model {
                 self.kept = Some((open, what));
             }
             Effect::ForgetKept => self.kept = None,
-            Effect::Started { open, .. } => self.to_duckdb(open, "a start"),
+            Effect::Started { .. } => assert!(self.ready, "a start with DuckDB down"),
             Effect::Register { open, name, source } => {
                 self.to_duckdb(open, "a registration");
                 if matches!(source, Source::Url(_)) {
@@ -788,7 +791,6 @@ impl Model {
             }
             Effect::SayKept { .. } => self.tally.kept += 1,
             Effect::SayTurnedDown { .. } => self.tally.turned_down += 1,
-            Effect::LetGo { .. } => self.tally.let_go += 1,
             Effect::Notice { .. }
             | Effect::ClearNotice
             | Effect::ClearRefusal

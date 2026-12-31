@@ -31,12 +31,12 @@
 
 use std::collections::VecDeque;
 
-use crate::sources::FileSource;
 use gpui_kit::*;
 use seiza_duckdb::{Engine, EngineStatus};
 
-use super::{About, Chunked, IngestState, Load, LoadReading, Notice, ShownReader, Workbench};
+use super::{About, IngestState, Load, LoadReading, Notice, ShownReader, Workbench};
 use crate::chunked::Early;
+use crate::opening::{self, Source, What};
 use crate::read::Corrections;
 use crate::recovery::{self, Opened, Recovery, Shape, State, Why, words};
 use crate::task::TaskId;
@@ -78,10 +78,12 @@ fn silent_start_ms() -> u32 {
 /// What the page holds to open the file again.
 #[derive(Clone)]
 pub(super) struct Kept {
-    name: SharedString,
-    handle: Handle,
-    /// The sample, shown as such again.
-    sample: bool,
+    /// What it was opened as, its address and where it came from with it; a
+    /// CSV's corrections are those it was last asked to be read with: what
+    /// any read of it from here reads with.
+    what: What,
+    /// Its handle; none for an address.
+    file: Option<web_sys::File>,
     /// Its two ends' hash at its open; none until they're read, or where
     /// they couldn't be (a URL).
     fingerprint: Option<u64>,
@@ -93,27 +95,6 @@ pub(super) struct Kept {
     /// long that took once it finished: the offer's estimate.
     began: f64,
     took_ms: Option<u32>,
-    /// The corrections a CSV was last asked to be read with: what any
-    /// read of it from here reads with.
-    corrections: Corrections,
-}
-
-#[derive(Clone)]
-enum Handle {
-    Parquet(FileSource),
-    Csv(web_sys::File),
-    Lines(web_sys::File),
-}
-
-impl Kept {
-    fn file(&self) -> Option<&web_sys::File> {
-        match &self.handle {
-            Handle::Parquet(FileSource::File(file)) | Handle::Csv(file) | Handle::Lines(file) => {
-                Some(file)
-            }
-            Handle::Parquet(FileSource::Url(_) | FileSource::Remote(_)) => None,
-        }
-    }
 }
 
 /// The stop being recovered from, as the page says it.
@@ -212,7 +193,7 @@ type Reopened = (
 
 /// The file that closed with the engine, for the first screen's line.
 struct Closed {
-    name: SharedString,
+    name: String,
     /// How far its first read was, in percent.
     read: Option<u8>,
     /// The rows it had.
@@ -345,10 +326,10 @@ impl Recovering {
 
     /// The corrections the kept CSV is read with.
     pub(super) fn corrections(&self) -> Corrections {
-        self.kept
-            .as_ref()
-            .map(|kept| kept.corrections.clone())
-            .unwrap_or_default()
+        match self.kept.as_ref().map(|kept| &kept.what.read) {
+            Some(opening::ReadAs::Csv(corrections)) => corrections.clone(),
+            _ => Corrections::default(),
+        }
     }
 
     /// How far a CSV read again is, 0 to 1: by its rows against its rows
@@ -418,58 +399,30 @@ fn shape(rows: u64, columns: &[seiza_duckdb::sql::ColumnInfo]) -> Shape {
 impl Workbench {
     // What recovery holds.
 
-    /// The file chosen is kept from here, to be opened again: its handle,
-    /// and (read now) its two ends' hash.
-    pub(super) fn keep_parquet(
-        &mut self,
-        name: SharedString,
-        source: FileSource,
-        cx: &mut Context<Self>,
-    ) {
-        self.keep(name, Handle::Parquet(source), cx);
-    }
-
-    /// A CSV, kept with the corrections it is read with, or a JSON Lines
-    /// file.
-    pub(super) fn keep_chunked(
-        &mut self,
-        name: SharedString,
-        file: web_sys::File,
-        read: Chunked,
-        cx: &mut Context<Self>,
-    ) {
-        match read {
-            Chunked::Csv(corrections) => {
-                self.keep(name, Handle::Csv(file), cx);
-                self.kept_reads(corrections);
-            }
-            Chunked::Lines => self.keep(name, Handle::Lines(file), cx),
-        }
-    }
-
     /// The kept CSV is read with `corrections` from here.
     pub(super) fn kept_reads(&mut self, corrections: Corrections) {
         self.log.set_reading(corrections.clone());
-        if let Some(kept) = &mut self.recovering.kept {
-            kept.corrections = corrections;
+        if let Some(kept) = &mut self.recovering.kept
+            && let opening::ReadAs::Csv(kept) = &mut kept.what.read
+        {
+            *kept = corrections;
         }
     }
 
-    fn keep(&mut self, name: SharedString, handle: Handle, cx: &mut Context<Self>) {
+    /// The file opened as `what` is kept from here, to be opened again: its
+    /// handle, and (read now) its two ends' hash.
+    pub(super) fn keep(&mut self, what: What, file: Option<web_sys::File>, cx: &mut Context<Self>) {
         self.recovering.kepts += 1;
-        self.log.set_reading(Corrections::default());
         let serial = self.recovering.kepts;
         let kept = Kept {
-            name,
-            handle,
-            sample: false,
+            what,
+            file,
             fingerprint: None,
             serial,
             began: seiza::marks::now(),
             took_ms: None,
-            corrections: Corrections::default(),
         };
-        if let Some(file) = kept.file().cloned() {
+        if let Some(file) = kept.file.clone() {
             cx.spawn(async move |this, cx| {
                 let Ok(read) = fingerprint(&file).await else {
                     return;
@@ -486,6 +439,7 @@ impl Workbench {
             .detach();
         }
         self.recovering.kept = Some(kept);
+        self.log.set_reading(self.recovering.corrections());
     }
 
     /// Whether the bytes of the open file, one from the device, are no
@@ -493,17 +447,10 @@ impl Workbench {
     /// nothing can tell (a URL, or its first hash not read yet).
     pub(super) fn kept_changed(&self) -> Option<(String, impl Future<Output = bool> + 'static)> {
         let kept = self.recovering.kept.as_ref()?;
-        let (before, file) = (kept.fingerprint?, kept.file()?.clone());
-        Some((kept.name.to_string(), async move {
+        let (before, file) = (kept.fingerprint?, kept.file.clone()?);
+        Some((kept.what.name.clone(), async move {
             !fingerprint(&file).await.is_ok_and(|now| now == before)
         }))
-    }
-
-    /// The file kept is the sample.
-    pub(super) fn kept_is_sample(&mut self) {
-        if let Some(kept) = &mut self.recovering.kept {
-            kept.sample = true;
-        }
     }
 
     /// The kept file's first open finished: how long it took is the
@@ -516,34 +463,34 @@ impl Workbench {
         }
     }
 
-    /// A file refused once the engine had its first chunk (not UTF-8):
-    /// nothing of it is kept to open again.
+    /// A file that didn't open: nothing of it is kept to open again.
     pub(super) fn forget_kept(&mut self) {
         self.recovering.kept = None;
     }
 
-    /// The visitor closes the file, or opens another in its place: what
-    /// was open goes, what was kept of it is let go, and its recovery, if
-    /// one was offered or under way, is given up.
-    pub(super) fn replace_current(&mut self, cx: &mut Context<Self>) {
+    /// The visitor closes the file, or an open takes its place: what was
+    /// open goes, what was kept of it is let go, and its recovery, if one
+    /// was offered or under way, is given up. A file chosen brings its kept
+    /// views back; one opened again from its handle (`again`: after a stop,
+    /// "Open it as it is now", or read anew by a correction) keeps those it
+    /// has, and a context copied of it noted, so a column's number is refused
+    /// as moved where its columns changed (`plan::Numbered`), never as
+    /// uncopied.
+    pub(super) fn replace_for(&mut self, again: bool, cx: &mut Context<Self>) {
+        let noted = if again {
+            self.context_columns.take()
+        } else {
+            self.kept_fresh();
+            None
+        };
         self.close_current(cx);
-        // A file from a URL's address goes with it (an open of the same
-        // source took it before, and gives it back after).
-        self.remote = None;
+        self.context_columns = noted;
         self.recovering.kept = None;
         self.recovering.closed = None;
         self.recovering.stopped = None;
         self.recovering.correcting = None;
         self.recovering.unchecked = None;
         self.recover(recovery::Event::Replaced, cx);
-    }
-
-    /// "Close the file": the offer's, and a slow file's while it's read
-    /// again.
-    pub(crate) fn close_file(&mut self, cx: &mut Context<Self>) {
-        self.replace_current(cx);
-        self.notice = None;
-        cx.notify();
     }
 
     // Hearing the engine.
@@ -565,6 +512,7 @@ impl Workbench {
             }
             EngineStatus::Failed(_) => {
                 if !std::mem::replace(&mut self.recovering.heard, true) {
+                    self.opening_event(opening::Event::EngineDown, cx);
                     self.recover(recovery::Event::Unstarted, cx);
                 }
             }
@@ -637,6 +585,7 @@ impl Workbench {
         if std::mem::replace(&mut self.recovering.heard, true) {
             return;
         }
+        self.opening_event(opening::Event::EngineDown, cx);
         let file = self.file_now();
         let blamed = self.blamed_now(cx);
         let task = blamed.as_ref().map(|(task, ..)| *task);
@@ -706,10 +655,8 @@ impl Workbench {
             }
             // One held for the engine never reached it, and the sample's
             // download isn't the engine's.
-            Load::Opening { downloading, .. } if !downloading && self.held.is_none() => {
-                recovery::File::Reading
-            }
-            _ => recovery::File::None,
+            Load::None if self.opening.in_engine() => recovery::File::Reading,
+            Load::None => recovery::File::None,
         }
     }
 
@@ -796,10 +743,7 @@ impl Workbench {
                 crate::targets::gate("stop-engine");
                 // The first screen's refusal whose way on this was goes
                 // with the press.
-                if matches!(&self.load, Load::Failed { refused: Some(refused), .. } if refused.restart)
-                {
-                    self.load = Load::Idle;
-                }
+                self.opening_event(opening::Event::Restarting, cx);
                 cx.global::<Engine>().stop();
             }
             Effect::OpenFile => {
@@ -1136,8 +1080,11 @@ impl Workbench {
     fn stop_words<T>(&self, say: impl FnOnce(&words::Stop<'_>) -> T) -> T {
         let name = match &self.load {
             Load::Open { summary, .. } => summary.name.as_str(),
-            Load::Opening { name, .. } | Load::Failed { name, .. } => name.as_ref(),
-            Load::Idle => "the file",
+            Load::None => match (self.opening.job(), self.opening.state()) {
+                (Some(job), _) => &job.what().name,
+                (None, opening::State::Failed(unopened)) => &unopened.name,
+                _ => "the file",
+            },
         };
         let stopped = self.recovering.stopped.as_ref();
         // Whose stop it was is the machine's, read from its state while it
@@ -1174,9 +1121,8 @@ impl Workbench {
         // A read again under way, read before the close forgets it.
         let reading = self.recovering.news_begun;
         let name = match &self.load {
-            Load::Open { summary, .. } => Some(SharedString::from(summary.name.clone())),
-            Load::Opening { name, .. } => Some(name.clone()),
-            Load::Idle | Load::Failed { .. } => None,
+            Load::Open { summary, .. } => Some(summary.name.clone()),
+            Load::None => self.opening.job().map(|job| job.what().name.clone()),
         };
         let read = match &self.load {
             Load::Open {
@@ -1196,6 +1142,7 @@ impl Workbench {
             _ => (0, None, false),
         };
         self.recovering.correcting = None;
+        self.opening_event(opening::Event::Closed, cx);
         self.close_current(cx);
         self.notice = None;
         // Its exports went with the file; the first screen says it closed.
@@ -1257,22 +1204,21 @@ impl Workbench {
         let engine = cx.global::<Engine>().clone();
         // A CSV read again gets tables no open has: an old read's late
         // `DROP` names its own schema, never the new one's.
-        let open = self.opens.again().get();
+        let open = self.opening.number_again();
         self.recovering.reopens += 1;
-        let file_open = self.file_open;
+        let file_open = self.file_open();
         let reopens = self.recovering.reopens;
         // A URL's registration can be given up, and is if the reopen is
-        // stopped (`stop_reopening`).
-        let mut kept = kept;
-        if let Handle::Parquet(source) = &mut kept.handle {
-            *source = super::giving_up(source.clone());
-            if let FileSource::Remote(remote) = &*source
-                && let Some(give_up) = &remote.give_up
-            {
-                let name = crate::engine::path(&format!("url-{file_open}-s{reopens}.parquet"));
-                self.recovering.reopening_url = Some((give_up.clone(), name));
-            }
-        }
+        // stopped (`stop_reopening`). Its name says so (`url-…`), as its
+        // first open's, for the page's probe of ungranted queries.
+        let address = match &kept.what.source {
+            Source::Url(address) => Some(address.href()),
+            Source::Device | Source::Sample => None,
+        };
+        let stem = if address.is_some() { "url" } else { "file" };
+        let name = crate::engine::path(&format!("{stem}-{file_open}-s{reopens}.parquet"));
+        let give_up = address.as_ref().and_then(|_| crate::sources::GiveUp::new());
+        self.recovering.reopening_url = give_up.clone().map(|give_up| (give_up, name.clone()));
         // A JSON Lines file is read again with the columns its load ended
         // with: only a load that ended is read again (`file_now`).
         let lines = match &self.load {
@@ -1283,7 +1229,7 @@ impl Workbench {
         };
         self.recovering.reopening = Some(cx.spawn(async move |this, cx| {
             // The bytes first: a file rewritten since is never built over.
-            if let (Some(before), Some(file)) = (kept.fingerprint, kept.file()) {
+            if let (Some(before), Some(file)) = (kept.fingerprint, &kept.file) {
                 let same = fingerprint(file).await.is_ok_and(|now| now == before);
                 if !same {
                     let _ = this.update(cx, |this, cx| {
@@ -1292,15 +1238,11 @@ impl Workbench {
                     return;
                 }
             }
-            match kept.handle {
-                Handle::Parquet(source) => {
-                    // A URL's name says so (`url-…`), as its first open's,
-                    // for the page's probe of ungranted queries.
-                    let address = super::address_of(&source);
-                    let stem = if address.is_some() { "url" } else { "file" };
-                    let name =
-                        crate::engine::path(&format!("{stem}-{file_open}-s{reopens}.parquet"));
-                    let kept_source = super::lasting(&source);
+            let shown = &kept.what.name;
+            match (&kept.what.read, kept.file.clone()) {
+                (opening::ReadAs::Parquet, file) => {
+                    let source = super::opening::source_of(&kept.what, file.as_ref(), give_up);
+                    let Some(source) = source else { return };
                     // A footer no larger than the one allowed reads unasked;
                     // a larger one is the file changed (`reopen_footer`).
                     let gate = async |size: u64, length: u64| {
@@ -1313,28 +1255,27 @@ impl Workbench {
                         .ok()
                         .flatten()
                     };
-                    let sent =
-                        crate::dataset::open(&engine, &name, &kept.name, source, |_| {}, gate);
+                    let sent = crate::dataset::open(&engine, &name, shown, source, gate);
                     crate::targets::gate("open-file:sent");
                     let opened = sent.await.map(|opened| {
                         let summary = crate::dataset::FileSummary::parquet(
-                            &kept.name,
+                            shown,
                             opened.summary,
-                            kept.sample,
+                            kept.what.source == Source::Sample,
                         );
                         let facts = opened.remote.map(|(size, facts)| (size, facts.modified));
                         (summary, opened.counter, facts)
                     });
                     let _ = this.update(cx, |this, cx| {
-                        this.parquet_reopened(name, kept_source, opened, cx);
+                        this.parquet_reopened(name, opened, cx);
                     });
                 }
-                Handle::Csv(file) => {
-                    let read = ReadAs::Csv(kept.corrections);
-                    let read = read_again(&this, engine, file, open, read, &kept.name, cx).await;
+                (opening::ReadAs::Csv(corrections), Some(file)) => {
+                    let read = ReadAs::Csv(corrections.clone());
+                    let read = read_again(&this, engine, file, open, read, shown, cx).await;
                     let _ = this.update(cx, |this, cx| this.csv_reread(open, read, cx));
                 }
-                Handle::Lines(file) => {
+                (opening::ReadAs::JsonLines, Some(file)) => {
                     let Some(reading) = lines else {
                         let why = "its columns weren't kept".to_owned();
                         let _ = this.update(cx, |this, cx| {
@@ -1343,9 +1284,11 @@ impl Workbench {
                         return;
                     };
                     let read = ReadAs::Lines(Box::new(reading));
-                    let read = read_again(&this, engine, file, open, read, &kept.name, cx).await;
+                    let read = read_again(&this, engine, file, open, read, shown, cx).await;
                     let _ = this.update(cx, |this, cx| this.csv_reread(open, read, cx));
                 }
+                // A URL is a Parquet file's.
+                (_, None) => {}
             }
         }));
     }
@@ -1355,7 +1298,6 @@ impl Workbench {
     fn parquet_reopened(
         &mut self,
         name: String,
-        source: FileSource,
         opened: Result<Reopened, crate::dataset::Unopened>,
         cx: &mut Context<Self>,
     ) {
@@ -1387,7 +1329,7 @@ impl Workbench {
         // A remote file's size and date against its open's: one changed
         // on its host is never built over, and one whose host gives no
         // date is read as it is, and said.
-        let opened_facts = self.remote.as_ref().and_then(|remote| {
+        let opened_facts = self.remote().and_then(|remote| {
             let (host, name) = (remote.address.host(), remote.address.name());
             Some((remote.facts.clone()?, host, name))
         });
@@ -1415,11 +1357,11 @@ impl Workbench {
             });
         }
         self.read_counter = counter;
-        if matches!(source, FileSource::Url(_) | FileSource::Remote(_)) {
+        let limited = self.remote().is_some();
+        if limited {
             self.read_ahead = true;
         }
-        let limited = matches!(source, FileSource::Url(_) | FileSource::Remote(_));
-        self.parquet_source = Some((name, source));
+        self.parquet_named(name);
         self.again.reset();
         if limited {
             self.again.limit();
@@ -1529,15 +1471,17 @@ impl Workbench {
         let Some(kept) = self.recovering.kept.clone() else {
             return;
         };
-        let Handle::Csv(file) = kept.handle.clone() else {
+        if !matches!(kept.what.read, opening::ReadAs::Csv(_)) {
             return;
-        };
-        let reading = crate::read::reading_again(&kept.name);
+        }
+        let reading = crate::read::reading_again(&kept.what.name);
         let ask = asked.ask;
-        let anew = asked.undo.is_none() && kept.corrections.opens_anew(&asked.corrections);
+        let anew =
+            asked.undo.is_none() && self.recovering.corrections().opens_anew(&asked.corrections);
         let serial = kept.serial;
-        let (name, fingerprinted) = (kept.name.clone(), kept.fingerprint);
-        let hashed = kept.file().cloned();
+        let fingerprinted = kept.fingerprint;
+        let (what, hashed) = (kept.what, kept.file);
+        let file = hashed.clone();
         let _ = window;
         let checked = move |this: &mut Self, cx: &mut Context<Self>| {
             // Still this open's, and still up.
@@ -1556,20 +1500,8 @@ impl Workbench {
             // Said once the read begins, never before a refusal.
             this.say_for(ask, "done", reading, false, cx);
             if anew {
-                // As a new open: with the window, as every open is.
-                let open = this.opens.again();
-                let (window, weak) = (this.window, cx.entity().downgrade());
-                cx.defer(move |cx| {
-                    let _ = window.update(cx, |_, window, cx| {
-                        let _ = weak.update(cx, |this, cx| {
-                            let at = seiza::marks::now();
-                            let read = Chunked::Csv(asked.corrections);
-                            // What's said is of the load this one replaces.
-                            this.notice = None;
-                            this.open_chunked(name, file, open, at, read, window, cx);
-                        });
-                    });
-                });
+                let read = opening::ReadAs::Csv(asked.corrections);
+                this.open_anew(What { read, ..what }, file, true, cx);
             } else {
                 this.correct(asked, cx);
             }
@@ -1646,7 +1578,7 @@ impl Workbench {
         else {
             return;
         };
-        let refusal = crate::read::changed_refusal(&kept.name);
+        let refusal = crate::read::changed_refusal(&kept.what.name);
         self.log.note(
             None,
             "Read again".into(),
@@ -1788,7 +1720,7 @@ impl Workbench {
             let why = "its handle wasn't kept".to_owned();
             return self.recover(recovery::Event::Unopened(why), cx);
         };
-        let Handle::Csv(file) = kept.handle else {
+        let (opening::ReadAs::Csv(corrections), Some(file)) = (kept.what.read, kept.file) else {
             return self.recover(recovery::Event::Unopened("it isn't a CSV".into()), cx);
         };
         if let Load::Open {
@@ -1820,10 +1752,10 @@ impl Workbench {
             )
         });
         self.recovering.say(begun, true);
-        let open = self.opens.again().get();
+        let open = self.opening.number_again();
         self.recovering.reopening = Some(cx.spawn(async move |this, cx| {
-            let read = ReadAs::Csv(kept.corrections);
-            let read = read_again(&this, engine, file, open, read, &kept.name, cx).await;
+            let read = ReadAs::Csv(corrections);
+            let read = read_again(&this, engine, file, open, read, &kept.what.name, cx).await;
             let read = read.map_err(Unread::why);
             let _ = this.update(cx, |this, cx| this.csv_corrected(open, read, cx));
         }));
@@ -2100,39 +2032,16 @@ impl Workbench {
     }
 
     /// The file that was in its first read is opened again from its
-    /// handle, as a new open: with the window, as every open is.
+    /// handle, as a new open: on GPUI's next turn, so what the recovery says
+    /// with it ("DuckDB started again") is said before the file is replaced.
     fn open_afresh(&mut self, cx: &mut Context<Self>) {
         let Some(kept) = self.recovering.kept.clone() else {
             return;
         };
-        let open = self.opens.again();
-        let (window, this) = (self.window, cx.entity().downgrade());
+        let this = cx.entity().downgrade();
         cx.defer(move |cx| {
-            let _ = window.update(cx, |_, window, cx| {
-                let _ = this.update(cx, |this, cx| {
-                    let at = seiza::marks::now();
-                    match kept.handle {
-                        Handle::Parquet(source) => {
-                            let name =
-                                crate::engine::path(&format!("file-a{}.parquet", open.get()));
-                            this.open(kept.name, name, source, open, at, window, cx);
-                            if kept.sample {
-                                if let Load::Opening { sample, .. } = &mut this.load {
-                                    *sample = true;
-                                }
-                                this.kept_is_sample();
-                            }
-                        }
-                        Handle::Csv(file) => {
-                            let read = Chunked::Csv(kept.corrections);
-                            this.open_chunked(kept.name, file, open, at, read, window, cx);
-                        }
-                        Handle::Lines(file) => {
-                            let read = Chunked::Lines;
-                            this.open_chunked(kept.name, file, open, at, read, window, cx);
-                        }
-                    }
-                });
+            let _ = this.update(cx, |this, cx| {
+                this.open_anew(kept.what, kept.file, false, cx);
             });
         });
     }
@@ -2182,7 +2091,7 @@ impl Workbench {
             .recovering
             .kept
             .as_ref()
-            .and_then(|kept| Some((kept.name.to_string(), kept.took_ms?)))
+            .and_then(|kept| Some((kept.what.name.clone(), kept.took_ms?)))
             .filter(|(_, took)| *took >= recovery::SLOW_OPEN_MS);
         // A file not yet read whole is opened afresh, as a new open: its
         // views and the log go with it.
@@ -2226,11 +2135,7 @@ impl Workbench {
             return None;
         }
         let kept = self.recovering.kept.as_ref()?;
-        Some(if kept.file().is_some() {
-            "pick"
-        } else {
-            "fetch"
-        })
+        Some(if kept.file.is_some() { "pick" } else { "fetch" })
     }
 
     /// "Open it as it is now", for a file from a URL: fetched again, as a
@@ -2240,13 +2145,12 @@ impl Workbench {
             // It exists for a file that changed: its footer asks again
             // past the line (`docs/DECISIONS.md`, "Scope", 2026-12-12, "A
             // footer's allowance covers the same file…").
-            if let Some(Handle::Parquet(source)) =
-                self.recovering.kept.as_ref().map(|kept| &kept.handle)
-                && let Some(address) = super::address_of(source)
+            if let Some(kept) = &self.recovering.kept
+                && let Source::Url(address) = &kept.what.source
             {
                 self.consent
                     .borrow_mut()
-                    .end(crate::consent::Scope::Open(address));
+                    .end(crate::consent::Scope::Open(address.href()));
             }
             self.open_afresh(cx);
             // The offer goes with its press: a second press finds none.

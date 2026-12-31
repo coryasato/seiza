@@ -873,8 +873,21 @@ fn an_open_that_ends_in_duckdbs_read() {
     const CUT: &str = "Error: Range request for https://data.example.org/big.parquet failed with error: TimeoutError";
     const UNSIZED: &str = "IO Error: No files found that match the pattern \"tycho/url-1.parquet\"";
     let engine = |words: &str| EngineError::Engine(words.into());
-    let address = Address::parse("https://data.example.org/big.parquet?token=secret").unwrap();
-    let of = |error: Unopened| RefusedView::of(&error, &address, "big.parquet");
+    // As the open's machine holds it, answered by `Workbench::failure`.
+    let of = |error: Unopened| {
+        let why = match error {
+            Unopened::Host(refusal) => Refused::Host(refusal),
+            Unopened::Told(why) => why,
+            _ => return None,
+        };
+        RefusedView::of(&crate::opening::Unopened {
+            name: "big.parquet".into(),
+            why: crate::opening::Why::Refused {
+                host: "data.example.org".into(),
+                why,
+            },
+        })
+    };
     for words in [CUT, UNSIZED] {
         let said = of(unread(engine(words), true, None)).expect("the host's words");
         assert_eq!(
@@ -1190,19 +1203,25 @@ fn a_links_one_press_and_what_a_screen_reader_hears() {
     let address = Address::parse("https://example.com/data/a.parquet?token=x").unwrap();
     // On the page in its remote state a link's file waits for one press,
     // with no heading, and its foot says so.
-    let ask = crate::frame::AskView::open_link(&address);
+    let ask = crate::frame::AskView::of(&crate::opening::Asked {
+        asks: crate::opening::Asks::OpenLink,
+        address: address.clone(),
+        from: crate::log::Origin::Link,
+        command: 0,
+        over: None,
+    });
     assert_eq!(
         (ask.kind, ask.title.as_str(), ask.allow),
         ("open", "", OPEN_FILE)
     );
     assert_eq!(ask.lead, Some(LINK_LEAD));
+    assert_eq!(ask.detail, open_detail("example.com"));
     assert_eq!(
         ask.foot,
         "Nothing is asked of example.com until you open it"
     );
     assert_eq!(ask.shown, "https://example.com/data/a.parquet");
-    // The address it opens, and the page's own, keep the query.
-    assert_eq!(ask.address, address);
+    // The page's own address keeps the query.
     assert_eq!(ask.fragment, "#https://example.com/data/a.parquet?token=x");
     // Typed on the strict page, the bar's line as it's typed.
     assert_eq!(
@@ -1371,6 +1390,57 @@ fn a_stalled_footer_says_restart() {
     assert!(!Refused::Host(crate::sources::Refusal::TimedOut).restarts());
 }
 
+/// The strict page's ask, by where the address came from and what it would
+/// replace: one switch, its kind and its words the case's.
+#[test]
+fn the_strict_pages_ask_by_what_it_is_over() {
+    use crate::opening::{Asked, Asks, Replaced};
+    let over = |views| {
+        Some(Replaced {
+            name: "gcat.parquet".into(),
+            views,
+        })
+    };
+    let file = "gcat.parquet";
+    for (asks, over, kind, lead, ask) in [
+        (Asks::Allow, None, "typed", None, Ask::Typed),
+        (
+            Asks::Allow,
+            over(Some(2)),
+            "over",
+            None,
+            Ask::OverFile(file),
+        ),
+        (
+            Asks::Allow,
+            over(None),
+            "over",
+            None,
+            Ask::OverOpening(file),
+        ),
+        (
+            Asks::AllowLink,
+            over(Some(2)),
+            "link",
+            Some(LINK_LEAD),
+            Ask::Link,
+        ),
+    ] {
+        let view = crate::frame::AskView::of(&Asked {
+            asks,
+            address: Address::parse("https://example.com/data/a.parquet").unwrap(),
+            from: crate::log::Origin::Typed,
+            command: 0,
+            over,
+        });
+        assert_eq!((view.kind, view.lead), (kind, lead));
+        assert_eq!((view.title.as_str(), view.allow), (ASK_TITLE, ALLOW));
+        assert_eq!(view.detail, ask_detail(ask, "example.com"));
+        assert_eq!(view.foot, ask_foot("example.com"));
+        assert_eq!(view.not_now, NOT_NOW);
+    }
+}
+
 /// An address typed over a file still shown, on the page in its remote
 /// state (Context 7): the ask names what closes, "Open the file" its yes
 /// and "Keep gcat.parquet" its no; the probe's line and a refusal's keep
@@ -1378,12 +1448,16 @@ fn a_stalled_footer_says_restart() {
 #[test]
 fn the_ask_over_a_file_and_its_probe() {
     let address = Address::parse("https://example.com/data/a.parquet?token=x").unwrap();
-    let ask = crate::frame::AskView::replace(
-        &address,
-        "gcat.parquet",
-        Some(5),
-        crate::log::Origin::Pasted,
-    );
+    let ask = crate::frame::AskView::of(&crate::opening::Asked {
+        asks: crate::opening::Asks::Replace,
+        address: address.clone(),
+        from: crate::log::Origin::Pasted,
+        command: 0,
+        over: Some(crate::opening::Replaced {
+            name: "gcat.parquet".into(),
+            views: Some(5),
+        }),
+    });
     assert_eq!(ask.kind, "replace");
     assert_eq!(ask.title, "Open this file in place of gcat.parquet?");
     assert_eq!(
@@ -1398,8 +1472,6 @@ fn the_ask_over_a_file_and_its_probe() {
     // foot holds the keys alone.
     assert_eq!((ask.lead, ask.foot.as_str()), (None, ""));
     assert_eq!(ask.shown, "https://example.com/data/a.parquet");
-    assert_eq!(ask.address, address);
-    assert_eq!(ask.from, crate::log::Origin::Pasted);
     // One view, and a file still opening.
     assert!(
         replace_ask("gcat.parquet", Some(1), "h")
