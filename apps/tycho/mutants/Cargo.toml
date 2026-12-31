@@ -1,0 +1,14 @@
+[package]
+name = "tycho-mutants"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Tycho's mutation testing: every mutant of a change in one build, each behind a switch. Run by hand (`just tycho mutants`), never in an app's build."
+
+[dependencies]
+# Where a mutant's expression starts and ends: the versions already in the
+# lock through the derives.
+syn = { version = "2", features = ["full", "visit"] }
+proc-macro2 = { version = "1", features = ["span-locations"] }
+serde_json.workspace = true

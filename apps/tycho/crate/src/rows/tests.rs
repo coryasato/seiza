@@ -9,7 +9,7 @@
 //! browser runs found of a refusal's line and its fallback; the older
 //! cells the model test found once its engine could stop; filters as a set
 //! (`docs/DECISIONS.md`, "Scope", 2026-12-06); last, what a mutation run
-//! found no case for (`perf/CLAUDE.md`, "Mutation testing, by hand").
+//! found no case for (`mutants/CLAUDE.md`).
 //!
 //! The engine stopped and started again, with the file's recovery above
 //! the views: `tests/recovering.rs`.

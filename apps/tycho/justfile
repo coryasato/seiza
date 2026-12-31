@@ -237,6 +237,27 @@ models count="100000" first="":
         nice -n 10 cargo test -q -p tycho --lib "$path::random_sequences_hold_what_must_always_hold" -- --exact
     done
 
+# The mutants of what changed since the last commit (mutants/): small changes
+# made to the crates' Rust one at a time, each of which a test should catch.
+# All of them are built at once, each behind a switch, in a copy of the
+# workspace (target/mutants/one-build), and each is run by the tests that
+# reach it. Fails on a gap in a file mutants/files.txt says to answer. After a part's
+# code review; `--since <commit>` for a part already committed, `--files
+# crate/src/rows.rs crate/src/export` for whole files, `--all` for both crates.
+# Needs `cargo install --locked cargo-mutants`, which lists them.
+[positional-arguments]
+mutants *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd {{root}}
+    nice -n 10 cargo run -q --offline -p tycho-mutants -- "$@"
+
+# The mutation testing's own test: a small crate, every mutant's fate in it
+# written by hand (mutants/tests/one_build.rs). After a change to mutants/ or
+# a new nightly, whose errors it reads.
+mutants-check:
+    cd {{root}} && nice -n 10 cargo test -q --offline -p tycho-mutants
+
 # The dependencies' check's control: a floating version, a foreign source, a
 # lockfile out of step, an override with no record or upstream needs no more,
 # a `*` crate, a crate missing from Cargo.lock, and an advisory in each
@@ -271,7 +292,7 @@ waits-control:
 
 # The dependencies pinned (offline: every package.json exact, every lockfile
 # from the registry and in step, cargo deny's bans and sources over
-# Cargo.lock: shared-web/scripts/deps.ts), fmt, clippy (wasm target and native host; Tycho, its reader of an `.xlsx`, seiza, the DuckDB engine, and the table component), TypeScript (host, perf, data, and worker scripts, shared-web scripts, the DuckDB engine's package), the sample's date parser's tests, the lanes' tests (Tycho's scheduler of the engine), the page's address module's tests, plus no milestone references outside the history files (check-terms), the page's rules (web/scripts/page-rules.ts), every timer in perf/ tagged with what it waits for (perf/wait-rules.ts), and each CLAUDE.md's and rule's word count, a report that never fails.
+# Cargo.lock: shared-web/scripts/deps.ts), fmt, clippy (wasm target and native host; Tycho, its reader of an `.xlsx`, seiza, the DuckDB engine, and the table component; its mutation testing, native alone), TypeScript (host, perf, data, and worker scripts, shared-web scripts, the DuckDB engine's package), the sample's date parser's tests, the lanes' tests (Tycho's scheduler of the engine), the page's address module's tests, plus no milestone references outside the history files (check-terms), the page's rules (web/scripts/page-rules.ts), every timer in perf/ tagged with what it waits for (perf/wait-rules.ts), and each CLAUDE.md's and rule's word count, a report that never fails.
 lint:
     node {{root}}/shared-web/scripts/deps.ts pins
     cd {{root}} && node shared-web/scripts/check-terms.ts
@@ -280,7 +301,7 @@ lint:
     cd {{root}} && node shared-web/scripts/word-counts.ts CLAUDE.md apps/tycho .claude/rules/tycho
     cargo fmt --all --check
     cargo clippy -p tycho -p tycho-xlsx -p seiza -p seiza-duckdb -p seiza-tall-table --target wasm32-unknown-unknown -- -D warnings
-    cargo clippy -p tycho -p tycho-xlsx -p seiza -p seiza-duckdb -p seiza-tall-table --all-features --all-targets -- -D warnings
+    cargo clippy -p tycho -p tycho-xlsx -p tycho-mutants -p seiza -p seiza-duckdb -p seiza-tall-table --all-features --all-targets -- -D warnings
     npm run typecheck --workspace @seiza/tycho-web
     @if [ -d {{app_dir}}/data/node_modules ]; then npx tsc -p {{app_dir}}/data; else echo "skipped data/ typecheck: its deps install with \`just tycho data-deps\`"; fi
     node --test {{app_dir}}/data/gcat-dates.test.ts

@@ -2958,3 +2958,15 @@ Results: no results note (Tycho records no measurements); the tables are in [the
 - **The review's ten were mostly formats no test workbook has.** Ours were written by one hand and saved by three programs, all of them in English: none had a date whose format is a bare number, as Japanese Excel writes one, or a main part by another name. And one limit was taken from its name: DuckDB's longest line is 2,000,000 bytes, not 2 MiB.
 - **A mutant can fill the laptop's memory.** `cargo mutants` limits time alone, and a loop made endless fills a list for its whole 20 seconds, three at once. The tests end themselves at 1 GiB now. On a laptop already short, what stops a run is its first build: each go after a stop builds the crate whole again before it tests anything, so eleven of twelve goes tested nothing.
 - **The mutants' gaps were in what a load does beside its rows.** The rows were held to 69,164 cells by hand, and nothing asked how long a chunk took, when the tables are checkpointed, what a load dropped midway gives back, or whether a kind seen in two pieces is still that kind. A check of the answer says nothing of the way there.
+
+## The mutants' cost, cut (2026-12-31)
+
+**Surprises:**
+- **The plan's first idea shrank the wrong thing.** A crate for the pure modules would have made each rebuild smaller. The runs already made said, in their own logs, that each mutant built the crate twice (once as the library no test runs), and that starting a program macOS had never seen took longer than its tests. Neither goes away with a smaller crate; both do with one build.
+- **The first count was too good to trust** (222 mutants in 37 s). What settled it was the skip list: its 21 mutants in that file, all in code built for the wasm alone, came out untouched by any test, as they should.
+- **A tool that judges tests needs a case for each of its own answers.** The trial called every mutant of a `const fn` "doesn't compile", since its switch didn't, and nothing in the two trials' 2,700 mutants showed it. A crate of ten functions, each fate written by hand, did on its first run.
+- **The same mutant isn't the same in two tools.** `cargo mutants` changes the text, so `a && b && c` becomes `a || b && c`; kept in its place it is `(a || b) && c`. That one lived, in a file whose mutants had all been answered the day before: no case had a date and a time on day 1.
+- **One mutant a line is Google's rule for a reader's time, not a machine's.** Tried on our own gaps it missed four lines in ten.
+- **The cross-check found what the tool's own tests hadn't asked.** The memory was read between steps and never during one, a test that passes only beside others would have caught everything it reached, and a new file's gaps would have been read, never answered, with nobody having decided it. Each is a case or a refusal now.
+
+Results: no results note (Tycho records no measurements).

@@ -6671,7 +6671,7 @@ mod tests {
         assert_eq!(week("0001-01-01"), "0001-W01");
         // No other year's date is in a week of 1 BC's, the year 0: 2 BC
         // ends on a Friday, and AD 1 begins on a Monday. What the two
-        // mutants `.cargo/mutants.toml` skips here rest on.
+        // mutants `mutants/skip.txt` skips here rest on.
         assert_eq!(week("0001-12-31 (BC)"), "0001-W52 (BC)");
         assert_eq!(week("-0001-12-31"), "-0001-W52");
     }

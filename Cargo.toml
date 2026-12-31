@@ -9,6 +9,7 @@ members = [
     "engines/duckdb/host/crate",
     "apps/tycho/crate",
     "apps/tycho/xlsx",
+    "apps/tycho/mutants",
     "apps/observatory/contenders/tall-table/gpui/crate",
     "apps/kirkwood/crate",
 ]

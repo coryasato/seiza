@@ -7973,6 +7973,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tycho-mutants"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "serde_json",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "tycho-xlsx"
 version = "0.1.0"
 dependencies = [

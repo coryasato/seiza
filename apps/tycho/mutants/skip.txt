@@ -1,0 +1,78 @@
+# The mutants `just tycho mutants` runs and doesn't ask about, each with its
+# reason above it: a change that can't alter what the module does. It says
+# when a line here no longer holds (a test catches the mutant now, or nothing
+# matches). Code built for the wasm alone needs no line: it is told by its
+# `cfg`. Each is `file ¦ change ¦ the line's text`.
+
+# An exponent of 0 is among those written in full, two lines up.
+apps/tycho/xlsx/src/cells.rs ¦ replace < with <= in write_number ¦ let sign = if exponent < 0 { '-' } else { '+' };
+
+# Day 60 has been answered already, at the function's start.
+apps/tycho/xlsx/src/cells.rs ¦ replace < with <= in calendar ¦ let z = day + i64::from(day < 60) - 25_569 + 719_468;
+
+# Past the `COPY`, the bytes read are said only as a stored file is
+# saved to the one picked (`Machine::save`): a file built in DuckDB's
+# memory has none stored, so nothing reads what this would keep.
+apps/tycho/crate/src/export/machine.rs ¦ replace match guard self.storage with true in Machine::running ¦ (Stage::Releasing, Event::Wrote(bytes)) if self.storage => {
+
+# A `TIMESTAMP_NS`'s first day, and its last moment: at either, the time
+# is already written as the constant it would be held at.
+apps/tycho/crate/src/filter.rs ¦ replace < with <= in time_literal ¦ Some(at) if at < (1677, 9, 22, "") => FIRST,
+apps/tycho/crate/src/filter.rs ¦ replace > with >= in time_literal ¦ Some(at) if at > (2262, 4, 11, "23:47:16.854775806") => LAST,
+
+# No week crosses between 1 BC and AD 1, which begins on a Monday: a BC
+# date's week-year is never 1.
+apps/tycho/crate/src/group.rs ¦ replace < with <= in Period::label ¦ } else if date.bc && week_year < 1 {
+
+# Nor is another year's date in a week of 1 BC's, the year 0: 2 BC ends
+# on a Friday, in its own last week. A week-year of 0 is its date's own
+# year, written as the date's is.
+apps/tycho/crate/src/group.rs ¦ replace < with <= in Period::label ¦ let sign = if week_year < 0 { "-" } else { "" };
+
+# A view whose task failed holds no pending entry (`Machine::plan`
+# settles them all), so a search of none finds none whatever it asks.
+apps/tycho/crate/src/rows.rs ¦ replace == with != in Machine::reread ¦ && !self.pending.iter().any(|pending| pending.id == entry)
+
+# While other rows are asked than those on screen, the current entry
+# waits, so the loop above has given it the sort already: this line
+# writes what is there.
+apps/tycho/crate/src/rows.rs ¦ replace == with != in Machine::sort_gone ¦ if self.logged.sort.as_ref() == Some(&sort) {
+
+# `Machine::back` and `Machine::step` leave a refusal only where the same
+# going back is asked again, so one still here is retrying, and for `to`.
+apps/tycho/crate/src/rows.rs ¦ replace && with || in Machine::back_refused ¦ .take_if(|refusal| refusal.retrying && refusal.to == to)
+
+# From `at * 1` the step itself is looked at too, and it is one the Stop
+# ends (`ends(index)`, two lines up), never one that isn't.
+apps/tycho/crate/src/rows.rs ¦ replace + with * in Machine::stop_sort ¦ && waiting[at + 1..].iter().any(|&after| !ends(after))
+
+# A going back is always the first of `waiting`, and the loop's own arm
+# for it sets `now` to the same sort before anything reads it.
+apps/tycho/crate/src/rows.rs ¦ replace match guard first.came == Came::Back with false in Machine::stop_sort ¦ Some(first) if first.came == Came::Back => first.rows.sort.clone(),
+
+# While a view's opening waits nothing has landed, so the rows on screen
+# and those before the opening are both unsorted.
+apps/tycho/crate/src/rows.rs ¦ replace match guard first.came == Came::Opened with false in Machine::stop_sort ¦ Some(first) if first.came == Came::Opened => on_screen.clone(),
+
+# From `index * 1` the column itself is looked at too, and it has
+# nothing said of it (`said[index].is_none()`, the line above).
+apps/tycho/crate/src/written.rs ¦ replace + with * in Written::of ¦ && (index + 1..file.len())
+
+# An order holds each column once, so no two side by side are equal.
+apps/tycho/crate/src/written.rs ¦ replace < with <= in Written::of ¦ while run > 0 && (run == drawn.len() || drawn[run - 1] < drawn[run]) {
+
+# `Filter::sql`, two lines down, refuses a period its column doesn't
+# take first of all, in the same words.
+apps/tycho/crate/src/written.rs ¦ replace match guard !period.takes(column) with false in made_one ¦ Some(period) if !period.takes(column) => {
+
+# The bytes of a group are shifted to places of their own, so no bit is
+# set twice.
+apps/tycho/crate/src/written/address.rs ¦ replace | with ^ in base64url ¦ group | (u32::from(*byte) << (16 - 8 * at))
+
+# `retrying` isn't read again before `Machine::back` sets it or drops the
+# refusal.
+apps/tycho/crate/src/rows.rs ¦ delete field retrying from struct Refusal expression in Machine::back_refused ¦ retrying: false,
+
+# While `ENTRY_VERSION` is 1 `versioned` lets no other version through. At a
+# second version it's a gap.
+apps/tycho/crate/src/written/entry.rs ¦ delete field v from struct Self expression in Settings::read ¦ v: ENTRY_VERSION,

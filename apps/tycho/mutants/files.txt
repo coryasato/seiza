@@ -1,0 +1,81 @@
+# Every source file of the two crates, and what a gap in its tests asks for.
+# `answer`: a test, since a fault there shows a wrong value or wrong rows, or
+# loses what a visitor did; `just tycho mutants` fails on one. `read`: the gap
+# is said, and gets a test only if a visitor would notice. A file in neither
+# fails the run too, so a new one is decided. A folder ends in `/`, and a
+# file's own line comes before its folder's.
+
+# What reads a file.
+answer apps/tycho/xlsx/src/
+answer apps/tycho/crate/src/chunked.rs
+answer apps/tycho/crate/src/chunked/
+answer apps/tycho/crate/src/csv.rs
+answer apps/tycho/crate/src/dataset.rs
+answer apps/tycho/crate/src/fetch.rs
+answer apps/tycho/crate/src/files.rs
+answer apps/tycho/crate/src/gzip.rs
+answer apps/tycho/crate/src/jsonl.rs
+answer apps/tycho/crate/src/nested.rs
+answer apps/tycho/crate/src/nested/
+answer apps/tycho/crate/src/read.rs
+answer apps/tycho/crate/src/remote.rs
+answer apps/tycho/crate/src/xlsx.rs
+
+# Which rows a view has, in what order, and which are drawn and found.
+answer apps/tycho/crate/src/command/mod.rs
+answer apps/tycho/crate/src/command/plan.rs
+answer apps/tycho/crate/src/filter.rs
+answer apps/tycho/crate/src/find.rs
+answer apps/tycho/crate/src/group.rs
+answer apps/tycho/crate/src/jump.rs
+answer apps/tycho/crate/src/table.rs
+answer apps/tycho/crate/src/table/
+answer apps/tycho/crate/src/view.rs
+answer apps/tycho/crate/src/view_rows.rs
+
+# The figures drawn.
+answer apps/tycho/crate/src/catalog.rs
+answer apps/tycho/crate/src/panel.rs
+answer apps/tycho/crate/src/preview.rs
+answer apps/tycho/crate/src/profile.rs
+answer apps/tycho/crate/src/profile/
+answer apps/tycho/crate/src/row.rs
+answer apps/tycho/crate/src/summary.rs
+answer apps/tycho/crate/src/summary/
+answer apps/tycho/crate/src/totals.rs
+
+# What leaves Tycho, and what is kept of a visitor's work, `undo` with it.
+answer apps/tycho/crate/src/export.rs
+answer apps/tycho/crate/src/export/
+answer apps/tycho/crate/src/log.rs
+answer apps/tycho/crate/src/written.rs
+answer apps/tycho/crate/src/written/
+
+# The state machines, the list of views and the queue of builds with them,
+# and whether a build may start, since one too large can stop DuckDB.
+answer apps/tycho/crate/src/consent.rs
+answer apps/tycho/crate/src/opening.rs
+answer apps/tycho/crate/src/peak.rs
+answer apps/tycho/crate/src/recovery.rs
+answer apps/tycho/crate/src/register_again.rs
+answer apps/tycho/crate/src/rows.rs
+answer apps/tycho/crate/src/task.rs
+answer apps/tycho/crate/src/views.rs
+
+# Words, limits, sizes shown, and the frame's: the browser checks drive most.
+read apps/tycho/crate/src/command/complete.rs
+read apps/tycho/crate/src/engine.rs
+read apps/tycho/crate/src/frame.rs
+read apps/tycho/crate/src/group_editor.rs
+read apps/tycho/crate/src/holds.rs
+read apps/tycho/crate/src/instructions.rs
+read apps/tycho/crate/src/instructions/
+read apps/tycho/crate/src/lib.rs
+read apps/tycho/crate/src/limits.rs
+read apps/tycho/crate/src/opens.rs
+read apps/tycho/crate/src/recovery/
+read apps/tycho/crate/src/selftest.rs
+read apps/tycho/crate/src/sources.rs
+read apps/tycho/crate/src/targets.rs
+read apps/tycho/crate/src/theme.rs
+read apps/tycho/crate/src/trust.rs

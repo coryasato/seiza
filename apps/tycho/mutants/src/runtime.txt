@@ -1,0 +1,51 @@
+
+
+#[allow(warnings)]
+pub mod __mutant {
+    use std::cell::RefCell;
+    use std::collections::HashSet;
+    use std::fs::File;
+    use std::io::Write;
+    use std::sync::OnceLock;
+
+    static ON: OnceLock<u32> = OnceLock::new();
+    static REACHED: OnceLock<Option<File>> = OnceLock::new();
+    thread_local!(static SEEN: RefCell<HashSet<u32>> = RefCell::new(HashSet::new()));
+
+    /// Whether this mutant is the one turned on; with none on, a note of the
+    /// test that asked.
+    pub fn on(id: u32) -> bool {
+        let on = *ON.get_or_init(|| {
+            let on = std::env::var("MUTANT").ok().and_then(|id| id.parse().ok()).unwrap_or(0);
+            if on != 0 {
+                // A loop with no end mustn't outlive a run that was stopped.
+                let parent = std::os::unix::process::parent_id();
+                std::thread::spawn(move || {
+                    while std::os::unix::process::parent_id() == parent {
+                        std::thread::sleep(std::time::Duration::from_millis(500));
+                    }
+                    std::process::exit(101)
+                });
+            }
+            on
+        });
+        if on == 0 {
+            reached(id);
+        }
+        on == id
+    }
+
+    #[cold]
+    fn reached(id: u32) {
+        let file = REACHED.get_or_init(|| {
+            let path = std::env::var("MUTANTS_REACHED").ok()?;
+            Some(File::options().create(true).append(true).open(path).unwrap())
+        });
+        let Some(mut file) = file.as_ref() else { return };
+        let first = SEEN.try_with(|seen| seen.try_borrow_mut().is_ok_and(|mut seen| seen.insert(id)));
+        if first.unwrap_or(true) {
+            let line = format!("{id} {}\n", std::thread::current().name().unwrap_or("?"));
+            file.write_all(line.as_bytes()).expect("which test reaches a mutant");
+        }
+    }
+}

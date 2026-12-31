@@ -34,6 +34,7 @@ Each folder's architecture, gotchas, and commands are in its own `CLAUDE.md`, wh
 | `web/` | The Vite host and the page's frame (React, prerendered): the host, Tycho's plugins of the engine (what runs in DuckDB's worker, the lanes, the calls), the store, the canvas's slot, keys and focus, the token file | `web/CLAUDE.md` |
 | `worker/` | Hosting: the Worker, R2 (DuckDB's wasm), the deploy | `worker/CLAUDE.md` |
 | `data/` | The sample's build (GCAT), and the test files built from the observatory's asteroid sample | `data/CLAUDE.md` |
+| `mutants/` | Mutation testing: every mutant of a change in one build; when it runs, and which gaps must be answered | `mutants/CLAUDE.md` |
 | `perf/` | The checks every change meets (the wasm's size, smoke, the lockdown, the engine end to end), the check by hand on the 1 GB file, the probes the crate publishes, every check's command; `results/`, version 1's measurements, as history | `perf/CLAUDE.md` |
 
 Each feature's crate, page, and checks are one rule in `.claude/rules/tycho/`, which loads when a file its `paths:` name is read (its module, its component in `web/src/frame/`, its check in `perf/`):
@@ -81,6 +82,7 @@ Rules whose cause is elsewhere, so no folder's file would be read in time:
 apps/tycho/
   crate/            # Rust, package `tycho` (crate/CLAUDE.md)
   xlsx/             # Rust, package `tycho-xlsx`: what reads an `.xlsx`, a wasm of its own (.claude/rules/tycho/xlsx.md)
+  mutants/          # Rust, package `tycho-mutants`: mutation testing, by hand, in no build (mutants/CLAUDE.md)
   web/              # the Vite host (web/CLAUDE.md)
   worker/           # the Cloudflare Worker (worker/CLAUDE.md)
   data/             # the sample's build (gcat.ts), the test files, and their MANIFEST.json (data/CLAUDE.md)
@@ -99,6 +101,7 @@ One line each; each recipe's line is in its folder's `CLAUDE.md` (in brackets), 
 ```
 just tycho data | data-deps | drop-files | nested-files | jsonl-files | messy-files | values-check | group-check | summary-check | read-check | jsonl-check | xlsx-files | xlsx-full-files | xlsx-check | nested-check | export-check | figure-check   # the sample, data/'s native DuckDB, the test files, the nested test files, the large JSON Lines test files, the messy file, what the app does with its values, a grouping's counts, the selection's summary, how a CSV is read, how a JSON Lines file is read, the test workbooks, the large ones, how a workbook is read, a nested column's profile and values, an export, and a remote read's figures, on native DuckDB (data)
 just tycho extensions                                   # the DuckDB extensions the engine pins, then Tycho's own (JSON), into web/public/duckdb-ext/ (web)
+just tycho mutants [--since <commit> | --files … | --all] | mutants-check   # the mutants of what changed, each run by the tests that reach it; its own test (mutants)
 just tycho worker-check | deploy                        # the Worker's checks, the deploy (worker)
 just tycho smoke [url] | lockdown [url] | engine [url] | recovery [url] | heap [url] | view [url] | command [url] | context [url] | policy [flags] | trust [flags] | table [url] | filter [url] | profile [url] | views [url] | kept [url] | group [url] | memory [url] | parked [url] | sizes [url] | peaks [url] | spill [url] | groupings [url] | limits [url] | pivots [url] | totals [url] | summary [url] | read-options [url] | jsonl [url] | xlsx [url] | nested [url] | jsonl-read [url] | nested-text [url] | nested-tree [url] | jsonl-limits [url] | export-routes [url] | remote-hosts [url] | remote-cost [url] | view-sizes [url] | storage [url] | remote [url] | export [url] | read [url] | selection [url] | sorts [url] | builds [url] | interplay [url] | messy [url] | sweep [url] | home-paths | deps-control | waits-control | models [count] [first]   # checks (perf; each feature's check in its rule, .claude/rules/tycho/)
 ```
