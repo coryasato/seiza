@@ -1050,3 +1050,196 @@ fn a_compressed_file_is_read_again_from_its_start() {
     ));
     assert!(other.names.borrow().is_empty());
 }
+
+// ------------------------------------------------ the host's own answers
+
+/// A host over `file` that DuckDB is asked nothing through.
+fn unasked(file: Vec<u8>) -> Fake {
+    Fake::new(file, Box::new(|_| panic!("nothing is asked")))
+}
+
+/// How much of the file a place in it took is said by marks about 64 KiB
+/// of unzipped bytes apart: a step far from the last mark's start is a mark
+/// of its own, and a near one joins the last.
+#[test]
+fn what_was_read_is_marked_about_every_64_kib_unzipped() {
+    let (a, b) = (member(&[b'a'; 100_000]), member(&[b'b'; 100_000]));
+    let (c, d) = (member(&[b'c'; 1_000]), member(&[b'd'; 1_000]));
+    let file = [&a[..], &b, &c, &d].concat();
+    let size = file.len() as u64;
+    let (first, second) = (a.len() as u64 - 8, (a.len() + b.len()) as u64 - 8);
+    let fake = unasked(file);
+    let host = Zipped::new(&fake);
+    let whole = Ending {
+        at: 202_000.0,
+        how: Ended::Whole,
+    };
+    assert_eq!(now(host.reach(1_000_000.0)), Ok(Some(whole)));
+    // Each member's bytes come in one step, which has read as far as the
+    // member's trailer and no further: 8 bytes short of its end. The two
+    // small members are within 64 KiB of the third mark's start, and the
+    // last trailer unzips to nothing, so all three join it.
+    let marks: Vec<(u64, u64, u64)> = host
+        .0
+        .state
+        .borrow()
+        .marks
+        .iter()
+        .map(|mark| (mark.from, mark.to, mark.spent))
+        .collect();
+    assert_eq!(
+        marks,
+        [
+            (0, 100_000, first),
+            (100_000, 200_000, second),
+            (200_000, 202_000, size)
+        ]
+    );
+    // A place is said by the first mark that reaches it; the file's end,
+    // read whole, by the file's size.
+    assert_eq!(host.spent(50_000.0), first as f64);
+    assert_eq!(host.spent(100_000.0), first as f64);
+    assert_eq!(host.spent(150_000.0), second as f64);
+    assert_eq!(host.spent(202_000.0), size as f64);
+}
+
+/// The clock is the file's own host's.
+#[test]
+fn the_clock_is_the_hosts_under_it() {
+    let fake = Fake::new(member(b"{\"id\":1}\n"), Box::new(|_| Ok(nothing())));
+    let host = Zipped::new(&fake);
+    assert_eq!(Host::now(&host), 0.0);
+    // The fake's every statement takes 10 ms.
+    now(host.query("SELECT 1")).unwrap();
+    now(host.query("SELECT 1")).unwrap();
+    assert_eq!(Host::now(&host), 20.0);
+}
+
+/// Bytes held already and handed out again count toward a stretch as those
+/// inflated do: four stretches read, a wait between each two.
+#[test]
+fn bytes_handed_out_again_wait_every_stretch() {
+    let fake = unasked(member(&vec![b'x'; 1 << 20]));
+    fake.pauses.set(true);
+    let host = Zipped::new(&fake);
+    waited(host.reach(1_048_576.0), || {}).unwrap();
+    host.0.state.borrow_mut().worked = 0;
+    let waits = Cell::new(0);
+    for part in 0..4 {
+        let start = f64::from(part) * 262_144.0;
+        let read = host.read(start, start + 262_144.0);
+        let bytes = waited(read, || waits.set(waits.get() + 1)).unwrap();
+        assert_eq!(bytes.len(), 262_144);
+    }
+    assert_eq!(waits.get(), 3);
+}
+
+/// A name DuckDB is done with is dropped, and it alone: another still
+/// registered is dropped when the load goes away.
+#[test]
+fn a_name_done_with_is_dropped_and_no_other() {
+    let fake = unasked(member(b"{\"id\":1}\n{\"id\":2}\n"));
+    let names = || fake.names.borrow().keys().cloned().collect::<Vec<_>>();
+    let host = Zipped::new(&fake);
+    now(host.register("tycho/file-1-0", 0.0, 9.0)).unwrap();
+    now(host.register("tycho/file-1-1", 9.0, 18.0)).unwrap();
+    now(host.unregister("tycho/file-1-0"));
+    assert_eq!(names(), ["tycho/file-1-1"]);
+    drop(host);
+    assert!(names().is_empty(), "{:?}", names());
+}
+
+/// A file's end is known only once a byte past the place asked is, or the
+/// end itself: at the file's last byte, it's read on to the end.
+#[test]
+fn a_reach_to_the_files_length_says_it_ends_there() {
+    let fake = unasked(member(b"{\"id\":1}\n{\"id\":2}\n"));
+    let host = Zipped::new(&fake);
+    // A byte past 17 is known, and no end yet.
+    assert_eq!(now(host.reach(17.0)), Ok(None));
+    let whole = Ending {
+        at: 18.0,
+        how: Ended::Whole,
+    };
+    assert_eq!(now(host.reach(18.0)), Ok(Some(whole)));
+}
+
+/// Zeros after a member that run past one read of the file (256 KiB) are
+/// read past, and the member after them read: a step that used bytes and
+/// unzipped none is no end. The size shown is the file's on disk.
+#[test]
+fn zeros_past_a_read_of_the_file_are_skipped_to_the_next_member() {
+    let (a, b) = (member(b"{\"id\":1}\n"), member(b"{\"id\":2}\n"));
+    let zeros = vec![0; 400_000 - a.len() - b.len()];
+    let file = [&a[..], &zeros, &b].concat();
+    let fake = Fake::reading(file, json_duckdb);
+    let host = Zipped::new(&*fake);
+    assert_eq!(host.size(), 400_000.0);
+    let (reader, first) = now(jsonl::start(&host, 1, "evals.jsonl.gz")).unwrap();
+    let mut ingest = Ingest::new(host, reader, 1, first);
+    assert_eq!(ingest.size(), 400_000.0);
+    let chunk = now(ingest.next()).unwrap().unwrap();
+    assert_eq!((chunk.rows, chunk.last), (2, true));
+    assert_eq!(chunk.bytes_read, 400_000.0);
+    assert_eq!(now(ingest.next()), None);
+    assert_eq!(ingest.met_end(), Some(Ended::Whole));
+    assert_eq!(
+        ingest.unzipped(),
+        Some(Unzipped {
+            bytes: 18.0,
+            zeros: true
+        })
+    );
+    assert_eq!(fake.given.borrow()[0].1, b"{\"id\":1}\n{\"id\":2}\n");
+}
+
+/// The room unzipped bytes took is kept from one chunk to the next, under
+/// 24 MiB of it: 2 MiB unzipped and half let go leaves room for 2 MiB.
+#[test]
+fn the_room_for_unzipped_bytes_is_kept_between_chunks() {
+    let fake = unasked(member(&vec![b'x'; 2 << 20]));
+    let host = Zipped::new(&fake);
+    now(host.reach(2_097_152.0)).unwrap();
+    host.let_go(1_048_576.0);
+    let state = host.0.state.borrow();
+    assert_eq!(state.held.len(), 1_048_576);
+    assert!(
+        state.held.capacity() >= 2_097_152,
+        "{}",
+        state.held.capacity()
+    );
+}
+
+/// A last chunk before a cut says the file read as far as the cut, not as
+/// far as its own last line: here both members, but for the 8 bytes of the
+/// second's trailer, read after its bytes were unzipped.
+#[test]
+fn a_last_chunk_before_a_cut_has_read_the_file_to_the_cut() {
+    let whole = lines(4_000);
+    let torn = [&b"{\"a\":\""[..], &[b'x'; 100_000]].concat();
+    let (a, b) = (member(&whole), member(&torn));
+    let file = [&a[..], &b, b"left over"].concat();
+    let loaded = load_zipped(&file, &As::Lines);
+    assert_eq!(loaded.chunks, [(4_000, vec![], vec![], true)]);
+    assert_eq!(loaded.read, [(a.len() + b.len() - 8) as f64]);
+    assert_eq!(loaded.why, Some(stopped(4_000, NOT_GZIP)));
+}
+
+/// A line with no end is looked for as far as the bound past its chunk's
+/// start, wherever that start is: from 1 MiB, with 3 MiB the most, to 4 MiB.
+#[test]
+fn a_lines_end_is_looked_for_the_bound_past_its_start() {
+    let text = [vec![b'\n'; 1 << 20], vec![b'x'; 12 << 20]].concat();
+    let fake = unasked(member(&text));
+    let host = Zipped::within(&fake, 3 << 20, u64::MAX);
+    let end = now(crate::chunked::Scan::end(
+        &jsonl::LineScan,
+        &host,
+        1_048_576.0,
+        2_097_152.0,
+    ));
+    assert_eq!(
+        end,
+        Ok(crate::chunked::ChunkEnd::Never { read: 4_194_304.0 })
+    );
+}

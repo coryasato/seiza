@@ -76,3 +76,17 @@ apps/tycho/crate/src/rows.rs ¦ delete field retrying from struct Refusal expres
 # While `ENTRY_VERSION` is 1 `versioned` lets no other version through. At a
 # second version it's a gap.
 apps/tycho/crate/src/written/entry.rs ¦ delete field v from struct Self expression in Settings::read ¦ v: ENTRY_VERSION,
+
+# A table that starts where the page ends gives the page no rows: its
+# range is empty, and the filter two lines down takes it out.
+apps/tycho/crate/src/chunked.rs ¦ replace < with <= in Chunks::page_sql ¦ .take_while(|(_, start, ..)| *start < rows.end)
+
+# `LineScan` holds nothing: its default is the same value.
+apps/tycho/crate/src/jsonl.rs ¦ replace <impl crate::chunked::Reader for Reader>::scan -> LineScan with Default::default() ¦ LineScan
+
+# A step whose inflate gave nothing returns what it used at once, where it
+# would have read on into the trailer first. Both callers (`files::told`,
+# `chunked::zipped`'s `State::unzip`) step again until one uses and gives
+# nothing, so the same bytes are read. Tried by hand over members that end
+# where the ring does, their input cut at every size: nothing differed.
+apps/tycho/crate/src/gzip.rs ¦ replace > with >= in Inflater::step ¦ if given > 0 {

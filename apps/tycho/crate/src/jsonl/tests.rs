@@ -604,6 +604,8 @@ fn whole_numbers_widen_to_decimals_and_anything_else_to_text() {
     assert_eq!(widened_type("BIGINT", "VARCHAR"), Some("VARCHAR"));
     assert_eq!(widened_type("DOUBLE", "BIGINT"), None);
     assert_eq!(widened_type("DOUBLE", "BOOLEAN"), Some("VARCHAR"));
+    // A decimal among anything but whole numbers: text.
+    assert_eq!(widened_type("BOOLEAN", "DOUBLE"), Some("VARCHAR"));
     assert_eq!(widened_type("DATE", "VARCHAR"), Some("VARCHAR"));
     assert_eq!(widened_type("TIMESTAMP", "DATE"), None);
     assert_eq!(widened_type("DATE", "TIMESTAMP"), Some("VARCHAR"));
@@ -670,6 +672,9 @@ fn duckdbs_refusals_in_words() {
     assert_eq!(refused(quoted), Refused::Misfit);
     let object = "Invalid Input Error: JSON transform error in file \"f\", in line 1: Object {\"d\":\"invalid UTF-8 expected records\",\"d\":1} has duplicate key \"d\"";
     assert_eq!(refused(object), Refused::Repeated("d".into()));
+    // Cut before the key's closing quote, it names no key.
+    let cut = "Invalid Input Error: JSON transform error in file \"f\", in line 1: Object {\"d\":1,\"d\":2} has duplicate key \"d";
+    assert_eq!(refused(cut), Refused::Misfit);
     let bad = "Invalid Input Error: Malformed JSON in file \"bad.jsonl\", at byte 1 in line 4: invalid literal. ";
     assert_eq!(refused(bad), Refused::NotJson { line: Some(3) });
     let latin = "Invalid Input Error: Malformed JSON in file \"latin.jsonl\", at byte 8 in line 2: invalid UTF-8 encoding in string. ";
@@ -979,6 +984,97 @@ fn the_reading_says_what_was_nested_timed_late_and_widened() {
     );
 }
 
+/// Exactly three late keys are all named, with no count of more.
+#[test]
+fn three_late_keys_are_each_named() {
+    let mut three = Reading::default();
+    let names = ["a", "b", "c"];
+    let keys: Vec<Key> = names
+        .iter()
+        .map(|name| Key {
+            name: (*name).into(),
+            row: 0,
+        })
+        .collect();
+    let typed = names
+        .iter()
+        .map(|name| column(name, "BIGINT", Read::Integer))
+        .collect();
+    three.add_late(100, &keys, typed);
+    let (notice, head, _) = three.late_said().unwrap();
+    assert_eq!(
+        notice,
+        "3 keys appeared after the first lines and were added as columns: a, b, c."
+    );
+    assert_eq!(head, "3 columns added: a, b, c");
+}
+
+/// Widened columns are said together only where both the row and the type
+/// they widened to are the same, and a time typed late is said once, by
+/// its row, not among the times read from the first lines on.
+#[test]
+fn widened_columns_are_said_by_their_row_and_their_type() {
+    let mut reading = Reading::new(vec![
+        column("n", "DOUBLE", Read::Decimal),
+        column("note", "VARCHAR", Read::Typed),
+        column("code", "VARCHAR", Read::Typed),
+        column("created_at", "TIMESTAMP", Read::Time),
+        column("seen_at", "TIMESTAMP", Read::Time),
+    ]);
+    for (name, data_type, rows) in [
+        ("seen_at", "TIMESTAMP", 10),
+        ("n", "DOUBLE", 10),
+        ("note", "VARCHAR", 10),
+        ("code", "VARCHAR", 20),
+    ] {
+        reading.widened.push(Widened {
+            column: name.into(),
+            data_type: data_type.into(),
+            rows,
+        });
+    }
+    let facts: Vec<(String, String)> = reading
+        .facts(None)
+        .rows
+        .into_iter()
+        .map(|fact| (fact.label, fact.value))
+        .collect();
+    let pair = |label: &str, value: &str| (label.to_owned(), value.to_owned());
+    assert_eq!(
+        facts,
+        [
+            pair("Read as", "JSONL, one object on each line"),
+            pair("Times, read from ISO text", "created_at"),
+            pair("Decimals from row 11 on", "n"),
+            pair("Read as timestamp from row 11 on", "seen_at"),
+            pair("Text from row 11 on", "note"),
+            pair("Text from row 21 on", "code"),
+        ]
+    );
+}
+
+/// A key's first line is a row from 0: one below it is no answer of DuckDB's.
+#[test]
+fn a_keys_line_below_zero_is_refused() {
+    let answer = |line: i64| {
+        result(vec![
+            ("key", strings(&[Some("a")])),
+            ("line", ints(&[line])),
+        ])
+    };
+    assert_eq!(
+        keys(&answer(0)),
+        Ok(vec![Key {
+            name: "a".into(),
+            row: 0
+        }])
+    );
+    assert_eq!(
+        keys(&answer(-1)),
+        Err("expected a row, got Some(Int(-1))".to_owned())
+    );
+}
+
 // --- The reading through the chunked load, on a host of the tests' own ---
 
 mod loaded {
@@ -1138,6 +1234,9 @@ mod loaded {
             chunks.push(chunk.unwrap());
         }
         assert!(chunks.len() >= 3, "{}", chunks.len());
+        // A chunk's time is its statements', 10 ms each on this host: the
+        // first chunk's `CREATE`, and past it the keys' read before it.
+        assert_eq!((chunks[0].ms, chunks[1].ms), (10.0, 20.0));
         let registered = host.registered.borrow().clone();
         assert_eq!(
             registered.len(),
@@ -1244,6 +1343,17 @@ mod loaded {
             &[("a", 0), ("", 0)],
         );
         assert!(long.contains(LONGEST_LINE), "{long}");
+    }
+
+    #[test]
+    fn a_file_with_no_mark_starts_at_its_first_byte_and_says_none() {
+        let (host, _) = fake(
+            b"{\"id\":1,\"name\":\"a\"}\n".to_vec(),
+            first(Script::default()),
+        );
+        let (reader, first) = now(start(&host, 1, "evals.jsonl")).unwrap();
+        assert_eq!(first.start, 0.0);
+        assert!(!reader.marked());
     }
 
     /// A load past its first chunk, of `script`'s answers after the first.
@@ -1375,6 +1485,86 @@ mod loaded {
             ingest.reader().reading().columns,
             [uid, column("error", "VARCHAR", Read::Typed)]
         );
+    }
+
+    /// A key with no value in the first chunk takes its own type from the
+    /// chunk that holds one, not another column's.
+    #[test]
+    fn a_key_with_no_value_is_typed_as_its_own_column_of_the_chunks_sniff() {
+        let mut script = Script {
+            sniffs: VecDeque::from([
+                sniff(&[("id", "BIGINT"), ("error", "JSON")]),
+                sniff(&[("id", "BIGINT"), ("error", "BOOLEAN")]),
+            ]),
+            keys: VecDeque::from([keys_at(&[("id", 0), ("error", 0)])]),
+            creates: VecDeque::from([
+                Ok(created(9_000)),
+                refused("Invalid Input Error: tycho-json pending 1"),
+            ]),
+            memory: 64 << 20,
+            ..Script::default()
+        };
+        script.empty = vec![0];
+        let (host, held) = fake(file(30_000), script);
+        let (reader, first) = now(start(&host, 1, "evals.jsonl")).unwrap();
+        assert_eq!(
+            reader.reading().columns[1],
+            column("error", "JSON", Read::Pending)
+        );
+        held.borrow_mut().empty.clear();
+        let mut ingest = Ingest::new(&host, reader, 1, first);
+        now(ingest.next()).unwrap().unwrap();
+        let chunk = now(ingest.next()).unwrap().unwrap();
+        let widened: Vec<(&str, &str)> = chunk
+            .widened
+            .iter()
+            .map(|widened| (widened.column.as_str(), widened.data_type.as_str()))
+            .collect();
+        assert_eq!(widened, [("error", "BOOLEAN")]);
+        assert_eq!(
+            ingest.columns(),
+            [
+                ColumnInfo::new("id", "BIGINT"),
+                ColumnInfo::new("error", "BOOLEAN")
+            ]
+        );
+    }
+
+    /// A refusal that is no misfit stops the read as it is, though the chunk
+    /// was sniffed for its late key and the sniff types a column otherwise.
+    #[test]
+    fn a_refusal_that_is_no_misfit_widens_nothing_by_a_late_keys_sniff() {
+        let script = Script {
+            sniffs: VecDeque::from([
+                sniff(&[("uid", "UUID"), ("name", "VARCHAR")]),
+                sniff(&[
+                    ("uid", "VARCHAR"),
+                    ("name", "VARCHAR"),
+                    ("error", "BOOLEAN"),
+                ]),
+            ]),
+            keys: VecDeque::from([
+                keys_at(&[("uid", 0), ("name", 0)]),
+                keys_at(&[("uid", 0), ("name", 0), ("error", 4)]),
+            ]),
+            creates: VecDeque::from([
+                Ok(created(9_000)),
+                refused(
+                    "Invalid Input Error: Malformed JSON in file \"tycho/file-1-1.jsonl\", at byte 1 in line 4: invalid literal.",
+                ),
+            ]),
+            memory: 64 << 20,
+            ..Script::default()
+        };
+        let (host, _) = fake(file(30_000), script);
+        let (reader, first) = now(start(&host, 1, "evals.jsonl")).unwrap();
+        let mut ingest = Ingest::new(&host, reader, 1, first);
+        now(ingest.next()).unwrap().unwrap();
+        assert_eq!(
+            now(ingest.next()).unwrap().unwrap_err().to_string(),
+            "Stopped reading after row 9,000: a line after it isn't JSON. The rows before it are shown."
+        );
+        assert_eq!(host.sent_starting("CREATE TABLE tycho_csv.f1.c1").len(), 1);
     }
 
     #[test]
@@ -1758,6 +1948,21 @@ fn a_widened_columns_entry_says_what_it_holds_now_and_why() {
         (
             "\"error\" is read as text".into(),
             "The first lines hold no value of it. Its first value is after row 48,200.".into()
+        )
+    );
+    // A type with no words of its own is said by its name.
+    assert_eq!(
+        widened_said("uid", "UUID", "VARCHAR", 10),
+        (
+            "\"uid\" is shown as text".into(),
+            "A value after row 10 isn't a uuid.".into()
+        )
+    );
+    assert_eq!(
+        widened_said("uid", "JSON", "UUID", 10),
+        (
+            "\"uid\" is read as uuid".into(),
+            "The first lines hold no value of it. Its first value is after row 10.".into()
         )
     );
 }

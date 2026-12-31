@@ -234,7 +234,17 @@ fn sizer_aims_at_the_target_and_stays_in_bounds() {
     for _ in 0..20 {
         sizer.record(sizer.next(), 5_000.0);
     }
-    assert_eq!(sizer.next(), Sizer::MIN);
+    // 1 MiB, written out: the floor itself is held, not only that the
+    // sizer stops at it.
+    assert_eq!(sizer.next(), 1_048_576);
+}
+
+#[test]
+fn no_chunk_table_is_an_empty_load() {
+    let mut chunks = Chunks::new(OwnNames::of(&[ColumnInfo::new("n", "BIGINT")]));
+    assert!(chunks.is_empty());
+    chunks.push(table(1, 0), 10);
+    assert!(!chunks.is_empty());
 }
 
 fn chunks() -> Chunks {
@@ -928,4 +938,126 @@ fn the_names_no_late_column_may_take() {
 fn only_a_file_ended_before_its_end_is_cut() {
     assert!(!Ended::Whole.is_cut() && !Ended::WrongChecksum.is_cut());
     assert!(Ended::Cut(Cut::TooLarge).is_cut());
+}
+
+/// A scan whose answers are the test's own, in order, each ask of it kept:
+/// where a chunk starts and the size aimed at.
+#[derive(Clone, Default)]
+struct Scripted {
+    answers: std::rc::Rc<std::cell::RefCell<Vec<Result<ChunkEnd, EngineError>>>>,
+    asked: std::rc::Rc<std::cell::RefCell<Vec<(f64, f64)>>>,
+}
+
+impl Scan for Scripted {
+    const RECORD: &'static str = "a line";
+
+    async fn end<H: Host>(
+        &self,
+        _host: &H,
+        start: f64,
+        target: f64,
+    ) -> Result<ChunkEnd, EngineError> {
+        self.asked.borrow_mut().push((start, target));
+        self.answers.borrow_mut().remove(0)
+    }
+}
+
+/// [`Plain`] over a [`Scripted`] scan, each chunk taking 200 ms, the time
+/// the sizer aims at.
+struct Timed(Scripted);
+
+impl Reader for Timed {
+    type Scan = Scripted;
+
+    fn scan(&self) -> Self::Scan {
+        self.0.clone()
+    }
+
+    fn chunk_file(&self, open: u64, index: u64) -> String {
+        Plain.chunk_file(open, index)
+    }
+
+    fn columns(&self) -> Vec<ColumnInfo> {
+        Plain.columns()
+    }
+
+    async fn create<H: Host>(
+        &mut self,
+        host: &H,
+        chunk: Making<'_>,
+    ) -> Result<Created, EngineError> {
+        let created = Plain.create(host, chunk).await?;
+        Ok(Created {
+            ms: 200.0,
+            ..created
+        })
+    }
+
+    async fn after<H: Host>(&mut self, _host: &H, _made: Made) -> Result<(), EngineError> {
+        Ok(())
+    }
+}
+
+/// The next chunk is aimed at by what the last one's bytes took, a scan
+/// that failed beside a chunk's read is made again from the same start, and
+/// one that then finds no whole record left ends the load with no chunk
+/// made of nothing.
+#[test]
+fn a_failed_scan_is_made_again_and_a_file_with_nothing_left_ends_there() {
+    use super::testing::{Fake, created, memory, nothing};
+
+    let at = |at: f64, last: bool| Ok(ChunkEnd::At { at, last });
+    let scan = Scripted::default();
+    *scan.answers.borrow_mut() = vec![
+        // Beside the first chunk's read: the second ends at 8 MiB.
+        at(8_388_608.0, false),
+        // Beside the second's: the scan fails.
+        Err(EngineError::Engine("the browser couldn't read it".into())),
+        // Made again: no whole record follows.
+        at(8_388_608.0, true),
+    ];
+    let fake = Fake::new(
+        vec![b'\n'; 8 << 20],
+        Box::new(|sql| {
+            Ok(if sql.starts_with("CREATE") {
+                created(1)
+            } else if sql == HELD_SQL {
+                memory(0)
+            } else {
+                nothing()
+            })
+        }),
+    );
+    let first = First {
+        start: 0.0,
+        end: ChunkEnd::At {
+            at: 4_194_304.0,
+            last: false,
+        },
+        file: "tycho/file-1-0".into(),
+    };
+    let mut ingest = Ingest::new(&fake, Timed(scan.clone()), 1, first);
+    assert_eq!(ingest.size(), 8_388_608.0);
+    assert_eq!(ingest.unzipped(), None);
+    assert!(!now(ingest.next()).unwrap().unwrap().last);
+    assert!(!now(ingest.next()).unwrap().unwrap().last);
+    assert_eq!(now(ingest.next()), None);
+    // 4 MiB in 200 ms after a first aim of 1 MiB: 2 MiB next, the
+    // geometric mean. Then 4 MiB in 200 ms again: 2 MiB times the square
+    // root of 2, 2,965,820 bytes, past the second chunk's end at 8,388,608.
+    assert_eq!(
+        *scan.asked.borrow(),
+        [
+            (4_194_304.0, 5_242_880.0),
+            (8_388_608.0, 10_485_760.0),
+            (8_388_608.0, 11_354_428.0)
+        ]
+    );
+    // The first chunk came registered; the second alone was registered
+    // here, and no third.
+    assert_eq!(
+        *fake.registered.borrow(),
+        [("tycho/file-1-1".to_owned(), 4_194_304.0, 8_388_608.0)]
+    );
+    assert_eq!(fake.sent_starting("CREATE").len(), 2);
 }
