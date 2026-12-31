@@ -297,11 +297,38 @@ Two milestones, in this order; the typed pieces are the first one's first part.
 
 Sessions, not milestones, as the docs trim was: one at a time, in no order, taken when there is room for one.
 
-- **The browser checks, several at once: what is left** (the runner is built, 2026-12-31: `just tycho checks`, `perf/CLAUDE.md`; why, and what its first runs showed, `docs/DECISIONS.md`, "Perf tooling and budgets", 2026-12-31). In this order:
-  1. **Every other check it knows, once through it** (`just tycho checks`, 499 jobs; or name the checks, leaving `remote` and `export` out, which passed whole through it, 126 jobs in 27 minutes): none but parts of `kept` has run through the runner yet. What to watch: a check whose every job pays a setup the whole check paid once (`read` writes the sample as a CSV, `nested` its files); a scenario that needs marking `heavy` (`CHECKS`; today's marks are by judgment, none measured); and the machine's memory, which the runner says at its end (the two checks alone took it to macOS's warning level and 2.9 GB more swap). `recovery` runs in three browsers there, where its recipe's default is Chromium.
-  2. **The owner's to decide, on those times:** when a part runs its browser checks (proposed: Chromium alone before the code review, `--browsers chromium`, and three browsers once after its fixes), which checks a part needs in three browsers, and a limit for a session's checks.
-  - **When it's done:** the times in the decision's entry, the owner's ruling in `perf/CLAUDE.md`, and this item taken out.
+- **The browser checks, several at once: what is left** (the runner is built, 2026-12-31: `just tycho checks`, `perf/CLAUDE.md`; why, and what its first runs showed, `docs/DECISIONS.md`, "Perf tooling and budgets", 2026-12-31). What is left:
+  - **Every check it knows, once through it, as sessions run them anyway:** no session runs them all for this. A session that runs a check whole through the runner (every scenario, three browsers; a job that passed only alone read from its first log) ticks it here as it ends, with the date. What to watch on a check's first run: a job that fails only through the runner (its flags or its ports, wired from reading its script), a check whose every job pays a setup the whole check paid once (`read` writes the sample as a CSV, `nested` its files), a scenario that needs marking `heavy` (`CHECKS`; today's marks are by judgment, none measured), and the machine's memory, which the runner says at its end. `recovery` runs in three browsers there, where its recipe's default is Chromium.
+     - [x] `remote`, 2026-12-31
+     - [x] `export`, 2026-12-31
+     - [ ] `kept`
+     - [ ] `read`
+     - [ ] `recovery`
+     - [ ] `jsonl`
+     - [ ] `xlsx`
+     - [ ] `nested`
+     - [ ] `context`
+     - [ ] `trust`
+     - [ ] `engine`
+     - [ ] `group`
+     - [ ] `filter`
+     - [ ] `views`
+     - [ ] `table`
+     - [ ] `profile`
+     - [ ] `selection`
+     - [ ] `command`
+     - [ ] `view`
+     - [ ] `smoke`
+     - [ ] `lockdown`
+  - **When it's done:** the list full, and this item taken out.
   - **Beside it, the native tests' own 16 s:** most of it is the gzip loads and the model tests, in an unoptimized build. Optimizing one package (`miniz_oxide`) may remove most of the gzip loads' share.
+- **The browser checks, faster still** (a follow-up to the item above, taken only if the owner finds a pass still costs too much). The queue is already packed: `remote` and `export` whole took 27.2 minutes for 107.3 minutes of jobs, and 107.3 over four places is 26.8 (`docs/DECISIONS.md`, "Perf tooling and budgets", 2026-12-31). So more comes only from more jobs at once, less work a job, or fewer jobs. The first two decide whether the rest is worth doing; all are *proposed,* none tried:
+  1. **Jobs admitted by free memory, not a fixed four.** The processor wasn't the limit (load 5 to 14 on 8 cores, each job as long as alone); memory was (macOS's warning level, 2.9 GB more swap). Six or eight light jobs together, a heavy one alone, by the machine's free share as each starts.
+  2. **What a job's start costs, measured.** Every job launches a browser, loads the app, and repeats its script's setup; `remote` is 96 of them. If that share is large, a few short scenarios of one check and browser go in one job.
+  3. **The longest jobs split.** `export`'s `shapes` is about 6 minutes in each browser and sets a pass's floor; `remote`'s `ask` and `big` follow at 2 to 3.
+  4. **A part's checks picked from its diff:** the changed files against each rule's `paths:` (`.claude/rules/tycho/`), each rule naming its checks.
+  5. **A scenario that passed isn't run again on the same build,** known by the built bytes, the script, and its files. Worth little: most fixes change the wasm.
+  6. **The fixed waits and sleeps:** `remote`'s add up to about 3 minutes a browser. Several at once hides most of it; the smallest gain.
 - **The gaps in the modules written since 2026-12-14,** found by a trial run over all 18 (2026-12-31, 2,497 mutants): outside the wasm-only code, 250 mutants that no test noticed, in 95 functions; 117 of the 250 are in code no test reaches. 87 of the functions are in files that `mutants/files.txt` marks `answer`. They are answered one group a session, one case a function (`mutants/CLAUDE.md`), the readers first, since a fault there shows a wrong value. `just tycho mutants --files …` prints a group's list again in a few minutes. The groups, with each file's count of functions:
   - the chunked load and its readers: `chunked.rs` (6 functions), `chunked/zipped.rs` (7), `jsonl.rs` (12), and `gzip.rs` (1);
   - nested values: in `nested/`, `tree.rs` (6), `types.rs` (3), and `whole.rs` (3), and `profile/nested.rs` (7); `nested.rs` has none;
