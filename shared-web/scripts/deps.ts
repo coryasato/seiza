@@ -9,35 +9,51 @@
 //                                                registry.npmjs.org with its sha512, a link to a workspace, or
 //                                                bundled in such an entry's tarball (`inBundle`, the nearest
 //                                                ancestor not itself bundled declaring `bundleDependencies`);
+//                                                each package.json's `overrides` exact and in OVERRIDDEN_NPM;
 //                                                each lockfile in step with its package.json files; and
 //                                                `cargo deny --frozen check bans sources` (Cargo.lock in step with
 //                                                the manifests, no `*` requirement, crates.io only)
 //   node shared-web/scripts/deps.ts advisories   fetched: `cargo deny check advisories` (RustSec) and `npm audit`
-//                                                over the root's lockfile and each other one (the data/ folders')
+//                                                over the root's lockfile and each other one (the data/ folders');
+//                                                and each override still needed: the newest release of the package
+//                                                that brings the faulty one, resolved without it in a new temp
+//                                                directory (listed), fails once it has no advisory of its own
 //   node shared-web/scripts/deps.ts --control    each check above run on a planted fault, in a new temp
 //                                                directory: a floating version, a foreign source, a package
 //                                                marked bundled under no ancestor that bundles, a lockfile out
-//                                                of step, a `*` crate, a crate missing from Cargo.lock, and a
+//                                                of step, an override with no record, one upstream has made
+//                                                needless, a `*` crate, a crate missing from Cargo.lock, and a
 //                                                known advisory in each ecosystem (smallvec 1.6.0, minimist
 //                                                1.2.5). Fails unless every one is caught. Fetches; leaves the
 //                                                temp directory, listed at the end.
 //
-// An advisory that can't be fixed yet is ignored by its ID with why and the
-// date it was read: a crate's in deny.toml's `[advisories] ignore`, a
-// package's in IGNORED_NPM below. Needs cargo-deny (`cargo install cargo-deny --locked`).
+// An advisory whose fix is out but which the package that brings it doesn't
+// take yet is fixed by an override (package.json's `overrides`, under that
+// package alone) with a record in OVERRIDDEN_NPM below. One with no fix yet is
+// ignored by its ID with why and the date it was read: a crate's in deny.toml's
+// `[advisories] ignore`, a package's in IGNORED_NPM below. Needs cargo-deny
+// (`cargo install cargo-deny --locked`).
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-// Both of `ws`'s: one reason.
-const WS_IN_WRANGLER =
-  'a denial of service in ws 8.23.1, which only wrangler\'s local server holds (miniflare pins it) and nothing shipped does; it goes with wrangler (Tycho\'s PLAN.md, "`cf` in `wrangler`\'s place"), read 2026-12-30';
 /** npm advisories ignored: `{ id: 'GHSA-…', reason: '…, read YYYY-MM-DD' }`. */
-const IGNORED_NPM: { id: string; reason: string }[] = [
-  { id: 'GHSA-rx28-c24h-x234', reason: WS_IN_WRANGLER },
-  { id: 'GHSA-w7p6-25gg-jppr', reason: WS_IN_WRANGLER },
+const IGNORED_NPM: { id: string; reason: string }[] = [];
+
+/**
+ * An override held until upstream needs it no more: `path`, its keys in
+ * `overrides`, the faulty package last; `from`, the package of ours that
+ * brings it, whose newest release is what `advisories` tries without it.
+ */
+type Override = { path: string[]; from: string; reason: string };
+const OVERRIDDEN_NPM: Override[] = [
+  {
+    path: ['miniflare', 'ws'],
+    from: 'wrangler',
+    reason: "four denials of service in ws before 8.23.4; miniflare, wrangler's local server, pins 8.23.1, and nothing shipped holds it, 2026-12-30",
+  },
 ];
 
 const REGISTRY = 'https://registry.npmjs.org/';
@@ -136,6 +152,29 @@ function sorted(deps: Json | undefined): Json {
   return Object.fromEntries(Object.entries(deps ?? {}).sort(([a], [b]) => a.localeCompare(b)));
 }
 
+/** Each override exact and on record, and each record's override there. */
+export function checkOverrides(packageFiles: string[], records: Override[]): string[] {
+  const problems: string[] = [];
+  const known = new Set(records.map((record) => record.path.join(' > ')));
+  const held = new Set<string>();
+  const walk = (file: string, overrides: Json, above: string[]) => {
+    for (const [name, value] of Object.entries(overrides)) {
+      const path = [...above, name];
+      if (typeof value === 'object') {
+        walk(file, value, path);
+        continue;
+      }
+      const key = path.join(' > ');
+      held.add(key);
+      if (!EXACT.test(value)) problems.push(`${file}: override ${key} "${value}" floats: write the exact version`);
+      if (!known.has(key)) problems.push(`${file}: override ${key} has no record in OVERRIDDEN_NPM (shared-web/scripts/deps.ts)`);
+    }
+  };
+  for (const file of packageFiles) walk(file, readJson(file).overrides ?? {}, []);
+  for (const key of known) if (!held.has(key)) problems.push(`OVERRIDDEN_NPM records ${key}, which no package.json overrides`);
+  return problems;
+}
+
 /** `cargo deny` over a manifest with the repo's deny.toml; its report on a failure. */
 export function cargoDeny(manifest: string, checks: string[], cargoFlag: '--frozen' | '--locked'): string[] {
   const run = spawnSync(
@@ -153,26 +192,56 @@ export function cargoDeny(manifest: string, checks: string[], cargoFlag: '--froz
   return [`cargo deny ${checks.join(' ')} failed over ${manifest}:\n${report || run.stderr.trim()}`];
 }
 
-/** `npm audit` over a lockfile's folder: every advisory not ignored, by its ID. */
-export function npmAudit(dir: string): string[] {
+type Advisory = { id: string; name: string; line: string };
+
+/** `npm audit` over a lockfile's folder: every advisory once, by its ID, or why there's no report. */
+function readAudit(dir: string): Advisory[] | string {
   const run = spawnSync('npm', ['audit', '--json'], { cwd: dir, encoding: 'utf8' });
   let report: Json;
   try {
     report = JSON.parse(run.stdout);
   } catch {
-    return [`npm audit in ${dir} gave no report: ${run.stderr.trim()}`];
+    return `npm audit in ${dir} gave no report: ${run.stderr.trim()}`;
   }
-  if (report.error) return [`npm audit in ${dir}: ${report.error.summary ?? JSON.stringify(report.error)}`];
-  const ignored = new Set(IGNORED_NPM.map((entry) => entry.id));
-  const found = new Map<string, string>();
+  if (report.error) return `npm audit in ${dir}: ${report.error.summary ?? JSON.stringify(report.error)}`;
+  const found = new Map<string, Advisory>();
   for (const vulnerability of Object.values<Json>(report.vulnerabilities ?? {})) {
     for (const via of vulnerability.via ?? []) {
       if (typeof via !== 'object') continue;
       const id = String(via.url ?? '').split('/').pop() || String(via.source);
-      if (!ignored.has(id)) found.set(id, `${dir}: ${via.name} ${via.range}: ${via.title} (${id}, ${via.severity})`);
+      found.set(id, { id, name: via.name, line: `${dir}: ${via.name} ${via.range}: ${via.title} (${id}, ${via.severity})` });
     }
   }
   return [...found.values()];
+}
+
+/** The folder's advisories not ignored. */
+export function npmAudit(dir: string): string[] {
+  const found = readAudit(dir);
+  if (typeof found === 'string') return [found];
+  const ignored = new Set(IGNORED_NPM.map((entry) => entry.id));
+  return found.filter((advisory) => !ignored.has(advisory.id)).map((advisory) => advisory.line);
+}
+
+/** An override upstream has made needless: `from` at `version`, resolved in `dir` without it, brings no advisory of the package's. */
+export function checkUpstream(record: Override, dir: string, version = 'latest'): string[] {
+  const { from, path } = record;
+  const name = path.at(-1)!;
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'upstream', private: true, dependencies: { [from]: version } }));
+  const install = spawnSync('npm', ['install', '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund', '--silent'], { cwd: dir, encoding: 'utf8' });
+  if (install.status !== 0) return [`${from}@${version} couldn't be resolved, so the override ${path.join(' > ')} wasn't checked: ${install.stderr.trim() || install.error || 'npm said nothing'}`];
+  const found = readAudit(dir);
+  if (typeof found === 'string') return [found];
+  const newest = readJson(join(dir, 'package-lock.json')).packages[`node_modules/${from}`].version;
+  if (found.some((advisory) => advisory.name === name)) {
+    console.log(`override ${path.join(' > ')}: still needed, ${from} ${newest}${version === 'latest' ? ' (the newest)' : ''} brings a faulty ${name}`);
+    return [];
+  }
+  return [
+    `the override ${path.join(' > ')} is needed no more: ${from} ${newest} brings no faulty ${name}. ` +
+      `Bump ${from}, take the override out of package.json and OVERRIDDEN_NPM, and run npm install, then npm update ${name}`,
+  ];
 }
 
 // ---- the repo ----
@@ -188,6 +257,7 @@ function pins(): string[] {
   const { packageFiles, lockFiles, names } = repoPackages();
   return [
     ...checkPins(packageFiles, names),
+    ...checkOverrides(packageFiles, OVERRIDDEN_NPM),
     ...lockFiles.flatMap(checkLock),
     ...cargoDeny(join(root, 'Cargo.toml'), ['bans', 'sources'], '--frozen'),
   ];
@@ -195,7 +265,19 @@ function pins(): string[] {
 
 function advisories(): string[] {
   const { lockFiles } = repoPackages();
-  return [...cargoDeny(join(root, 'Cargo.toml'), ['advisories'], '--locked'), ...lockFiles.flatMap((file) => npmAudit(dirname(file)))];
+  return [
+    ...cargoDeny(join(root, 'Cargo.toml'), ['advisories'], '--locked'),
+    ...lockFiles.flatMap((file) => npmAudit(dirname(file))),
+    ...upstream(),
+  ];
+}
+
+function upstream(): string[] {
+  if (!OVERRIDDEN_NPM.length) return [];
+  const dir = mkdtempSync(join(tmpdir(), 'seiza-deps-upstream-'));
+  const problems = OVERRIDDEN_NPM.flatMap((record, at) => checkUpstream(record, join(dir, String(at))));
+  console.log(`left for you to delete: ${dir}`);
+  return problems;
 }
 
 // ---- the control: each check must catch its planted fault ----
@@ -249,6 +331,18 @@ function control(): string[] {
   writeFileSync(join(audit, 'package.json'), JSON.stringify({ name: 'a', private: true, dependencies: { minimist: '1.2.5' } }));
   sh(audit, 'npm', ['install', '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund', '--silent']);
   expect('an npm advisory (minimist 1.2.5)', npmAudit(audit), /GHSA-xvch-5gv4-984h/);
+
+  // npm: an override nobody recorded; one whose package's newest release is
+  // clean (minimist's), and the same at a faulty release, which must pass.
+  const override = join(dir, 'npm-override');
+  mkdirSync(override);
+  writeFileSync(join(override, 'package.json'), JSON.stringify({ name: 'o', overrides: { mkdirp: { minimist: '1.2.8' } } }));
+  expect('an override with no record', checkOverrides([join(override, 'package.json')], []), /mkdirp > minimist has no record/);
+  const record: Override = { path: ['minimist'], from: 'minimist', reason: 'the control' };
+  expect('an override upstream has made needless', checkUpstream(record, join(dir, 'npm-upstream')), /is needed no more/);
+  const needed = checkUpstream(record, join(dir, 'npm-upstream-faulty'), '1.2.5');
+  console.log(`${needed.length ? 'WRONG' : 'passed'}: an override still needed`);
+  if (needed.length) misses.push(`an override still needed was refused: ${needed.join(' | ')}`);
 
   // Cargo: a `*` requirement, a crate missing from the lock, a known advisory (RUSTSEC-2021-0003, smallvec < 1.6.1).
   const crate = (name: string, deps: string) => {

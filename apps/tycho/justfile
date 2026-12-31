@@ -188,7 +188,8 @@ worker-check:
     node {{worker_scripts}}/check.ts
 
 # Lint, release build, then: the dependencies' advisories (cargo deny's
-# RustSec and npm audit over every lockfile; fetched, so here and not in
+# RustSec and npm audit over every lockfile, and each npm override still
+# needed upstream; fetched, so here and not in
 # lint: shared-web/scripts/deps.ts), no home-directory path in the shipped wasm (the
 # root release profile's trim-paths), and the wasm's size gate: fails if the
 # app wasm (brotli) grows more than 15% over perf/baseline.json without a row
@@ -237,8 +238,9 @@ models count="100000" first="":
     done
 
 # The dependencies' check's control: a floating version, a foreign source, a
-# lockfile out of step, a `*` crate, a crate missing from Cargo.lock, and an
-# advisory in each ecosystem, each planted in a temp directory (listed at the
+# lockfile out of step, an override with no record or upstream needs no more,
+# a `*` crate, a crate missing from Cargo.lock, and an advisory in each
+# ecosystem, each planted in a temp directory (listed at the
 # end) and each caught, or it fails. Fetches.
 deps-control:
     node {{root}}/shared-web/scripts/deps.ts --control
