@@ -241,7 +241,8 @@ impl<'a> Finder<'a> {
 }
 
 /// Whether an attribute builds what it is on for the wasm alone. One with a
-/// `not` or an `any` in it isn't read: its mutants are said to be unreached.
+/// `not` or an `any` in it is never taken as such: its code is treated as any
+/// other, so what isn't built natively is reported as unreached.
 fn for_wasm(attribute: &str) -> bool {
     let text: String = attribute.split_whitespace().collect();
     text.starts_with("#[cfg(")

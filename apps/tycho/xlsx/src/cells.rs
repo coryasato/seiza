@@ -523,7 +523,8 @@ mod tests {
         // A time's format over a day of the 1904 system.
         let both = value(&DataRef::Float(44565.5), &shown("h:mm"), true);
         assert_eq!(both, Value::Stamp("2026-01-05 12:00:00".into()));
-        // A date and a time, on the day a time's format alone reads as none.
+        // Day 1 keeps its date when the format shows one; under a time's
+        // format alone it is only a time of day.
         let first = value(&DataRef::Float(1.5), &shown("yyyy-mm-dd h:mm"), false);
         assert_eq!(first, Value::Stamp("1900-01-01 12:00:00".into()));
     }

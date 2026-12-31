@@ -1,8 +1,8 @@
-# The mutants `just tycho mutants` runs and doesn't ask about, each with its
-# reason above it: a change that can't alter what the module does. It says
-# when a line here no longer holds (a test catches the mutant now, or nothing
-# matches). Code built for the wasm alone needs no line: it is told by its
-# `cfg`. Each is `file ¦ change ¦ the line's text`.
+# The mutants that `just tycho mutants` runs but doesn't report as gaps: each
+# is a change that can't alter what the module does, with its reason above it.
+# The run fails on a line here that no longer holds (a test catches the mutant
+# now, or nothing matches). Code built for the wasm alone needs no line: it is
+# recognized by its `cfg`. The format: `file ¦ change ¦ the line's text`.
 
 # An exponent of 0 is among those written in full, two lines up.
 apps/tycho/xlsx/src/cells.rs ¦ replace < with <= in write_number ¦ let sign = if exponent < 0 { '-' } else { '+' };

@@ -1,8 +1,8 @@
 //! A test process that holds more than [`MOST`] ends itself. A mutant can
 //! make a loop endless while it fills a list, and `cargo mutants` limits its
 //! time alone: some of them filled the machine's memory in seconds
-//! (`apps/tycho/mutants/CLAUDE.md`). Its exit is a
-//! failed test, so the mutant is caught.
+//! (`apps/tycho/mutants/CLAUDE.md`). Its exit is a failed test, so the mutant
+//! is caught.
 //!
 //! Built for tests alone, and in both of Tycho's crates (`crate/src/lib.rs`
 //! names this file by its path).

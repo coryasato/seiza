@@ -237,14 +237,15 @@ models count="100000" first="":
         nice -n 10 cargo test -q -p tycho --lib "$path::random_sequences_hold_what_must_always_hold" -- --exact
     done
 
-# The mutants of what changed since the last commit (mutants/): small changes
-# made to the crates' Rust one at a time, each of which a test should catch.
-# All of them are built at once, each behind a switch, in a copy of the
+# Mutation testing of what changed since the last commit (mutants/): small
+# changes made to the crates' Rust one at a time, each of which a test should
+# catch. All are built at once, each behind a switch, in a copy of the
 # workspace (target/mutants/one-build), and each is run by the tests that
-# reach it. Fails on a gap in a file mutants/files.txt says to answer. After a part's
-# code review; `--since <commit>` for a part already committed, `--files
-# crate/src/rows.rs crate/src/export` for whole files, `--all` for both crates.
-# Needs `cargo install --locked cargo-mutants`, which lists them.
+# reach it. Fails on a gap in a file that mutants/files.txt marks `answer`. Run
+# it after a part's code review: `--since <commit>` for a part already
+# committed, `--files crate/src/rows.rs crate/src/export` for whole files,
+# `--all` for both crates. Needs cargo-mutants, which lists the mutants
+# (`cargo install --locked cargo-mutants`).
 [positional-arguments]
 mutants *args:
     #!/usr/bin/env bash
@@ -252,9 +253,9 @@ mutants *args:
     cd {{root}}
     nice -n 10 cargo run -q --offline -p tycho-mutants -- "$@"
 
-# The mutation testing's own test: a small crate, every mutant's fate in it
-# written by hand (mutants/tests/one_build.rs). After a change to mutants/ or
-# a new nightly, whose errors it reads.
+# The mutation tool's own tests, over a small crate whose mutants' fates are
+# written by hand (mutants/tests/one_build.rs). Run them after a change to
+# mutants/, or a new nightly, since the tool reads rustc's errors.
 mutants-check:
     cd {{root}} && nice -n 10 cargo test -q --offline -p tycho-mutants
 

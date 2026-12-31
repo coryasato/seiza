@@ -1,9 +1,9 @@
-# Every source file of the two crates, and what a gap in its tests asks for.
-# `answer`: a test, since a fault there shows a wrong value or wrong rows, or
-# loses what a visitor did; `just tycho mutants` fails on one. `read`: the gap
-# is said, and gets a test only if a visitor would notice. A file in neither
-# fails the run too, so a new one is decided. A folder ends in `/`, and a
-# file's own line comes before its folder's.
+# Every source file of the two crates, and what to do about a gap in its
+# tests. `answer`: write a test, since a fault there shows a wrong value or
+# wrong rows, or loses what a visitor did; `just tycho mutants` fails on the
+# gap. `read`: the gap is reported, and gets a test only if a visitor would
+# notice. A file with neither fails the run, so a new one is decided. A folder
+# ends in `/`, and a file's own line comes before its folder's.
 
 # What reads a file.
 answer apps/tycho/xlsx/src/
