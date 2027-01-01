@@ -155,10 +155,13 @@ impl ExportFacts {
         }
     }
 
-    /// Why `format` can't be saved for its size, where its estimate and
-    /// the storage are known: no room, or over a private window's cap.
-    pub fn room_refusal(&self, format: crate::export::Format) -> Option<String> {
-        crate::export::room(self.estimates.of(format)?, self.storage?).refusal()
+    /// Why `view` can't be saved as `format` for its size: more rows or
+    /// columns than the format holds, or, where its estimate and the storage
+    /// are known, no room, or over a private window's cap.
+    pub fn room_refusal(&self, view: &Controller, format: crate::export::Format) -> Option<String> {
+        let columns = crate::export::shown(view).len();
+        let estimate = self.estimates.of(format);
+        crate::export::fits(format, self.rows, columns, estimate, self.storage).refusal()
     }
 
     /// The file `format` saves, as the bar's preview says it: "Saves
@@ -1477,7 +1480,7 @@ fn planned(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                 if let Some(why) = &catalog.export.refused {
                     return Err(refuse(why.clone(), false));
                 }
-                if let Some(why) = catalog.export.room_refusal(*format) {
+                if let Some(why) = catalog.export.room_refusal(&view, *format) {
                     return Err(refuse(format!("Can't export: {why}."), false));
                 }
                 if let Some(why) = catalog.waiting("export") {
@@ -2479,8 +2482,7 @@ mod tests {
                 csv: Some(Estimate::Bytes(8_100_000)),
                 parquet: Some(Estimate::Unknown { csv: 8_100_000 }),
                 jsonl: Some(Estimate::Bytes(22_000_000)),
-                cut: false,
-                row: None,
+                ..Estimates::default()
             },
             storage: Some(crate::export::Storage::Room {
                 free: 1 << 30,

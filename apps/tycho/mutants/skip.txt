@@ -94,3 +94,15 @@ apps/tycho/crate/src/gzip.rs ¦ replace > with >= in Inflater::step ¦ if given 
 # At exactly 0.1 the next arm rounds to the same "0.1 KB", and no whole
 # count of bytes is 102.4.
 apps/tycho/crate/src/written/keep.rs ¦ replace < with <= in kb ¦ if kb < 0.1 {
+
+# 10^15 is itself a multiple of ten, so the loop above leaves no number there.
+apps/tycho/xlsx/src/writer.rs ¦ replace < with <= in short ¦ digits < DIGITS
+
+# Which of two ways to the double nearest a decimal: each is right below
+# 10^15 and at it, the first only quicker.
+apps/tycho/xlsx/src/writer.rs ¦ replace < with <= in decimal ¦ if value.unsigned_abs() < DIGITS
+apps/tycho/xlsx/src/writer.rs ¦ replace < with == in decimal ¦ if value.unsigned_abs() < DIGITS
+
+# The first day past a sheet's last has no serial under it, so the check
+# inside sends it on as the one here does.
+apps/tycho/xlsx/src/writer.rs ¦ replace < with <= in serial ¦ if day < PAST {

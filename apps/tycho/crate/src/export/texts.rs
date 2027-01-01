@@ -1,4 +1,6 @@
-//! The values a JSONL export wrote as text: NaN and the infinities, which
+//! What an export's file holds that isn't as the view has it, said. A
+//! workbook's is counted by what writes it (`super::xlsx`); the rest of this
+//! is the values a JSONL export wrote as text: NaN and the infinities, which
 //! JSON has no form for (`docs/DECISIONS.md`, "Scope", 2026-12-22, "How a
 //! JSONL export says which values it wrote as text"). A `COPY` answers only
 //! its rows, so they're counted by a read of their own over the view's rows
@@ -17,6 +19,7 @@
 use seiza_duckdb::arrow::QueryResult;
 use seiza_duckdb::sql::{column, count, quote_identifier, string_literal};
 
+use super::xlsx::{self, Cells};
 use super::{Column, jsonl};
 use crate::nested::tree::{INFINITY, NAN, NEGATIVE_INFINITY};
 use crate::nested::types::{self, Number, Type};
@@ -74,6 +77,9 @@ pub enum Texts {
     /// Some column can hold one, and they weren't counted: the count was
     /// left out, failed, or was stopped.
     Uncounted,
+    /// A workbook's: what its cells couldn't hold, counted as it was written
+    /// (`super::xlsx::read`).
+    Cells(Vec<Cells>),
 }
 
 /// Whether a value of `kind` can hold a float, at any depth, as a `VARIANT`
@@ -212,14 +218,8 @@ impl Texts {
         match self {
             Self::None => Vec::new(),
             Self::Uncounted => vec![UNCOUNTED.into()],
-            Self::Counted(written) => {
-                let mut lines: Vec<String> =
-                    written.iter().take(MOST_LINES).map(Written::said).collect();
-                if let Some(more) = more(written.len().saturating_sub(MOST_LINES)) {
-                    lines.push(format!("and {more}"));
-                }
-                lines
-            }
+            Self::Counted(written) => first_lines(written, Written::said),
+            Self::Cells(cells) => first_lines(cells, Cells::said),
         }
     }
 
@@ -229,6 +229,7 @@ impl Texts {
         match self {
             Self::None => None,
             Self::Uncounted => Some(UNCOUNTED.into()),
+            Self::Cells(cells) => xlsx::notice(cells),
             Self::Counted(written) => {
                 let (first, rest) = written.split_first()?;
                 Some(match more(rest.len()) {
@@ -241,6 +242,15 @@ impl Texts {
             }
         }
     }
+}
+
+/// A line each of the first [`MOST_LINES`], then how many more.
+fn first_lines<T>(columns: &[T], said: impl Fn(&T) -> String) -> Vec<String> {
+    let mut lines: Vec<String> = columns.iter().take(MOST_LINES).map(said).collect();
+    if let Some(more) = more(columns.len().saturating_sub(MOST_LINES)) {
+        lines.push(format!("and {more}"));
+    }
+    lines
 }
 
 /// What's said where they weren't counted (Export 18).

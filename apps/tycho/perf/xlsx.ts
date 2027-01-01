@@ -425,6 +425,8 @@ async function held(page: Page, check: Check): Promise<void> {
   await page.evaluate(() => void ((globalThis as G).__checkMute = true));
   await choose(page, join(CASES, 'turns.xlsx'), 'drop');
   const listing = await until(() => page.evaluate(() => (globalThis as G).__checkBooks!.size), (books) => books === 1, page);
+  // The next file's own worker, which sizes it as a workbook, is answered.
+  await page.evaluate(() => void ((globalThis as G).__checkMute = false));
   await open(page, write('a.csv', Buffer.from('id,name\n1,one\n')));
   check('one given up as its sheets are listed: the file dropped after it opens', listing === 1 && (await probe(page)).rows === 1, `${listing} worker, then ${(await probe(page)).rows} rows`);
   await nothingHeld(page, check, 'after it');

@@ -93,12 +93,13 @@ type Picker = (options: { suggestedName: string; types?: { description: string; 
 const picker = (): Picker | undefined => (globalThis as { showSaveFilePicker?: Picker }).showSaveFilePicker;
 
 /** The formats a view is saved in, in the order Share lists them. */
-export const EXPORT_FORMATS = ['csv', 'parquet', 'jsonl'] as const;
+export const EXPORT_FORMATS = ['csv', 'xlsx', 'parquet', 'jsonl'] as const;
 export type ExportFormat = (typeof EXPORT_FORMATS)[number];
 
 /** Each format as the save dialog offers it. */
 const PICKED: Record<ExportFormat, { description: string; accept: Record<string, string[]> }> = {
   csv: { description: 'CSV', accept: { 'text/csv': ['.csv'] } },
+  xlsx: { description: 'XLSX', accept: { 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'] } },
   parquet: { description: 'Parquet', accept: { 'application/vnd.apache.parquet': ['.parquet'] } },
   jsonl: { description: 'JSONL', accept: { 'application/jsonl': ['.jsonl'] } },
 };

@@ -192,6 +192,31 @@ let calls = {
       (chunk) => chunk.openWorkbook(file, signal),
       () => Promise.reject(new Error('unfetched')),
     ),
+  // What reads and writes a workbook, fetched if it isn't in.
+  fetchXlsx: () => xlsxChunk().then((chunk) => chunk.fetchReader()),
+  // A workbook written of a query's rows, which go from DuckDB's worker to
+  // the writer's: `mark` is what the query's SQL starts with. `signal`,
+  // aborted, ends the writer and its stream whenever they land: an estimate
+  // dropped as its writer opens has no one to end it.
+  openWriter: async (path: string | null, names: string[], kinds: string, large: boolean, sizes: boolean, signal?: AbortSignal) => {
+    const chunk = await xlsxChunk().catch(() => Promise.reject(new Error('unfetched')));
+    const { port1, port2 } = new MessageChannel();
+    const writer = await chunk.openWriter({ rows: port2, path, names, kinds, large, sizes }, signal);
+    try {
+      signal?.throwIfAborted();
+      const rows = await call((engine) => Promise.resolve(engine.openRows(port1)));
+      const end = () => {
+        writer.end();
+        rows.close();
+      };
+      if (signal?.aborted) end();
+      else signal?.addEventListener('abort', end, { once: true });
+      return { mark: rows.mark, done: writer.done, end };
+    } catch (error) {
+      writer.end();
+      throw error;
+    }
+  },
 };
 // What Rust calls as the bridge: the engine's, or under `?bench` an object
 // of the same six names the checks may wrap (below).

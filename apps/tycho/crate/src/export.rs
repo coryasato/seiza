@@ -1,5 +1,5 @@
-//! An export: the view in front written as a file, CSV, Parquet, or JSONL,
-//! and the same view as SQL text to run in another tool (`docs/DECISIONS.md`,
+//! An export: the view in front written as a file, CSV, XLSX, Parquet, or
+//! JSONL, and the same view as SQL text to run in another tool (`docs/DECISIONS.md`,
 //! "Scope", 2026-12-09). Pure: no GPUI, no engine; the workbench runs what
 //! it writes.
 //!
@@ -13,7 +13,8 @@
 //!   holds a period key as its date and `share` as a number, and no
 //!   totals row, so the file does too. The CSV is DuckDB's own form (its
 //!   byte-order mark is the save's, never the `COPY`'s); Parquet is zstd;
-//!   JSONL is each row's line built as text ([`jsonl`]).
+//!   JSONL is each row's line built as text ([`jsonl`]). **An XLSX file is no
+//!   `COPY`:** the same rows go to Tycho's module in batches ([`xlsx`]).
 //!   Written to a file of the browser's storage registered under its
 //!   name, it needs `USE_TMP_FILE false` (the engine's gotchas).
 //! - **Its name** ([`file_name`]): the file's stem and the view's name, a
@@ -23,12 +24,14 @@
 //!   [`SAMPLE_ROWS`] rows, read as a page reads them ([`csv_sample_sql`]),
 //!   or on a remote file from the rows the table already holds, measured
 //!   here with no query ([`Sample::of_rows`]); a JSONL file's from its own
-//!   lines over the same rows ([`jsonl::sample_sql`], [`jsonl::held`]); a
+//!   lines over the same rows ([`jsonl::sample_sql`], [`jsonl::held`]); an
+//!   XLSX file's from a workbook of them ([`xlsx::Sized`]); a
 //!   Parquet file's from the
 //!   source's footer ([`footer_sql`]), and none for a Parquet file from
 //!   anything else; said "about", to two figures ([`about`]).
-//! - **Whether it fits** ([`room`]): the estimate against the storage's
-//!   free room, or, in a window with no storage, against [`MEMORY_CAP`].
+//! - **Whether it fits** ([`fits`]): a workbook's rows and columns in a
+//!   sheet, and the estimate against the storage's free room, or, in a
+//!   window with no storage, against [`MEMORY_CAP`] ([`room`]).
 //! - **What a JSONL file has written as text** ([`texts`]): NaN and the
 //!   infinities, counted and said.
 //! - **The view as SQL** ([`as_sql`]): one `SELECT` over the file by its
@@ -48,18 +51,20 @@ use crate::view::{Controller, Of};
 #[serde(rename_all = "lowercase")]
 pub enum Format {
     Csv,
+    Xlsx,
     Parquet,
     Jsonl,
 }
 
 impl Format {
     /// Every format, in the order Share's menu lists them.
-    pub const ALL: [Self; 3] = [Self::Csv, Self::Parquet, Self::Jsonl];
+    pub const ALL: [Self; 4] = [Self::Csv, Self::Xlsx, Self::Parquet, Self::Jsonl];
 
     /// As a command writes it, and the file's extension.
     pub fn as_str(self) -> &'static str {
         match self {
             Format::Csv => "csv",
+            Format::Xlsx => "xlsx",
             Format::Parquet => "parquet",
             Format::Jsonl => "jsonl",
         }
@@ -73,10 +78,12 @@ impl Format {
 
     /// `COPY`'s options for it: DuckDB's defaults for a CSV (a comma, a
     /// header, quotes where needed, `\n`), zstd with DuckDB's row groups
-    /// for Parquet, and for JSONL each line as it is.
+    /// for Parquet, and for JSONL each line as it is. A workbook is no
+    /// `COPY` ([`xlsx`]): DuckDB has no such format here, and says so.
     fn options(self) -> &'static str {
         match self {
             Format::Csv => "FORMAT csv",
+            Format::Xlsx => "FORMAT xlsx",
             Format::Parquet => "FORMAT parquet, COMPRESSION zstd",
             Format::Jsonl => jsonl::OPTIONS,
         }
@@ -228,7 +235,7 @@ pub fn copy_sql(
         Target::Memory => "",
     };
     let rows = match format {
-        Format::Csv | Format::Parquet => rows_sql(whole, columns),
+        Format::Csv | Format::Xlsx | Format::Parquet => rows_sql(whole, columns),
         Format::Jsonl => format!("SELECT {} AS line FROM ({whole})", jsonl::line_sql(columns)),
     };
     format!(
@@ -807,6 +814,13 @@ pub enum Room {
     OverCap {
         needs: u64,
     },
+    /// More rows, or columns, than a workbook's sheet holds.
+    OverRows {
+        rows: u64,
+    },
+    OverColumns {
+        columns: usize,
+    },
 }
 
 /// Whether `estimate` fits `storage`: the bytes it's judged on against the
@@ -828,6 +842,28 @@ pub fn room(estimate: Estimate, storage: Storage) -> Room {
     }
 }
 
+/// Whether a view of `rows` rows, where they're counted, and `columns`
+/// columns is saved as `format`: first whether the format holds them, then
+/// [`room`], where its estimate and the storage are known.
+pub fn fits(
+    format: Format,
+    rows: Option<u64>,
+    columns: usize,
+    estimate: Option<Estimate>,
+    storage: Option<Storage>,
+) -> Room {
+    if format == Format::Xlsx {
+        let sheet = xlsx::fits(rows, columns);
+        if sheet != Room::Fits {
+            return sheet;
+        }
+    }
+    match (estimate, storage) {
+        (Some(estimate), Some(storage)) => room(estimate, storage),
+        _ => Room::Fits,
+    }
+}
+
 impl Room {
     /// Why it's refused, in the item's line and the panel; none if it
     /// fits.
@@ -843,6 +879,16 @@ impl Room {
                 "A private window keeps no files, and a file built in memory is kept under {}: this one is {}",
                 size(MEMORY_CAP),
                 about(needs)
+            )),
+            Room::OverRows { rows } => Some(format!(
+                "{} rows, more than the {} a sheet holds",
+                crate::dataset::format_count(rows),
+                crate::dataset::format_count(xlsx::ROWS)
+            )),
+            Room::OverColumns { columns } => Some(format!(
+                "{} columns, more than the {} a sheet holds",
+                crate::dataset::format_count(columns as u64),
+                crate::dataset::format_count(xlsx::COLUMNS as u64)
             )),
         }
     }
@@ -1258,6 +1304,10 @@ pub enum Said {
         /// browser's storage: what its task's line says it's judged by.
         in_memory: bool,
     },
+    /// What writes an XLSX file being fetched, at its turn.
+    Loading {
+        name: String,
+    },
     /// Counting the values it writes as text, judged and not yet written
     /// ([`Texts`]).
     Counting {
@@ -1335,6 +1385,7 @@ impl Said {
             | Said::Failed { name, .. }
             | Said::Measuring { name, .. }
             | Said::Counting { name }
+            | Said::Loading { name }
             | Said::Saving { name, .. }
             | Said::Sent { name, .. }
             | Said::Unmeasured { name, .. }
@@ -1382,6 +1433,7 @@ impl Said {
                 why.trim_end_matches('.')
             ),
             Said::Measuring { name, .. } => format!("Measuring {name} before it's written"),
+            Said::Loading { name } => format!("Loading XLSX support to write {name}"),
             Said::Counting { name } => {
                 format!("Counting any NaN and infinity in {name} before it's written")
             }
@@ -1447,6 +1499,7 @@ impl Said {
                 in_memory: false, ..
             } => "Measuring its size first: it's written only if it fits in this browser's storage"
                 .into(),
+            Said::Loading { .. } => "Loading XLSX support first: it's fetched once".into(),
             Said::Counting { .. } => {
                 "Counting any NaN and infinity first: they're written as text".into()
             }
@@ -1475,6 +1528,7 @@ impl Said {
             | Said::Writing { .. }
             | Said::Measuring { .. }
             | Said::Counting { .. }
+            | Said::Loading { .. }
             | Said::Saving { .. }
             | Said::Stopped => None,
         }
@@ -1500,6 +1554,7 @@ impl Said {
             Said::Waiting { .. }
             | Said::Measuring { .. }
             | Said::Counting { .. }
+            | Said::Loading { .. }
             | Said::Saving { .. } => None,
             Said::Writing { name, .. } => Some(format!("Writing {name}.")),
             Said::Saved { .. } | Said::Sent { .. } => self.notice(),
@@ -1567,10 +1622,24 @@ pub struct Shape {
     /// file's, where a nested value was cut ([`jsonl::held`]): it's measured
     /// as it's exported.
     pub cut: bool,
+    /// An XLSX file's size can't be told yet: what writes one isn't in, or a
+    /// remote file's first rows would be read for it.
+    pub unsized_xlsx: bool,
+}
+
+impl Shape {
+    /// Whether `format`'s size waits for the export to measure it.
+    fn sized_later(self, format: Format) -> bool {
+        match format {
+            Format::Csv | Format::Parquet => false,
+            Format::Xlsx => self.unsized_xlsx,
+            Format::Jsonl => self.cut,
+        }
+    }
 }
 
 /// What an item says in place of a size that can't be told until the export
-/// measures it ([`Shape::cut`]).
+/// measures it ([`Shape::sized_later`]).
 const SIZED_LATER: &str = "its size is measured when you export";
 
 impl Format {
@@ -1578,29 +1647,33 @@ impl Format {
     pub fn label(self) -> &'static str {
         match self {
             Format::Csv => "CSV",
+            Format::Xlsx => "XLSX",
             Format::Parquet => "Parquet",
             Format::Jsonl => "JSONL",
         }
     }
 
     /// What its item's line and the panel's size say it is, past its rows
-    /// and size: whether a spreadsheet opens a CSV's `rows`, and how a JSONL
-    /// file is laid out.
+    /// and size: whether a spreadsheet opens a CSV's `rows`, what a workbook
+    /// holds, and how a JSONL file is laid out.
     fn about(self, rows: Option<u64>) -> Option<&'static str> {
         match self {
             Format::Csv => rows.map(spreadsheet_line),
+            Format::Xlsx => Some("A plain new workbook: values on one sheet"),
             Format::Parquet => None,
             Format::Jsonl => Some("One object on each line"),
         }
     }
 }
 
-/// The smallest format other than `format` whose estimate fits `storage`, a
-/// way around its refusal; one whose size isn't known goes by the CSV's it's
+/// The smallest format other than `format` that holds the view's `rows` and
+/// `columns` and whose estimate fits `storage`, a way around its refusal; one whose size isn't known goes by the CSV's it's
 /// judged on, and before the CSV, being the smaller (`docs/DECISIONS.md`,
 /// "Scope", 2026-12-22, "An export refused for its size offers…").
 pub fn smallest_other(
     format: Format,
+    rows: Option<u64>,
+    columns: usize,
     estimates: machine::Estimates,
     storage: Storage,
 ) -> Option<(Format, Estimate)> {
@@ -1608,7 +1681,9 @@ pub fn smallest_other(
         .into_iter()
         .filter(|&other| other != format)
         .filter_map(|other| Some((other, estimates.of(other)?)))
-        .filter(|&(_, estimate)| room(estimate, storage) == Room::Fits)
+        .filter(|&(other, estimate)| {
+            fits(other, rows, columns, Some(estimate), Some(storage)) == Room::Fits
+        })
         .min_by_key(|(_, estimate)| (estimate.judged(), matches!(estimate, Estimate::Bytes(_))))
 }
 
@@ -1642,7 +1717,7 @@ pub fn item(
     match estimate {
         Some(Estimate::Bytes(bytes)) => parts.push(about(bytes)),
         Some(Estimate::Unknown { .. }) => parts.push(UNKNOWN.into()),
-        None if format == Format::Jsonl && shape.cut => parts.push(SIZED_LATER.into()),
+        None if shape.sized_later(format) => parts.push(SIZED_LATER.into()),
         None => {}
     }
     parts.extend(format.about(rows).map(str::to_owned));
@@ -1650,19 +1725,21 @@ pub fn item(
         name,
         line: parts.join(" · "),
         refused: room.and_then(Room::refusal),
-        facts: facts(format, rows, estimate, shape),
-        refusal: room.and_then(|room| refusal(format, estimate?, room, switch)),
+        facts: facts(format, rows, estimate, room, shape),
+        refusal: room.and_then(|room| refusal(format, estimate, room, switch)),
     }
 }
 
 /// The panel's facts (Export 3): "1,204,566 rows, in the order they're
 /// sorted here", "All 6 columns", "Values in full, not as rounded here",
 /// "About 480 MB · more rows than a spreadsheet opens", or a JSONL file's
-/// "About 570 MB · one object on each line" (Export 14).
+/// "About 570 MB · one object on each line" (Export 14). One more than a
+/// sheet holds has no size to say: none is ever read.
 fn facts(
     format: Format,
     rows: Option<u64>,
     estimate: Option<Estimate>,
+    room: Option<Room>,
     shape: Shape,
 ) -> Vec<String> {
     let order = if shape.sorted {
@@ -1680,15 +1757,19 @@ fn facts(
         (shown, total) if shown == total => format!("All {total} columns"),
         (shown, total) => format!("{shown} of {total} columns"),
     };
-    let mut size = match estimate {
-        Some(Estimate::Bytes(bytes)) => capital(&about(bytes)),
-        Some(Estimate::Unknown { .. }) => capital(UNKNOWN),
-        None if format == Format::Jsonl && shape.cut => capital(SIZED_LATER),
-        None => "Its size is being estimated".to_owned(),
+    let over = matches!(room, Some(Room::OverRows { .. } | Room::OverColumns { .. }));
+    let size = match estimate {
+        _ if over => None,
+        Some(Estimate::Bytes(bytes)) => Some(capital(&about(bytes))),
+        Some(Estimate::Unknown { .. }) => Some(capital(UNKNOWN)),
+        None if shape.sized_later(format) => Some(capital(SIZED_LATER)),
+        None => Some("Its size is being estimated".to_owned()),
     };
-    if let Some(about) = format.about(rows) {
-        size = format!("{size} · {}", about.to_lowercase());
-    }
+    let size = match (size, format.about(rows)) {
+        (Some(size), Some(about)) => format!("{size} · {}", about.to_lowercase()),
+        (None, Some(about)) => about.to_owned(),
+        (size, None) => size.unwrap_or_default(),
+    };
     vec![
         rows_line,
         columns,
@@ -1701,33 +1782,50 @@ fn facts(
 /// offered where one fits.
 fn refusal(
     format: Format,
-    estimate: Estimate,
+    estimate: Option<Estimate>,
     room: Room,
     switch: Option<(Format, Estimate)>,
 ) -> Option<Refusal> {
     // The menu's line: "about 480 MB", or for a size not known, the
     // CSV's it's judged on.
     let sized = |needs: u64| match estimate {
-        Estimate::Bytes(_) => about(needs),
-        Estimate::Unknown { .. } => format!("judged on the CSV's size, {}", about(needs)),
-    };
-    let around = |first: &str| {
-        let switch = switch.map(|(other, estimate)| match estimate.words() {
-            Some(size) => format!("switch to {} ({size})", other.label()),
-            None => format!("switch to {} ({UNKNOWN})", other.label()),
-        });
-        match switch {
-            Some(switch) => format!("{first}, hide columns, or {switch}"),
-            None => format!("{first} or hide columns"),
+        Some(Estimate::Unknown { .. }) => {
+            format!("judged on the CSV's size, {}", about(needs))
         }
+        _ => about(needs),
+    };
+    let switch = switch.map(|(other, estimate)| match estimate.words() {
+        Some(size) => format!("switch to {} ({size})", other.label()),
+        None => format!("switch to {} ({UNKNOWN})", other.label()),
+    });
+    let around = |first: &str| match &switch {
+        Some(switch) => format!("{first}, hide columns, or {switch}"),
+        None => format!("{first} or hide columns"),
     };
     let sql = format!(
         "To take all of it as {}, copy the view as SQL and run it in your own tool.",
         format.label()
     );
     let see = "See the ways around it.";
+    // What a sheet doesn't hold: `first` makes it fit.
+    let sheet = |title: &str, first: &str| {
+        let around = match &switch {
+            Some(switch) => format!("{first}, or {switch}"),
+            None => first.to_owned(),
+        };
+        let over = room.refusal().unwrap_or_default();
+        Refusal {
+            line: format!("{over}. {see}"),
+            title: title.into(),
+            body: format!(
+                "An XLSX file is saved as one sheet, and this view has {over}. {around}. To take all of it, copy the view as SQL and run it in your own tool.",
+            ),
+        }
+    };
     match room {
         Room::Fits => None,
+        Room::OverRows { .. } => Some(sheet("Too many rows for a sheet", "Filter the view")),
+        Room::OverColumns { .. } => Some(sheet("Too many columns for a sheet", "Hide columns")),
         Room::NoRoom { needs, free } => Some(Refusal {
             line: format!(
                 "{}, more than the {} free in this browser's storage. {see}",
@@ -1738,11 +1836,11 @@ fn refusal(
             body: format!(
                 "{}, and this browser has {} free for Tycho. {}. {sql}",
                 match estimate {
-                    Estimate::Bytes(_) => format!("The file is {}", about(needs)),
-                    Estimate::Unknown { .. } => format!(
+                    Some(Estimate::Unknown { .. }) => format!(
                         "Its size isn't known until it's written, so it's judged on the CSV's, {}",
                         about(needs)
                     ),
+                    _ => format!("The file is {}", about(needs)),
                 },
                 size(free),
                 capital(&around("filter the view"))
@@ -1772,6 +1870,7 @@ fn refusal(
 pub struct ExportView {
     /// Share's items; none with no file open.
     pub csv: Option<Item>,
+    pub xlsx: Option<Item>,
     pub parquet: Option<Item>,
     pub jsonl: Option<Item>,
     /// Why nothing can be saved now (DuckDB restarting).
@@ -1788,6 +1887,7 @@ pub mod jsonl;
 pub mod machine;
 pub mod texts;
 pub mod width;
+pub mod xlsx;
 
 #[cfg(test)]
 pub(crate) mod check;

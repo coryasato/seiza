@@ -121,8 +121,8 @@ impl Unregistered {
 
 #[cfg(target_family = "wasm")]
 pub use web::{
-    Calls, FileInfo, FileSource, GiveUp, ReadCounter, Remote, RemoteFacts, open_workbook,
-    register_file, register_writable, set_calls,
+    Calls, FileInfo, FileSource, GiveUp, ReadCounter, Remote, RemoteFacts, fetch_xlsx,
+    open_workbook, open_writer, register_file, register_writable, set_calls,
 };
 
 #[cfg(target_family = "wasm")]
@@ -161,6 +161,21 @@ mod web {
         fn open_workbook(
             this: &Calls,
             file: &web_sys::File,
+            signal: Option<web_sys::AbortSignal>,
+        ) -> Result<Promise, JsValue>;
+
+        #[wasm_bindgen(method, catch, js_name = fetchXlsx)]
+        fn fetch_xlsx(this: &Calls) -> Result<Promise, JsValue>;
+
+        /// Its rows come from DuckDB's worker, by a query sent apart.
+        #[wasm_bindgen(method, catch, js_name = openWriter)]
+        fn open_writer(
+            this: &Calls,
+            path: Option<&str>,
+            names: Vec<String>,
+            kinds: &str,
+            large: bool,
+            sizes: bool,
             signal: Option<web_sys::AbortSignal>,
         ) -> Result<Promise, JsValue>;
 
@@ -258,9 +273,38 @@ mod web {
             self.0.abort();
         }
 
+        /// Gives it up as what this answers is dropped, unless it's kept.
+        pub fn on_drop() -> OnDrop {
+            OnDrop(Self::new())
+        }
+
         /// What the page hears it by.
         pub fn signal(&self) -> web_sys::AbortSignal {
             self.0.signal()
+        }
+    }
+
+    /// An open given up as this is dropped ([`GiveUp::on_drop`]): held across
+    /// the wait for it, so a task dropped meanwhile leaves nothing running.
+    pub struct OnDrop(Option<GiveUp>);
+
+    impl OnDrop {
+        /// What the page hears it by.
+        pub fn signal(&self) -> Option<web_sys::AbortSignal> {
+            self.0.as_ref().map(GiveUp::signal)
+        }
+
+        /// It answered: nothing is given up.
+        pub fn keep(mut self) {
+            self.0 = None;
+        }
+    }
+
+    impl Drop for OnDrop {
+        fn drop(&mut self) {
+            if let Some(give_up) = &self.0 {
+                give_up.now();
+            }
         }
     }
 
@@ -268,6 +312,23 @@ mod web {
     /// by `signal`.
     pub fn open_workbook(file: &web_sys::File, signal: Option<web_sys::AbortSignal>) -> Promise {
         call(|calls| calls.open_workbook(file, signal))
+    }
+
+    /// The module that reads and writes a workbook, fetched if it isn't in.
+    pub fn fetch_xlsx() -> Promise {
+        call(Calls::fetch_xlsx)
+    }
+
+    /// The page's writer of a workbook (`crate::export::xlsx::Writer`), given
+    /// up by `signal`.
+    pub fn open_writer(
+        path: Option<&str>,
+        names: Vec<String>,
+        kinds: &str,
+        (large, sizes): (bool, bool),
+        signal: Option<web_sys::AbortSignal>,
+    ) -> Promise {
+        call(|calls| calls.open_writer(path, names, kinds, large, sizes, signal))
     }
 
     /// What a registration reports back.

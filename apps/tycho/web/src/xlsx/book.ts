@@ -1,9 +1,10 @@
 /**
- * A workbook opened in a worker of its own by Tycho's reader of `.xlsx`
+ * A workbook opened, or written, in a worker of its own by Tycho's module
  * (`apps/tycho/xlsx/`): the page's half, a chunk of its own imported at the
  * first workbook (`main.ts`), never before the first frame. Rust holds what
  * `openWorkbook` answers (`crate/src/xlsx.rs`, `Book`) and reads a sheet
- * through it.
+ * through it, and what `openWriter` does (`crate/src/export/xlsx.rs`,
+ * `Writer`).
  *
  * - **The page fetches the module and hands it over,** compiled, once: a
  *   fetch in the worker wouldn't be in the page's timeline, so the Connections
@@ -22,6 +23,7 @@ import wasmUrl from '../../pkg/xlsx/tycho_xlsx_bg.wasm?url';
 import { reportXlsx } from '../trust.ts';
 import { XLSX_WORKER_POLICY } from './names.ts';
 import { WORKER } from './worker.ts';
+import { WRITER, type Written } from './writer.ts';
 
 /** A sheet, as the module lists it. */
 export interface Sheet {
@@ -127,8 +129,8 @@ function trusted(url: string): string {
   return slot.trust(url) as string;
 }
 
-function startWorker(): Worker {
-  const url = URL.createObjectURL(new Blob([glue, '\n', WORKER], { type: 'text/javascript' }));
+function startWorker(source: string): Worker {
+  const url = URL.createObjectURL(new Blob([glue, '\n', source], { type: 'text/javascript' }));
   try {
     return new Worker(trusted(url), { name: 'xlsx' });
   } finally {
@@ -146,7 +148,7 @@ export async function openWorkbook(file: File, signal?: AbortSignal): Promise<Bo
     throw new Error('unfetched');
   });
   signal?.throwIfAborted();
-  const worker = startWorker();
+  const worker = startWorker(WORKER);
   const room = typeof SharedArrayBuffer === 'undefined' ? null : new Int32Array(new SharedArrayBuffer(8));
   let heard: ((said: Said) => void) | null = null;
   const end = () => {
@@ -196,5 +198,71 @@ export async function openWorkbook(file: File, signal?: AbortSignal): Promise<Bo
       });
     };
     worker.postMessage({ wasm, file, room });
+  });
+}
+
+/** What a workbook is written of. */
+export interface Writing {
+  /** Its rows' batches (`engine/stream.ts`, `Streamed`). */
+  rows: MessagePort;
+  /** The file of the browser's storage it goes to, by its path from the
+   *  root; null to hold its bytes. */
+  path: string | null;
+  names: string[];
+  /** A letter a column (`apps/tycho/xlsx/src/writer.rs`, `Kind`). */
+  kinds: string;
+  /** The sheet's XML may pass 4 GiB. */
+  large: boolean;
+  /** Written for its size alone. */
+  sizes: boolean;
+}
+
+/** A workbook being written, as Rust holds it. */
+export interface Writer {
+  /** What it came to, once its last row is in and its file closed; or why it
+   *  ended before, in words. */
+  done: Promise<Written>;
+  /** Ends its worker, its file let go, whatever it has written. */
+  end(): void;
+}
+
+/** A writer ready for its first batch: rejects as `unfetched` where the
+ *  module didn't come, else with why in words. `signal`, aborted, ends it
+ *  whenever it lands. */
+export async function openWriter(writing: Writing, signal?: AbortSignal): Promise<Writer> {
+  const wasm = await reader().catch(() => {
+    throw new Error('unfetched');
+  });
+  signal?.throwIfAborted();
+  const worker = startWorker(WRITER);
+  return new Promise<Writer>((resolve, reject) => {
+    let written: (done: Written) => void = () => {};
+    let failed: (why: Error) => void = () => {};
+    const done = new Promise<Written>((resolve, reject) => {
+      written = resolve;
+      failed = reject;
+    });
+    done.catch(() => {}); // Rust's to hear, which may have let it go.
+    // A promise settled takes no second answer, so an end after `done` is
+    // the worker's alone.
+    const fail = (why: string) => {
+      worker.terminate();
+      reject(new Error(why));
+      failed(new Error(why));
+    };
+    signal?.addEventListener('abort', () => fail('it was stopped'), { once: true });
+    worker.onerror = (event) => {
+      event.preventDefault();
+      fail('what writes an XLSX file stopped');
+    };
+    worker.onmessageerror = () => fail('what writes an XLSX file stopped');
+    worker.onmessage = ({ data }: MessageEvent<{ ready: true } | { done: Written } | { failed: string }>) => {
+      if ('failed' in data) fail(data.failed);
+      else if ('done' in data) {
+        worker.terminate();
+        written(data.done);
+      } else resolve({ done, end: () => fail('it was stopped') });
+    };
+    worker.postMessage({ wasm, ...writing }, [writing.rows]);
   });
 }

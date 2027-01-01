@@ -569,7 +569,7 @@ const REFUSED: &[&str] = &[
     r#"{"undo": {"steps": 2}}"#,
     r#"{"sql": {"query": "select 1"}}"#,
     r#"{"sql": "select 1"}"#,
-    r#"{"export": "xlsx"}"#,
+    r#"{"export": "xls"}"#,
     r#"{"read": {}}"#,
     r#"{"read": {"dates": "day"}}"#,
     r#"{"read": {"columns": []}}"#,

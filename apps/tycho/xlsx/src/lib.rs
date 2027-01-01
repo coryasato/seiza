@@ -1,17 +1,24 @@
-//! Tycho's reader of an `.xlsx`: a wasm module of its own, fetched only when
-//! a workbook is opened, run in a worker of its own (`web/src/xlsx/`), and
-//! nothing of it in the app's wasm or DuckDB's worker (`docs/DECISIONS.md`,
+//! Tycho's reader and writer of an `.xlsx`: a wasm module of its own, fetched
+//! only when a workbook is opened or a view saved as one, run in a worker of
+//! its own (`web/src/xlsx/`), and nothing of it in the app's wasm or DuckDB's worker (`docs/DECISIONS.md`,
 //! "Scope", 2026-12-30, "A workbook is read and written by one Rust module of
 //! Tycho's own…"). The app's half, which makes its rows DuckDB's tables, is
-//! `crate/src/xlsx.rs`; what crosses between them is [`Said`], and nothing
-//! here knows DuckDB.
+//! `crate/src/xlsx.rs`; what crosses between them is [`Said`]. Nothing here
+//! knows DuckDB but that the rows to write come as Arrow.
 //!
 //! - `book.rs`: the container, why it isn't opened, and the sheets.
 //! - `header.rs`: which row names the columns, and the names.
 //! - `cells.rs`: a cell as its kind and its value.
 //! - `sheet.rs`: a sheet's rows in pieces of CSV.
 //! - `scan.rs`: what a sheet hides, merges, and saved with no result.
+//! - `writer.rs`: a view's rows as a new workbook.
 
+/// The engine's reader of Arrow, compiled here as it is: its crate brings
+/// GPUI, which has no place in this module (`docs/DECISIONS.md`, "Scope",
+/// 2026-12-31, "A saved workbook's rows reach the module…").
+#[allow(dead_code)]
+#[path = "../../../../engines/duckdb/crate/src/arrow.rs"]
+mod arrow;
 pub mod book;
 pub mod cells;
 pub mod header;
@@ -21,6 +28,7 @@ pub mod scan;
 pub mod sheet;
 #[cfg(test)]
 mod testing;
+pub mod writer;
 
 pub use book::{Book, Refused, Sheet, first};
 pub use sheet::{As, ColumnTotals, Header, How, PIECE, Piece, Said, Sample, Start, Totals};
@@ -46,6 +54,51 @@ mod web {
             .map(|text| JsValue::from_str(text))
             .collect::<Array>()
             .into()
+    }
+
+    /// A new workbook as it is written, in a worker of its own.
+    #[wasm_bindgen]
+    pub struct SheetWriter(crate::writer::Writer);
+
+    #[wasm_bindgen]
+    impl SheetWriter {
+        /// `kinds`: a letter a column (`writer::Kind::read`).
+        #[wasm_bindgen(constructor)]
+        pub fn new(names: Vec<String>, kinds: &str, large: bool) -> Result<SheetWriter, JsError> {
+            let kinds = kinds.bytes().map(crate::writer::Kind::read).collect();
+            crate::writer::Writer::new(&names, kinds, large)
+                .map(Self)
+                .map_err(|why| JsError::new(&why))
+        }
+
+        /// A record batch, after the message its stream starts with: the
+        /// workbook's bytes made since the last.
+        pub fn batch(&mut self, schema: &[u8], batch: &[u8]) -> Result<Vec<u8>, JsError> {
+            self.0
+                .batch(schema, batch)
+                .map_err(|why| JsError::new(&why))
+        }
+
+        /// Its last bytes.
+        pub fn finish(&mut self) -> Result<Vec<u8>, JsError> {
+            self.0.finish().map_err(|why| JsError::new(&why))
+        }
+
+        pub fn rows(&self) -> u32 {
+            self.0.rows()
+        }
+
+        /// What its cells couldn't hold, a column after another
+        /// (`writer::Held::list`).
+        pub fn held(&self) -> Vec<u32> {
+            self.0.held().iter().flat_map(|held| held.list()).collect()
+        }
+    }
+
+    /// The sheet's XML in a whole workbook's bytes (`writer::sheet_bytes`).
+    #[wasm_bindgen(js_name = sheetBytes)]
+    pub fn sheet_bytes(workbook: &[u8]) -> f64 {
+        crate::writer::sheet_bytes(workbook).unwrap_or(0) as f64
     }
 
     /// A workbook in the module's worker: its bytes given in parts, so the

@@ -1163,6 +1163,7 @@ fn a_jsonl_item_says_what_a_line_is_and_when_its_size_is_measured() {
         total: 6,
         sorted: false,
         cut: true,
+        ..Shape::default()
     };
     let of = |format, estimate, shape| {
         item(
@@ -1211,35 +1212,39 @@ fn a_refusal_offers_the_smallest_other_format_that_fits() {
         csv,
         parquet,
         jsonl,
-        cut: false,
-        row: None,
+        ..Estimates::default()
     };
     let known = of(bytes(300), bytes(100), bytes(500));
     assert_eq!(
-        smallest_other(Format::Jsonl, known, free(400)),
+        smallest_other(Format::Jsonl, None, 1, known, free(400)),
         Some((Format::Parquet, Estimate::Bytes(100)))
     );
     // Never itself, and the smallest though it's listed last.
     assert_eq!(
         smallest_other(
             Format::Parquet,
+            None,
+            1,
             of(bytes(300), bytes(100), bytes(200)),
             free(400)
         ),
         Some((Format::Jsonl, Estimate::Bytes(200)))
     );
-    assert_eq!(smallest_other(Format::Jsonl, known, free(50)), None);
+    assert_eq!(
+        smallest_other(Format::Jsonl, None, 1, known, free(50)),
+        None
+    );
     // A Parquet file of a size not known is judged on the CSV's, and goes
     // before the CSV.
     let unknown = Estimate::Unknown { csv: 300 };
     let known = of(bytes(300), Some(unknown), bytes(500));
     assert_eq!(
-        smallest_other(Format::Jsonl, known, free(400)),
+        smallest_other(Format::Jsonl, None, 1, known, free(400)),
         Some((Format::Parquet, unknown))
     );
     // One with no figure is never offered.
     assert_eq!(
-        smallest_other(Format::Csv, of(bytes(300), None, None), free(400)),
+        smallest_other(Format::Csv, None, 1, of(bytes(300), None, None), free(400)),
         None
     );
 }
@@ -1286,6 +1291,7 @@ fn a_refused_item_opens_a_panel_with_its_facts_and_the_ways_around_it() {
         total: 6,
         sorted: true,
         cut: false,
+        ..Shape::default()
     };
     // Over a private window's cap, both formats over it (Export 2 and 3).
     let csv = item(
@@ -1537,6 +1543,13 @@ fn a_measuring_tasks_line_says_what_it_is_measured_for() {
     assert_eq!(
         measuring(true).words(),
         r#"Measuring "gcat-all-rows.csv" before it's written"#
+    );
+    let loading = Said::Loading {
+        name: "gcat-all-rows.xlsx".into(),
+    };
+    assert_eq!(
+        loading.task_line(),
+        "Loading XLSX support first: it's fetched once"
     );
     assert_eq!(Said::Stopped.task_line(), Said::Stopped.words());
 }

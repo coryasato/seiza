@@ -937,8 +937,14 @@ fn a_column_read_as_the_visitor_said_says_what_it_emptied() {
             "\"note 2\", \"note 3\", \"note 4\", and 1,996 more".into()
         ))
     );
-    assert_eq!(read.held("note", ColumnRead::Dates), Some(1));
-    assert_eq!(read.held("note", ColumnRead::Numbers), Some(1));
+    let note = read.columns.iter().position(|c| c.name == "note").unwrap();
+    let held = read.held().unwrap();
+    assert_eq!((held[note], held.len()), ((1, 1), read.columns.len()));
+    let unread = Reading {
+        totals: None,
+        ..read.clone()
+    };
+    assert_eq!(unread.held(), None);
     assert_eq!(read.emptied("nothing", ColumnRead::Dates), None);
 }
 

@@ -1,7 +1,8 @@
 /**
  * Tycho's own calls that reach DuckDB's worker: each posts what its plugin
  * needs there (`reads.ts`, `storage.ts`) or asks a URL's host first
- * (`remote.ts`), then calls the engine's `registerFile`. Rust sends each
+ * (`remote.ts`), then calls the engine's `registerFile`; but for `openRows`,
+ * whose query is sent as any is. Rust sends each
  * through the engine's `Engine::host_call` (`crate/src/sources.rs`), which
  * refuses it while the engine is down; under `?bench`, `main.ts` puts them
  * behind the bridge's own `registerFile` for the checks.
@@ -14,6 +15,7 @@ import type { Bridge } from '@seiza/duckdb/bridge';
 import { countReads, fileKey } from './reads.ts';
 import { abortError, probeRemote, registering, REMOTE_WAIT_MS, type RemoteFacts, type RemoteSource } from './remote.ts';
 import { closeInWorker, openInWorker, storageHandle } from './storage.ts';
+import { openStream } from './stream.ts';
 import { attached, stopped, untilEnded } from './worker.ts';
 
 export type { RemoteSource } from './remote.ts';
@@ -105,3 +107,8 @@ export async function registerWritable(bridge: Bridge, name: string, path: strin
   closeInWorker(at, token, false);
   return { name, size, bytesRead: null, remote: null };
 }
+
+/** A query's rows, to be handed to `port` batch by batch and never to the
+ *  page: the mark its SQL starts with, and the way to close it
+ *  (`stream.ts`). */
+export const openRows = (port: MessagePort): { mark: string; close(): void } => openStream(attached(), port);

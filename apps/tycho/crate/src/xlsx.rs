@@ -1069,8 +1069,7 @@ impl Reading {
     /// for a column it hasn't.
     pub fn emptied(&self, column: &str, read: ColumnRead) -> Option<(u64, String)> {
         let (_, totals, _) = self.told().find(|(told, ..)| told.name == column)?;
-        let strays = totals.filled() - totals.count(read.kept());
-        Some((strays, quoted(totals.strays(read), strays, false)))
+        Some(totals.emptied(read))
     }
 
     /// What an export says of the file's `columns` it holds, a line each
@@ -1156,11 +1155,18 @@ impl Reading {
         said
     }
 
-    /// How many cells of `column` are of the kind `read` keeps; none until
-    /// the sheet is read to its end.
-    pub fn held(&self, column: &str, read: ColumnRead) -> Option<u64> {
-        let (_, totals, _) = self.told().find(|(told, ..)| told.name == column)?;
-        Some(totals.count(read.kept()))
+    /// How many cells of each column are numbers, and how many dates, by the
+    /// columns' places; none until the sheet is read to its end. Asked each
+    /// render, of up to 16,384 columns, so never a column by its name.
+    pub fn held(&self) -> Option<Vec<(u64, u64)>> {
+        let totals = self.totals.as_ref()?;
+        let count = |at: &ColumnTotals, read: ColumnRead| at.count(read.kept());
+        (0..self.columns.len())
+            .map(|at| {
+                let at = totals.columns.get(at)?;
+                Some((count(at, ColumnRead::Numbers), count(at, ColumnRead::Dates)))
+            })
+            .collect()
     }
 
     /// The facts the menu under the file's name shows (Excel 10), the read
@@ -1308,10 +1314,13 @@ impl Reading {
         // Whether a row with no head is known to hold nothing: one before
         // the last of them, or past the sheet's last.
         let listed = self.heads.last().map_or(0, |(row, _)| *row);
+        // Each column's totals by its place: this is built each render.
+        let mut totals = self.totals.iter().flat_map(|totals| &totals.columns);
         let columns = self.columns.iter().map(|column| {
+            let totals = totals.next();
             let hint = |read: ColumnRead| {
-                let (strays, quoted) = self.emptied(&column.name, read)?;
-                let held = self.held(&column.name, read)?;
+                let (strays, quoted) = totals?.emptied(read);
+                let held = totals?.count(read.kept());
                 let name = crate::command::said(&column.name);
                 let (a, plural) = match read {
                     ColumnRead::Dates => ("a date", "dates"),
@@ -1528,6 +1537,12 @@ impl ColumnTotals {
     fn first(&self, letters: &'static str) -> impl Iterator<Item = &Sample> {
         let of = move |sample: &&Sample| letters.contains(sample.kind);
         self.samples.iter().filter(of)
+    }
+
+    /// What a column read as `read` leaves empty ([`Reading::emptied`]).
+    fn emptied(&self, read: ColumnRead) -> (u64, String) {
+        let strays = self.filled() - self.count(read.kept());
+        (strays, quoted(self.strays(read), strays, false))
     }
 
     /// The first cells a column read as `read` would leave empty.
@@ -2066,23 +2081,6 @@ mod web {
         }
     }
 
-    /// Gives an open up as it's dropped, unless it is kept.
-    struct OnDrop(Option<GiveUp>);
-
-    impl OnDrop {
-        fn keep(mut self) {
-            self.0 = None;
-        }
-    }
-
-    impl Drop for OnDrop {
-        fn drop(&mut self) {
-            if let Some(give_up) = &self.0 {
-                give_up.now();
-            }
-        }
-    }
-
     /// A workbook open in the module's worker, which ends with it: its
     /// sheets, and the one being read.
     pub struct Book {
@@ -2105,9 +2103,8 @@ mod web {
         /// isn't in: its sheets listed, nothing of it read.
         /// Given up as its future is dropped: the worker goes with it.
         pub async fn open(file: &web_sys::File) -> Result<Self, Refused> {
-            let giving_up = OnDrop(GiveUp::new());
-            let signal = giving_up.0.as_ref().map(GiveUp::signal);
-            let opened: Promise = crate::sources::open_workbook(file, signal);
+            let giving_up = GiveUp::on_drop();
+            let opened: Promise = crate::sources::open_workbook(file, giving_up.signal());
             let answer = JsFuture::from(opened).await;
             giving_up.keep();
             let js: JsBook = match answer {

@@ -294,7 +294,7 @@ fn frame() -> FrameView {
                 }],
                 foot: "One sheet is open at a time.".into(),
             }),
-            sheet_editor: Some(crate::xlsx::Editor {
+            sheet_editor: Some(std::rc::Rc::new(crate::xlsx::Editor {
                 title: "Read the sheet \"Orders\" with".into(),
                 header: 4,
                 header_label: "Header row, by the sheet's row number".into(),
@@ -321,7 +321,7 @@ fn frame() -> FrameView {
                 anew_columns: "After the new header row is read".into(),
                 cost: "Reads the sheet again.".into(),
                 anew: "Reads the sheet anew.".into(),
-            }),
+            })),
         }),
         busy: Some("url"),
         coming: Some("launches.parquet".into()),
@@ -574,6 +574,7 @@ fn frame() -> FrameView {
         }),
         export: Rc::new(crate::export::ExportView {
             csv: Some(item("launches.csv")),
+            xlsx: Some(item("launches.xlsx")),
             parquet: Some(item("launches.parquet")),
             jsonl: Some(item("launches.jsonl")),
             refused: Some("DuckDB is restarting.".into()),

@@ -8,6 +8,7 @@
  */
 
 import type { EnginePlugin, ScheduledQuery } from '@seiza/duckdb/bridge';
+import { streamed } from './stream.ts';
 
 /** The first words of a query that writes. */
 const WRITES = new Set(['CREATE', 'DROP', 'INSERT', 'UPDATE', 'DELETE', 'ALTER', 'CHECKPOINT', 'FORCE', 'COPY']);
@@ -78,7 +79,7 @@ interface Lane {
 
 /** Why a lane can't run its next slice: `readers` for a write held by
  *  readers of its database, `writes` for one held by another write there
- *  (a build), `lane` for any other wait. */
+ *  (a build) or a streamed query, `lane` for any other wait. */
 type Wait = 'readers' | 'writes' | 'lane';
 
 /**
@@ -107,7 +108,9 @@ type Wait = 'readers' | 'writes' | 'lane';
  * database and hasn't started waits, so a stream of reads can't hold it back
  * for good; and it steps aside for the background lane, whose paused readers
  * it may be waiting on. A write waiting for a build holds nothing back: reads
- * go on beside the build, as they did.
+ * go on beside the build, as they did. **Nor does one waiting for a streamed
+ * query alone** (`stream.ts`): it reads for as long as a workbook takes to
+ * write, a minute for a wide one, and the table's pages would wait that long.
  *
  * One engine's: a replaced engine starts with none.
  */
@@ -144,7 +147,7 @@ export class Lanes {
     if (lane.writes !== null) {
       const database = lane.writes;
       const holding = others.filter((other) => other.started && mentions(other.sql, database));
-      if (holding.some((other) => other.writes === null)) return 'readers';
+      if (holding.some((other) => other.writes === null && !streamed(other.sql))) return 'readers';
       if (holding.length) return 'writes';
     }
     // In DuckDB: a foreground query not yet started is either about to

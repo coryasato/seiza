@@ -389,7 +389,7 @@ pub fn verbs() -> Vec<Verb> {
             does: "save the view in front as a file, on the person's device. Only when they asked for a file.",
             forms: vec![Form::Bare(Type::Format)],
             alone: Alone::Yes,
-            examples: &[r#"{"export": "csv"}   {"export": "parquet"}   {"export": "jsonl"}"#],
+            examples: &[r#"{"export": "csv"}   {"export": "xlsx"}   {"export": "parquet"}   {"export": "jsonl"}"#],
         },
         Verb {
             name: "read",

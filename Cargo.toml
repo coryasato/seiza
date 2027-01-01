@@ -49,12 +49,17 @@ strip = true
 # docs/research/build-paths.md; root docs/DECISIONS.md, "Toolchain and build".
 trim-paths = "object"
 
-# Tycho's reader of an `.xlsx` (`apps/tycho/xlsx/`), fetched only for a
-# workbook: built for speed, since a sheet's XML is all work
-# (`apps/tycho/docs/DECISIONS.md`, "Scope", 2026-12-30).
+# Tycho's reader and writer of an `.xlsx` (`apps/tycho/xlsx/`), fetched only
+# for a workbook: "s", which reads a full sheet as fast as 3 does and is a
+# fifth smaller, where "z" throughout reads a third slower; what writes one,
+# whose seconds are little moved by it, for size
+# (`apps/tycho/docs/DECISIONS.md`, "Scope", 2026-12-31).
 [profile.xlsx]
 inherits = "release"
-opt-level = 3
+opt-level = "s"
+
+[profile.xlsx.package.rust_xlsxwriter]
+opt-level = "z"
 
 [profile.dev]
 panic = "abort"

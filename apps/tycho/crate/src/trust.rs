@@ -503,6 +503,11 @@ impl Trust {
         self.counts.duckdb_in
     }
 
+    /// Whether what reads and writes XLSX files is in.
+    pub fn xlsx_in(&self) -> bool {
+        self.counts.xlsx == Support::In
+    }
+
     /// Whether files from the device no longer need the network: the page
     /// loaded (React in, the faces settled) and DuckDB up and locked.
     pub fn offline(&self, engine_ready: bool) -> bool {

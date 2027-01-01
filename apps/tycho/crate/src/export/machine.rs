@@ -24,6 +24,8 @@
 //!   turn: it measures one, then is judged against the room or the cap),
 //!   `Reserving` (its size measured: admitted again where the peak that
 //!   size gives is over the one it was admitted by),
+//!   `Loading` comes before these for an XLSX file (what writes one fetched,
+//!   which its measure needs too; a failed fetch ends it with nothing made),
 //!   `Counting` (a JSONL file whose columns can hold a NaN or an infinity:
 //!   how many it writes as text, read once it's judged, so a Stop leaves no
 //!   file; a count that fails is said uncounted and the write goes on),
@@ -70,7 +72,7 @@
 use std::collections::BTreeMap;
 
 use super::texts::Texts;
-use super::{Copy, Estimate, Format, Said, Saved, Storage, room};
+use super::{Copy, Estimate, Format, Room, Said, Saved, Storage, room};
 use crate::views::ViewId;
 
 /// An export's id, from its press: never one an earlier export had.
@@ -157,6 +159,8 @@ impl Gone {
 pub struct Admission {
     pub estimate: Option<Estimate>,
     pub room: Storage,
+    /// Whether its format holds its rows and columns (`super::fits`).
+    pub holds: Room,
     pub count: Count,
     pub emptied: Vec<String>,
 }
@@ -220,6 +224,8 @@ pub enum Event {
     /// Its turn.
     Turn,
     Admitted(Result<Admission, Failure>),
+    /// What writes its format is in, or why it didn't come.
+    Loaded(Result<(), String>),
     Measured(Result<Estimate, Failure>),
     /// Admitted by the peak its measured size gives.
     Reserved(Result<(), Failure>),
@@ -232,6 +238,9 @@ pub enum Event {
     /// while it copies, and once more as the `COPY` answers (heard while
     /// DuckDB lets go of the file), so the save says the whole.
     Wrote(u64),
+    /// What a workbook's cells couldn't hold, counted as it was written:
+    /// before the answer that it's written.
+    Told(Texts),
     Copied(Result<(), Failure>),
     /// DuckDB's own file read out (the workbench holds its bytes).
     ReadOut(Result<(), Failure>),
@@ -282,6 +291,8 @@ pub enum Effect {
     /// Admit it by its peak, read its estimate for its rows as they stand
     /// now and the storage's room; answered by [`Event::Admitted`].
     Admit,
+    /// Fetch what writes its format; answered by [`Event::Loaded`].
+    Load,
     /// Read its size; answered by [`Event::Measured`].
     Measure,
     /// Admit it by its measured size, where its peak is over the one it was
@@ -291,9 +302,9 @@ pub enum Effect {
     Count,
     /// The page makes stored file `Stored` under this tab's lock.
     Make(Stored),
-    /// DuckDB registers it by its path.
+    /// DuckDB registers it by its path, or what writes a workbook opens it.
     Register(Stored),
-    /// The `COPY`, its request the workbench's, for the cancel.
+    /// The `COPY`, or a workbook's rows, its request the workbench's, for the cancel.
     Copy(Name),
     /// Read the stored file's bytes as it grows, while it copies.
     Watch(Stored),
@@ -385,6 +396,7 @@ pub enum Stage {
     SortHeld,
     Queued,
     Admitting,
+    Loading,
     Measuring,
     Reserving,
     Counting,
@@ -429,6 +441,8 @@ pub struct Machine {
     view: ViewId,
     name: String,
     storage: bool,
+    /// What writes its format is fetched first.
+    loads: bool,
     /// The name picked in the save dialog; none to download.
     picked: Option<String>,
     entry: Option<u32>,
@@ -471,6 +485,7 @@ impl Machine {
             view: press.view,
             name: press.name,
             storage: press.storage,
+            loads: press.format == Format::Xlsx,
             picked: None,
             entry: None,
             stage: Stage::Picking,
@@ -532,6 +547,7 @@ impl Machine {
             self.stage,
             Stage::Queued
                 | Stage::Admitting
+                | Stage::Loading
                 | Stage::Measuring
                 | Stage::Reserving
                 | Stage::Counting
@@ -701,25 +717,26 @@ impl Machine {
                 if self.storage && admission.room == Storage::None {
                     return self.end(Ending::Failed(NO_STORAGE.into()), out);
                 }
-                match admission.estimate {
-                    Some(estimate) => {
-                        if self.judge(estimate, out) {
-                            self.count_or_write(ids, out);
-                        }
-                    }
-                    None => {
-                        self.stage = Stage::Measuring;
-                        self.settle(
-                            Said::Measuring {
-                                name: self.name.clone(),
-                                in_memory: !self.storage,
-                            },
-                            out,
-                        );
-                        out.push(Effect::Measure);
-                    }
+                if let Some(why) = admission.holds.refusal() {
+                    return self.end(Ending::Failed(lowered(&why)), out);
                 }
+                self.estimate = admission.estimate;
+                if self.loads {
+                    self.stage = Stage::Loading;
+                    self.settle(
+                        Said::Loading {
+                            name: self.name.clone(),
+                        },
+                        out,
+                    );
+                    out.push(Effect::Load);
+                    return;
+                }
+                self.size(ids, out);
             }
+            (Stage::Loading, Event::Loaded(Ok(()))) => self.size(ids, out),
+            // Nothing of it is made yet.
+            (Stage::Loading, Event::Loaded(Err(why))) => self.end(Ending::Failed(why), out),
             (Stage::Measuring, Event::Measured(Ok(estimate))) => {
                 if self.judge(estimate, out) {
                     self.stage = Stage::Reserving;
@@ -755,6 +772,7 @@ impl Machine {
                 self.read = Some(bytes);
                 self.settle(self.writing(), out);
             }
+            (Stage::Copying, Event::Told(texts)) => self.texts = texts,
             // The last read, as the `COPY` answered: what the save copies.
             (Stage::Releasing, Event::Wrote(bytes)) if self.storage => {
                 self.done = Some(bytes);
@@ -788,6 +806,25 @@ impl Machine {
             }
             _ => {}
         }
+    }
+
+    /// Judged by its size where it's known, or measured first.
+    fn size(&mut self, ids: &mut Ids, out: &mut Out) {
+        if let Some(estimate) = self.estimate {
+            if self.judge(estimate, out) {
+                self.count_or_write(ids, out);
+            }
+            return;
+        }
+        self.stage = Stage::Measuring;
+        self.settle(
+            Said::Measuring {
+                name: self.name.clone(),
+                in_memory: !self.storage,
+            },
+            out,
+        );
+        out.push(Effect::Measure);
     }
 
     /// Its size known: judged against the room or the cap, and ended where
@@ -961,9 +998,9 @@ impl Machine {
                 out.push(Effect::Cancel);
                 Step::Count
             }
-            // The page's make isn't DuckDB's: its name goes now, and the
-            // page removes it as it lands.
-            Stage::Making => return self.let_go(ending, out),
+            // Neither the page's fetch nor its make is DuckDB's: a file's name
+            // goes now, and the page removes it as it lands.
+            Stage::Loading | Stage::Making => return self.let_go(ending, out),
             Stage::Registering => Step::Register,
             Stage::Copying => {
                 out.push(Effect::Cancel);
@@ -1399,6 +1436,7 @@ impl Exports {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Estimates {
     pub csv: Option<Estimate>,
+    pub xlsx: Option<Estimate>,
     pub parquet: Option<Estimate>,
     pub jsonl: Option<Estimate>,
     /// No JSONL figure could be told from the rows held, a nested value cut
@@ -1408,6 +1446,8 @@ pub struct Estimates {
     /// What a row holds in DuckDB's memory, which a Parquet file's reserve
     /// goes by (`super::width`, `super::Footer::row`).
     pub row: Option<crate::peak::Row>,
+    /// A workbook's sheet's XML, with its size (`super::xlsx::large`).
+    pub sheet: Option<u64>,
 }
 
 impl Estimates {
@@ -1415,6 +1455,7 @@ impl Estimates {
     pub fn of(self, format: Format) -> Option<Estimate> {
         match format {
             Format::Csv => self.csv,
+            Format::Xlsx => self.xlsx,
             Format::Parquet => self.parquet,
             Format::Jsonl => self.jsonl,
         }
@@ -1539,7 +1580,7 @@ pub fn reads_first(
 }
 
 /// Whether measuring an export in `format` takes a sample of its rows:
-/// a CSV's and a JSONL file's always, a Parquet file's only where the
+/// a CSV's, a JSONL file's, and a workbook's always, a Parquet file's only where the
 /// `footer` can't give its figure (rows not the file's own), which it's then
 /// judged by.
 pub fn samples(format: Format, footer: bool) -> bool {

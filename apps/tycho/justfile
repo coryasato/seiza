@@ -161,6 +161,14 @@ nested-check: data-deps
 export-check: data-deps
     cd {{root}} && node {{app_dir}}/data/export-check.ts
 
+# What a workbook's cells make of a value (data/xlsx-write-check.ts): each of
+# data/xlsx-values.ts through the crate's SQL, DuckDB-Wasm in Node streaming it
+# as the app does, and Tycho's own module (web/pkg/xlsx/, `just tycho wasm`),
+# its cell read from the file's XML against the one by hand, what it couldn't
+# hold counted; then the shapes a view can have. Seconds.
+xlsx-write-check: data-deps
+    cd {{root}} && node {{app_dir}}/data/xlsx-write-check.ts
+
 # What Tycho says a remote read fetches, replayed on native DuckDB: every
 # case perf/remote-cost.ts measured (its filtered pages and its whole-column
 # steps, from the gitignored perf/results/raw/, or the .jsonl files named),
@@ -309,10 +317,11 @@ lint:
     node --test {{root}}/shared-web/scripts/clean-temp.test.ts
     node --test {{web}}/src/engine/lanes.test.ts
     node --test {{web}}/src/engine/remote.test.ts
+    node --test {{web}}/src/engine/stream.test.ts
     node --test {{web}}/src/frame/address.test.ts
 
-# Compile the crate and generate JS bindings into web/pkg/; then the reader of
-# an `.xlsx` (xlsx/), a wasm of its own, into web/pkg/xlsx/: built for speed in
+# Compile the crate and generate JS bindings into web/pkg/; then the reader and
+# writer of an `.xlsx` (xlsx/), a wasm of its own, into web/pkg/xlsx/: built alike in
 # either profile (the workspace's `xlsx`), its glue a plain script, which goes
 # in its worker's `blob:` (web/src/xlsx/book.ts).
 wasm profile="debug":

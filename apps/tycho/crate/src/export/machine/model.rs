@@ -27,6 +27,8 @@
 //!   stopped engine. Every other export given its turn ends it once.
 //! - **Nothing is sent after a Stop** (a measure, a count, a make, a registration,
 //!   a `COPY`, a read out, a save), nor to DuckDB while it's down.
+//! - **Nothing of a workbook is measured or made before what writes it is
+//!   in,** and what it said its cells couldn't hold is what's said.
 //! - **What was counted is what's said:** an export saved or handed over
 //!   says its count's answer, that it wasn't counted where the count
 //!   failed or was left out, or nothing where nothing was to count, and
@@ -52,7 +54,7 @@ use super::*;
 /// The seeds an ordinary run tries.
 const COUNT: u64 = 3_000;
 /// Events a sequence.
-const LENGTH: u64 = 80;
+const LENGTH: u64 = 90;
 
 const VIEWS: ViewId = 3;
 /// What a file written measures: small, and past the memory's cap.
@@ -68,8 +70,8 @@ const ROOM: Storage = Storage::Room {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Do {
     /// An export of a view pressed: through the storage or not, with a
-    /// save dialog or not.
-    Press(ViewId, bool, bool),
+    /// save dialog or not, as a workbook or not.
+    Press(ViewId, bool, bool, bool),
     /// The n-th answer awaited, given as the n-th way it can answer.
     Answer(usize, u8),
     /// The n-th export's bytes read.
@@ -136,6 +138,7 @@ enum Task {
 enum Await {
     Pick,
     Admit,
+    Load,
     Measure,
     Reserve,
     Count,
@@ -150,7 +153,7 @@ enum Await {
 impl Await {
     /// DuckDB's: answered down once DuckDB stopped under it.
     fn duckdb(self) -> bool {
-        !matches!(self, Await::Pick | Await::Make | Await::Save)
+        !matches!(self, Await::Pick | Await::Load | Await::Make | Await::Save)
     }
 }
 
@@ -179,6 +182,9 @@ struct Seen {
     view: ViewId,
     file: u64,
     storage: bool,
+    /// A workbook; and what writes it is in.
+    xlsx: bool,
+    loaded: bool,
     entry: Option<u32>,
     turned: bool,
     /// Its turn ended by DuckDB's stop.
@@ -294,7 +300,7 @@ impl Model {
 
     fn event(&mut self, event: Do) {
         match event {
-            Do::Press(view, storage, pickable) => {
+            Do::Press(view, storage, pickable, xlsx) => {
                 let view = view % VIEWS;
                 if !self.open[view as usize] {
                     return;
@@ -302,7 +308,7 @@ impl Model {
                 let (id, effects) = self.exports.press(Press {
                     view,
                     name: "v.csv".into(),
-                    format: Format::Csv,
+                    format: if xlsx { Format::Xlsx } else { Format::Csv },
                     storage,
                     pickable,
                 });
@@ -312,6 +318,7 @@ impl Model {
                         view,
                         file: self.file,
                         storage,
+                        xlsx,
                         ..Seen::default()
                     },
                 );
@@ -575,7 +582,11 @@ impl Model {
                     emptied
                 },
                 count: {
-                    let count = [Count::Read, Count::None, Count::LeftOut][(id.0 as usize) % 3];
+                    let count = if seen.xlsx {
+                        Count::None
+                    } else {
+                        [Count::Read, Count::None, Count::LeftOut][(id.0 as usize) % 3]
+                    };
                     if count == Count::LeftOut
                         && let Some(seen) = self.seen.get_mut(&id)
                     {
@@ -589,7 +600,19 @@ impl Model {
                     _ => Some(Estimate::Bytes(LARGE)),
                 },
                 room,
+                holds: if seen.xlsx && how == 3 {
+                    Room::OverRows { rows: 2_000_000 }
+                } else {
+                    Room::Fits
+                },
             })),
+            Await::Load if how < 7 => {
+                if let Some(seen) = self.seen.get_mut(&id) {
+                    seen.loaded = true;
+                }
+                Event::Loaded(Ok(()))
+            }
+            Await::Load => Event::Loaded(Err("it didn't come".into())),
             Await::Admit => Event::Admitted(Err(failure())),
             Await::Measure if ok => Event::Measured(Ok(Estimate::Bytes(if how % 3 == 2 {
                 LARGE
@@ -623,7 +646,24 @@ impl Model {
                 Event::Registered(Ok(()))
             }
             Await::Register => Event::Registered(Err(failure())),
-            Await::Copy if ok => Event::Copied(Ok(())),
+            Await::Copy if ok => {
+                if seen.xlsx && self.exports.get(id).is_some_and(Machine::copying) {
+                    let told = Texts::Cells(vec![super::super::xlsx::Cells {
+                        column: "x".into(),
+                        digits: u64::from(how) + 1,
+                        ..Default::default()
+                    }]);
+                    if let Some(seen) = self.seen.get_mut(&id) {
+                        seen.texts = told.clone();
+                    }
+                    let effects = self.exports.handle(id, Event::Told(told));
+                    assert!(
+                        effects.is_empty(),
+                        "what was told did something: {effects:?}"
+                    );
+                }
+                Event::Copied(Ok(()))
+            }
             Await::Copy => Event::Copied(Err(failure())),
             Await::ReadOut if ok => Event::ReadOut(Ok(())),
             Await::ReadOut => Event::ReadOut(Err(failure())),
@@ -692,6 +732,10 @@ impl Model {
             "{what:?} for {id:?} while it awaits another answer"
         );
         let seen = self.seen(id);
+        assert!(
+            !seen.xlsx || seen.loaded || matches!(what, Await::Pick | Await::Admit | Await::Load),
+            "{what:?} for a workbook whose writer isn't in"
+        );
         if what != Await::Release {
             assert!(!seen.stopped, "{what:?} sent after a Stop");
         }
@@ -733,6 +777,10 @@ impl Model {
                 self.start_tasks();
             }
             Effect::Admit => self.wait(id, Await::Admit),
+            Effect::Load => {
+                assert!(self.seen(id).xlsx, "{id:?} fetches what it doesn't need");
+                self.wait(id, Await::Load);
+            }
             Effect::Measure => self.wait(id, Await::Measure),
             Effect::Reserve(_) => self.wait(id, Await::Reserve),
             Effect::Count => {
@@ -1057,7 +1105,7 @@ fn down(what: Await) -> Event {
         Await::Copy => Event::Copied(Err(Failure::Down)),
         Await::ReadOut => Event::ReadOut(Err(Failure::Down)),
         Await::Release => Event::Released(Err(Failure::Down)),
-        Await::Pick | Await::Make | Await::Save => unreachable!("not DuckDB's"),
+        Await::Pick | Await::Load | Await::Make | Await::Save => unreachable!("not DuckDB's"),
     }
 }
 
@@ -1089,7 +1137,12 @@ impl Rng {
     fn event(&mut self) -> Do {
         let view = self.below(u64::from(VIEWS)) as ViewId;
         match self.below(100) {
-            0..12 => Do::Press(view, self.below(4) != 0, self.below(2) == 0),
+            0..12 => Do::Press(
+                view,
+                self.below(4) != 0,
+                self.below(2) == 0,
+                self.below(3) == 0,
+            ),
             12..57 => Do::Answer(self.at(), self.below(8) as u8),
             57..59 => Do::Wrote(self.at()),
             59..62 => Do::Stop(self.at()),
@@ -1311,7 +1364,7 @@ fn a_failing_sequence_is_shortened_and_printed() {
 fn a_violation_is_caught_with_its_words() {
     // A workbench that ends a turn after DuckDB stopped is caught.
     let mut model = Model::new();
-    model.event(Do::Press(0, true, false));
+    model.event(Do::Press(0, true, false, false));
     let id = model.exports.list().next().map(|(id, _)| id).unwrap();
     model.up = false;
     let why = quietly(|| {

@@ -1574,6 +1574,7 @@ const EXAMPLES: Record<string, Example> = {
   '{"undo": {}}': { setup: ['filter amount >= 100'], expect: (v) => !(v.filters ?? []).length, unlogged: /^(Back to: |Undid )/ },
   '{"sql": {}}': { expect: 'answer' },
   '{"export": "csv"}': { download: true },
+  '{"export": "xlsx"}': { download: true },
   '{"export": "parquet"}': { download: true },
   '{"export": "jsonl"}': { download: true },
   '{"read": {"columns": [{"column": "order_id", "as": "text"}]}}': { expect: (v) => !!v.source.read, after: ['read as found'] },

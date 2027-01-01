@@ -4,7 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Tycho's reader of an .xlsx: a wasm module of its own, fetched only for a workbook, in a worker of its own."
+description = "Tycho's reader and writer of an .xlsx: a wasm module of its own, fetched only for a workbook, in a worker of its own."
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -16,7 +16,18 @@ calamine = "=0.41.0"
 # The zip's directory, read before anything in it is (`book.rs`): the version
 # calamine has.
 zip = { version = "=9.10.1", default-features = false, features = ["deflate"] }
+# A workbook written. `streaming`: rows go in and zipped bytes come out, with no
+# temp file, which a browser hasn't; `zmij` writes a double's shortest digits.
+rust_xlsxwriter = { version = "=0.107.0", features = ["streaming", "zmij"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 wasm-bindgen.workspace = true
 js-sys.workspace = true
+
+[target.'cfg(target_family = "wasm")'.dependencies.rust_xlsxwriter]
+version = "=0.107.0"
+features = ["streaming", "wasm", "zmij"]
+
+[dev-dependencies]
+# Writes the batches the writer's tests read back. Never in a build.
+arrow = { version = "60", default-features = false, features = ["ipc"] }

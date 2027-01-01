@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Lanes, mentions, writesTo } from './lanes.ts';
+import { markOf } from './stream.ts';
 
 interface Query {
   name: string;
@@ -100,6 +101,18 @@ test("a background reader, a write parked behind it, and a foreground reader hel
   await ticks(1);
   const page = run({ name: 'page', sql: INDEX_READ, slices: 2 });
   await all([background, drop, page]);
+});
+
+test('a drop waiting for a streamed query holds back no read, and still waits for it', async () => {
+  const { run, log } = worker();
+  const sheet = run({ name: 'sheet', sql: `${markOf(1)}${INDEX_READ}`, slices: 30, background: true });
+  await ticks(3);
+  const drop = run({ name: 'drop', sql: 'DROP TABLE IF EXISTS tycho_view.v1', slices: 1 });
+  await ticks(3);
+  const page = run({ name: 'page', sql: INDEX_READ, slices: 2 });
+  await all([sheet, drop, page]);
+  assert.ok(after(log, 'sheet:29', 'page:1'), log.join(' '));
+  assert.ok(after(log, 'drop:0', 'sheet:29'), log.join(' '));
 });
 
 test('a drop waiting for a build holds back no read: reads go on beside the build', async () => {

@@ -7,10 +7,11 @@
  * `App.view_sql`, `App.context`) and says what became of it in its own
  * line; a refused context is kept nowhere. A view too large for a link
  * says so in Copy link's line before the press, and the item takes none.
- * "Export as CSV", "Export as Parquet", and "Export as JSONL" run the
+ * "Export as CSV", "Export as XLSX", "Export as Parquet", and "Export as JSONL" run the
  * command a click runs (`export csv`), the one path the bar's command
  * takes. An item refused for its size (no room in the
- * browser's storage, or over a private window's 100 MB) says so in its
+ * browser's storage, over a private window's 100 MB, or more than an XLSX
+ * file's sheet holds) says so in its
  * line and opens the panel: the file's facts, why, and the ways around it
  * as presses (another format, "Copy as SQL"). At a phone, Share is the
  * top bar's icon and its menu a sheet. Every word of an item is the app's
@@ -27,7 +28,7 @@ import { Icon, type IconName } from './icons.tsx';
 import { usePhone } from './log.tsx';
 import type { ExportItem, FrameState } from './state.ts';
 
-const LABEL: Record<ExportFormat, string> = { csv: 'CSV', parquet: 'Parquet', jsonl: 'JSONL' };
+const LABEL: Record<ExportFormat, string> = { csv: 'CSV', xlsx: 'XLSX', parquet: 'Parquet', jsonl: 'JSONL' };
 
 /** What "Copy as SQL" said last, for its item and the live region. */
 interface Copied {

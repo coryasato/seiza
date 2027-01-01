@@ -211,7 +211,8 @@ async function barSays(page: Page, pattern: RegExp): Promise<string> {
   } catch {
     // Reported by the caller.
   }
-  return (await page.textContent('#command-bar').catch(() => null)) ?? '(the bar is closed)';
+  // At once: Playwright would wait 30 s for a bar that closed.
+  return page.evaluate(() => document.querySelector('#command-bar')?.textContent ?? '(the bar is closed)');
 }
 
 /** Opens the bar from wherever focus is and pastes `text` into it, as the

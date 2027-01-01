@@ -59,6 +59,7 @@ fn admitted_to(estimate: Option<u64>, room: Storage, count: Count) -> Event {
         estimate: estimate.map(Estimate::Bytes),
         room,
         count,
+        holds: Room::Fits,
         emptied: Vec::new(),
     }))
 }
@@ -94,6 +95,7 @@ fn what_a_reading_emptied_is_said_under_a_saved_files_entry() {
             kept: 0,
         },
         count: Count::None,
+        holds: Room::Fits,
         emptied: vec![line.into()],
     };
     machine.handle(Event::Admitted(Ok(admission)), &mut exports.ids);
@@ -1430,4 +1432,149 @@ fn an_exports_ask_counts_a_read_of_its_first_rows_only_where_it_makes_one() {
         false,
         known(csv, Some(Estimate::Unknown { csv: 8_000_000 }))
     ));
+}
+
+const BOOK: &str = "gcat-all-rows.xlsx";
+
+/// An XLSX file's export, queued and at its turn, `storage` or in memory.
+fn book(exports: &mut Exports, storage: bool) -> ExportId {
+    let (id, _) = exports.press(Press {
+        view: VIEW,
+        name: BOOK.into(),
+        format: Format::Xlsx,
+        storage,
+        pickable: false,
+    });
+    queued(exports, id, 7);
+    on(exports, id, Event::Turn);
+    id
+}
+
+#[test]
+fn a_workbooks_writer_is_fetched_before_it_is_measured_or_made() {
+    let mut exports = Exports::new();
+    let id = book(&mut exports, true);
+    let effects = on(&mut exports, id, admitted(None, ROOM));
+    assert_eq!(
+        effects,
+        [
+            Effect::Settle {
+                entry: 7,
+                said: Said::Loading { name: BOOK.into() }
+            },
+            Effect::Load,
+        ]
+    );
+    assert!(exports.get(id).unwrap().stoppable());
+    let effects = on(&mut exports, id, Event::Loaded(Ok(())));
+    assert_eq!(effects.last(), Some(&Effect::Measure));
+    let effects = on(
+        &mut exports,
+        id,
+        Event::Measured(Ok(Estimate::Bytes(5_000))),
+    );
+    assert_eq!(effects, [Effect::Reserve(Estimate::Bytes(5_000))]);
+    let effects = on(&mut exports, id, Event::Reserved(Ok(())));
+    assert_eq!(effects.last(), Some(&Effect::Make(Stored(1))));
+    // With its size known, straight to the file.
+    let mut exports = Exports::new();
+    let id = book(&mut exports, true);
+    assert_eq!(
+        on(&mut exports, id, admitted(Some(5_000), ROOM)).last(),
+        Some(&Effect::Load)
+    );
+    let effects = on(&mut exports, id, Event::Loaded(Ok(())));
+    assert_eq!(effects.last(), Some(&Effect::Make(Stored(1))));
+}
+
+#[test]
+fn a_writer_that_doesnt_come_fails_it_with_nothing_made() {
+    let mut exports = Exports::new();
+    let id = book(&mut exports, true);
+    on(&mut exports, id, admitted(Some(5_000), ROOM));
+    let why = super::super::xlsx::UNFETCHED;
+    let effects = on(&mut exports, id, Event::Loaded(Err(why.into())));
+    let [said] = &settled(&effects)[..] else {
+        panic!("{effects:?}");
+    };
+    assert_eq!(
+        said.words(),
+        "Couldn't write \"gcat-all-rows.xlsx\": XLSX support couldn't be loaded, and it needs the \
+         network the first time it's used. Nothing was saved."
+    );
+    assert!(effects.contains(&Effect::EndTurn));
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Remove(_)))
+    );
+    assert!(exports.get(id).is_none());
+}
+
+#[test]
+fn a_stop_while_its_writer_is_fetched_ends_it_at_once() {
+    for stop in [Event::Stop, Event::ViewClosed, Event::FileClosed] {
+        let mut exports = Exports::new();
+        let id = book(&mut exports, true);
+        on(&mut exports, id, admitted(Some(5_000), ROOM));
+        let effects = on(&mut exports, id, stop);
+        assert_eq!(settled(&effects), [Said::Stopped]);
+        assert!(!effects.contains(&Effect::Cancel));
+        // The fetch lands on nothing.
+        assert!(on(&mut exports, id, Event::Loaded(Ok(()))).is_empty());
+    }
+}
+
+#[test]
+fn a_view_over_a_sheet_at_its_turn_is_refused_before_anything_is_fetched() {
+    let mut exports = Exports::new();
+    let id = book(&mut exports, true);
+    let admission = Admission {
+        estimate: None,
+        room: ROOM,
+        holds: Room::OverRows { rows: 4_705_186 },
+        count: Count::None,
+        emptied: Vec::new(),
+    };
+    let effects = on(&mut exports, id, Event::Admitted(Ok(admission)));
+    assert!(!sends(&effects) && !effects.contains(&Effect::Load));
+    assert_eq!(
+        settled(&effects)[0].words(),
+        "Couldn't write \"gcat-all-rows.xlsx\": 4,705,186 rows, more than the 1,048,575 a sheet \
+         holds. Nothing was saved."
+    );
+}
+
+#[test]
+fn what_its_cells_couldnt_hold_is_said_as_it_is_saved() {
+    let told = Texts::Cells(vec![super::super::xlsx::Cells {
+        column: "tracking_id".into(),
+        digits: 1_996,
+        ..Default::default()
+    }]);
+    for storage in [true, false] {
+        let mut exports = Exports::new();
+        let id = book(&mut exports, storage);
+        let room = if storage { ROOM } else { Storage::None };
+        on(&mut exports, id, admitted(Some(5_000), room));
+        let effects = on(&mut exports, id, Event::Loaded(Ok(())));
+        if storage {
+            on(&mut exports, id, Event::Made(Ok(())));
+            on(&mut exports, id, Event::Registered(Ok(())));
+        } else {
+            assert_eq!(effects.last(), Some(&Effect::Copy(Name::Built(1))));
+        }
+        assert!(on(&mut exports, id, Event::Told(told.clone())).is_empty());
+        let effects = on(&mut exports, id, Event::Copied(Ok(())));
+        if !storage {
+            assert_eq!(effects, [Effect::ReadOut(1)]);
+            on(&mut exports, id, Event::ReadOut(Ok(())));
+        }
+        on(&mut exports, id, Event::Released(Ok(())));
+        let saved = settled(&on(&mut exports, id, Event::Saved(Ok(5_000))));
+        let [Said::Sent { texts, .. }] = &saved[..] else {
+            panic!("{saved:?}");
+        };
+        assert_eq!(*texts, told);
+    }
 }

@@ -69,7 +69,7 @@ undo: go back one step: after a group or duplicates, back to the rows it came fr
 sql: the view in front written as SQL, for the person to copy into another tool. It runs nothing.
   {"sql": {}}
 export: save the view in front as a file, on the person's device. Only when they asked for a file.
-  {"export": "csv"}   {"export": "parquet"}   {"export": "jsonl"}
+  {"export": "csv"}   {"export": "xlsx"}   {"export": "parquet"}   {"export": "jsonl"}
 read: for a CSV, how it's read, when a column came out wrong (a ZIP code read as a number, dates read month first). For an XLSX workbook: a column as text, numbers, dates, or found (as numbers or as dates empties its other cells), the sheet's row that names the columns ("header": a row's number from 1, or "none"), or another sheet by its name ("sheet", sent alone); dates, numbers, delimiter, and first_row are a CSV's.
   {"read": {"columns": [{"column": "order_id", "as": "text"}]}}   {"read": {"dates": "day first"}}   {"read": "as found"}
   {"read": {"columns": [{"column": "due", "as": "dates"}]}}   {"read": {"header": 4}}   {"read": {"sheet": "March"}}

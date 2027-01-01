@@ -98,6 +98,15 @@
 //     prompt off after each. Nothing left held after each.
 // nostore (getDirectory refused): GCAT's CSV built in memory and saved, no
 //     bar; ×3's refused over 100 MB, its item and panel saying so.
+// books (XLSX; the sample, a file of odd values, and ×3): its module not
+//     coming, said with nothing made, and asked again; from Share, typed, and
+//     pasted, filtered and sorted with columns hidden, a grouping, a period,
+//     and a pivot: each file's cells as its XML holds them against the copied
+//     SQL's rows; its size measured at the export, and once the module is in,
+//     in Share's line; what its cells couldn't hold, a line a column and in
+//     the notice (Excel 15); a view with no rows; more rows than a sheet
+//     holds said in Share, its panel, and the bar (Excel 14); one stopped as
+//     it is written, nothing left.
 // phone (390×760, touch): Share the top bar's icon, its menu a sheet; an
 //     export from it saved.
 // ends (the sample; its machine's ends): a download's entry and notice
@@ -149,6 +158,7 @@ import { waitMark } from '../../../shared-web/perf/harness.ts';
 import { Digits, iso, NUMBER, parsed, WORDS, zeroed } from '../data/jsonl-lines.ts';
 import { arrows, read as readDuckDB } from './duckdb-side.ts';
 import { panel } from './panels.ts';
+import { cellsIn, spelled as cellSpelled } from './xlsx-cells.ts';
 
 const require = createRequire(join(import.meta.dirname, '../data/package.json'));
 /** What this check uses of `@duckdb/node-api`, which `data/` installs. */
@@ -175,7 +185,7 @@ const flag = (name: string) => {
   const at = args.indexOf(name);
   return at >= 0 ? args[at + 1]!.split(',') : null;
 };
-const SCENARIOS = flag('--only') ?? ['shapes', 'odd', 'lines', 'order', 'long', 'nostore', 'phone', 'ends', 'stops', 'correct'];
+const SCENARIOS = flag('--only') ?? ['shapes', 'odd', 'lines', 'order', 'long', 'nostore', 'phone', 'books', 'ends', 'stops', 'correct'];
 const BROWSERS = flag('--browsers') ?? ['chromium', 'firefox', 'webkit'];
 const TIMEOUT = 60_000;
 const STEP = 15_000;
@@ -440,7 +450,8 @@ async function openBar(page: Page): Promise<void> {
     if (tries === 5) throw new Error("the command bar didn't open");
   }
 }
-const barText = async (page: Page) => (await page.textContent('#command-bar').catch(() => null)) ?? '';
+/** Read at once: a bar that closed has none, and Playwright would wait 30 s for it. */
+const barText = (page: Page) => page.evaluate(() => document.querySelector('#command-bar')?.textContent ?? '');
 /** Types `line`, then Enter: the bar's text after (an answer keeps it open). */
 async function command(page: Page, line: string, { keep = false } = {}): Promise<string> {
   await openBar(page);
@@ -477,14 +488,17 @@ async function shareOpen(page: Page): Promise<void> {
 }
 async function shareClose(page: Page): Promise<void> {
   if (!(await page.$('#share'))) return;
+  // A popup is drawn before it takes focus: an Escape sent sooner goes to
+  // the page, and the menu stays.
+  await page.waitForFunction(() => !!document.querySelector('#share')?.contains(document.activeElement), null, { timeout: 2000 }).catch(() => page.focus('#share button').catch(() => {}));
   await page.keyboard.press('Escape');
   await page.waitForSelector('#share', { state: 'detached', timeout: STEP }).catch(() => {});
 }
 const shareLine = (page: Page, item: string) => page.textContent(`#share [data-share=${item}] [data-share-line]`).then((text) => text ?? '');
 /** The items' lines once both formats' estimates are in. */
-async function shareLines(page: Page): Promise<{ csv: string; parquet: string; jsonl: string }> {
+async function shareLines(page: Page): Promise<{ csv: string; xlsx: string; parquet: string; jsonl: string }> {
   await shareOpen(page);
-  const read = async () => ({ csv: await shareLine(page, 'csv'), parquet: await shareLine(page, 'parquet'), jsonl: await shareLine(page, 'jsonl') });
+  const read = async () => ({ csv: await shareLine(page, 'csv'), xlsx: await shareLine(page, 'xlsx'), parquet: await shareLine(page, 'parquet'), jsonl: await shareLine(page, 'jsonl') });
   // An item's size joins its line once its estimate is read.
   return until("Share's items estimated", read, (lines) => /about|smaller|over the|more than/i.test(lines.csv) && /about|smaller|over the|more than/i.test(lines.parquet));
 }
@@ -712,7 +726,11 @@ async function compareLines(file: string, query: string, order: string): Promise
     if (keys.map(asRead).join('\0') !== want.names.join('\0')) return { ok: false, detail: `line ${at + 1}'s keys are ${keys.join(', ')}, the view's columns ${want.names.join(', ')}` };
     got.push(Object.values(object).map(spelled));
   }
-  if (got.length !== want.lines.length) return { ok: false, detail: `${got.length} lines of ${want.lines.length} rows` };
+  return judged(got, want, order, 'lines');
+}
+/** `got`'s rows against `want`'s, each value spelled alike. */
+function judged(got: string[][], want: Wanted, order: string, what: string): Compared {
+  if (got.length !== want.lines.length) return { ok: false, detail: `${got.length} ${what} of ${want.lines.length} rows` };
   const joined = (lines: string[][]) => lines.map((line) => line.join('\0'));
   const differs = (a: string[], b: string[]) => a.findIndex((line, at) => line !== b[at]);
   const [mine, theirs] = [joined(got), joined(want.lines)];
@@ -725,15 +743,60 @@ async function compareLines(file: string, query: string, order: string): Promise
     if (column < 0 || at >= 0) return { ok: false, detail: `out of ${order}'s order at line ${at + 1}` };
     ordered = `, in ${order}'s order`;
   }
-  return { ok: true, detail: `${got.length.toLocaleString('en-US')} lines, every value the copied SQL's${order === 'total' ? ', in order' : ordered}` };
+  return { ok: true, detail: `${got.length.toLocaleString('en-US')} ${what}, every value the copied SQL's${order === 'total' ? ', in order' : ordered}` };
 }
+/** A cell as `compareSheet` says both sides: a number by its value, a time to
+ *  ten microseconds, since a day's number as a double is off by one of them at
+ *  most (`data/xlsx-write-check.ts` holds the microsecond). */
+function plainCell(cell: string): string {
+  if (cell.startsWith('n:')) return `n:${Number(cell.slice(2))}`;
+  const time = /^([sh]:)(?:(.{10}) )?(\d\d):(\d\d):(\d\d)(?:\.(\d+))?$/.exec(cell);
+  if (!time) return cell;
+  const [, kind, day, hours, minutes, seconds, part = ''] = time;
+  const micros = ((Number(hours) * 60 + Number(minutes)) * 60 + Number(seconds)) * 1_000_000 + Number(part.padEnd(6, '0').slice(0, 6));
+  return `${kind}${day ? (Date.parse(`${day}T00:00:00Z`) / 86_400_000) * 8_640_000_000 + Math.round(micros / 10) : Math.round(micros / 10)}`;
+}
+/** What a cell holds for DuckDB's `text` of a value of `type`
+ *  (`data/xlsx-values.ts`, by hand, holds the module to the same). */
+function cellOf(text: string | null, type: string): string {
+  if (text === null || text === '') return '';
+  if (type === 'BOOLEAN') return `b:${text}`;
+  if (NUMBER.test(type)) {
+    const digits = text.replace(/^-/, '').replace(/^(\d+)\.(\d*?)0*$/, (_, whole: string, part: string) => `${whole}.${part}`).replace(/\.$/, '');
+    const count = digits.includes('.') ? digits.replace('.', '').replace(/^0+/, '').length : digits.replace(/0+$/, '').length;
+    return /^-?(nan|inf)$/.test(text) || (!/^(FLOAT|DOUBLE)$/.test(type) && count > 15) ? `t:${text}` : plainCell(`n:${text}`);
+  }
+  const day = /^(\d{4})-\d\d-\d\d/.exec(text)?.[0];
+  const known = !!day && day >= '1900-03-01' && !text.includes('(BC)');
+  if (type === 'DATE') return known ? `d:${text}` : `t:${text}`;
+  if (type.startsWith('TIMESTAMP')) return known ? plainCell(`s:${text.replace(/\+00$/, '').replace(/(\.\d{6})\d+$/, '$1')}`) : `t:${text}`;
+  if (type === 'TIME') return text === '24:00:00' ? `t:${text}` : plainCell(`h:${text}`);
+  return `t:${text.slice(0, 32_767).replace(/[\ud800-\udbff]$/, '')}`;
+}
+/** A workbook against the copied SQL's rows: its header, and each cell as its
+ *  XML holds it. */
+async function compareSheet(file: string, query: string, order: string): Promise<Compared> {
+  const shape = await native.runAndReadAll(`SELECT * FROM (${query}) LIMIT 0`);
+  const [names, types] = [shape.columnNames(), shape.columnTypes().map((type) => (type.alias === 'JSON' ? 'JSON' : type.toString()))];
+  const texts = (await native.runAndReadAll(`SELECT ${names.map((_, at) => `CAST(#${at + 1} AS VARCHAR)`).join(', ')} FROM (${query})`)).getRows() as (string | null)[][];
+  const want = { names, lines: texts.map((row) => row.map((text, at) => cellOf(text, types[at]!))) };
+  const [head = [], ...cells] = cellsIn(readFileSync(file));
+  const header = head.map((cell) => cell?.text ?? '');
+  if (header.map(asRead).join('\0') !== names.join('\0')) return { ok: false, detail: `its header is ${header.join(', ').slice(0, 200)}, the view's columns ${names.join(', ').slice(0, 200)}` };
+  // A row with nothing in it isn't in the file, the last ones neither.
+  const got = Array.from({ length: Math.max(cells.length, want.lines.length) }, (_, row) => names.map((_, at) => plainCell(cellSpelled(cells[row]?.[at]))));
+  return judged(got, want, order, 'rows');
+}
+
 /**
  * A saved file against the copied SQL's rows on native DuckDB. `order`:
  * `total` compares the rows in order; a column's name, the rows as a
  * multiset and that column's sequence; `none`, the multiset alone.
  */
-async function compare(file: string, format: 'csv' | 'parquet' | 'jsonl', sql: string, files: Record<string, string>, order: string): Promise<Compared> {
+type Format = 'csv' | 'xlsx' | 'parquet' | 'jsonl';
+async function compare(file: string, format: Format, sql: string, files: Record<string, string>, order: string): Promise<Compared> {
   if (format === 'jsonl') return compareLines(file, onDisk(sql, files), order);
+  if (format === 'xlsx') return compareSheet(file, onDisk(sql, files), order);
   const bytes = readFileSync(file);
   const expected = join(scratch, `expected-${++made}.${format}`);
   const query = onDisk(sql, files);
@@ -805,7 +868,7 @@ interface Ctx {
 }
 
 /** An export from `start` saved by download, compared, its entry read. */
-async function saved(ctx: Ctx, what: string, format: 'csv' | 'parquet' | 'jsonl', start: () => Promise<unknown>, files: Record<string, string>, order: string, copied?: string): Promise<{ path: string; entry: Entry } | null> {
+async function saved(ctx: Ctx, what: string, format: Format, start: () => Promise<unknown>, files: Record<string, string>, order: string, copied?: string): Promise<{ path: string; entry: Entry } | null> {
   const { page, check } = ctx;
   const count = (await exportEntries(page)).length + 1;
   const sql = copied ?? (await copySql(page));
@@ -842,7 +905,7 @@ async function shapes(ctx: Ctx): Promise<void> {
 
   // 1. Share's items, and "Copy as SQL".
   const lines = await shareLines(page);
-  check("Share's items", /^71,431 rows · about [\d.]+ MB · A spreadsheet opens it$/.test(lines.csv) && /^71,431 rows · about [\d.]+ MB$/.test(lines.parquet) && /^71,431 rows · about [\d.]+ MB · One object on each line$/.test(lines.jsonl), `CSV "${lines.csv}"; Parquet "${lines.parquet}"; JSONL "${lines.jsonl}"`);
+  check("Share's items", /^71,431 rows · about [\d.]+ MB · A spreadsheet opens it$/.test(lines.csv) && lines.xlsx === '71,431 rows · its size is measured when you export · A plain new workbook: values on one sheet' && /^71,431 rows · about [\d.]+ MB$/.test(lines.parquet) && /^71,431 rows · about [\d.]+ MB · One object on each line$/.test(lines.jsonl), `CSV "${lines.csv}"; XLSX "${lines.xlsx}"; Parquet "${lines.parquet}"; JSONL "${lines.jsonl}"`);
   await shareClose(page);
   const sql = await copySql(page, { open: true });
   const copiedRows = Number(await one(`SELECT count(*) FROM (${onDisk(sql, files)})`));
@@ -1006,12 +1069,12 @@ async function shapes(ctx: Ctx): Promise<void> {
   await nothingHeld(page, check, 'after a picked file');
   await page.evaluate(() => ((globalThis as unknown as G).__xPicker = 'cancel'));
   const offered: string[] = [];
-  for (const format of ['csv', 'parquet', 'jsonl']) {
+  for (const format of ['csv', 'xlsx', 'parquet', 'jsonl']) {
     await page.evaluate(() => ((globalThis as unknown as G).__xPickTypes = undefined));
     await command(page, `export ${format}`);
     offered.push(await until('the dialog', () => page.evaluate(() => (globalThis as unknown as G).__xPickTypes?.join() ?? ''), (types) => !!types).catch(() => 'none'));
   }
-  check("the save dialog offers each format's own ending", offered.join() === '.csv,.parquet,.jsonl', offered.join());
+  check("the save dialog offers each format's own ending", offered.join() === '.csv,.xlsx,.parquet,.jsonl', offered.join());
   const entries = (await log(page)).length;
   await command(page, 'export csv');
   // wait: fixed, nothing may be logged in this span
@@ -1043,7 +1106,7 @@ async function shapes(ctx: Ctx): Promise<void> {
   });
   check("the refusing panel: its facts, the refusal, no name, Copy as SQL", panel.facts.length === 4 && /^Not enough room in this browser's storage/.test(panel.refusal) && panel.inputs === 0 && panel.sql && panel.save === 'true', `${panel.facts.join(' | ')}; "${panel.refusal.slice(0, 90)}…"; ${panel.inputs} inputs`);
   const formats = await page.locator('#share [data-format]').allTextContents();
-  check('the switch holds the three formats', formats.join() === 'CSV,Parquet,JSONL', formats.join());
+  check('the switch holds the four formats', formats.join() === 'CSV,XLSX,Parquet,JSONL', formats.join());
   await page.click('#share [data-format=jsonl]');
   const jsonlPanel = await page.textContent('#share [data-export-panel=jsonl]');
   check("JSONL's panel: refused too, Parquet offered with its size", /one object on each line/.test(jsonlPanel ?? '') && /or switch to Parquet \(about [\d.]+ MB\)\. To take all of it as JSONL,/.test(jsonlPanel ?? ''), (jsonlPanel ?? '').slice(0, 420));
@@ -1643,6 +1706,9 @@ async function nostore(ctx: Ctx): Promise<void> {
   const built = await download(page, ctx.dir, () => command(page, 'export jsonl')).catch(() => null);
   const counted = await ended(page, count, TIMEOUT);
   check('as JSONL: built, and its values written as text counted', !!built && statSync(built.path).size > 1e6 && /^Sent "gcat-all-rows-\d{4}-\d\d-\d\d-\d{6}(?:-\d+)?\.jsonl"/.test(counted.reply) && counted.wrote.length === 1, `"${counted.reply}"; ${JSON.stringify(counted.wrote)}`);
+  // XLSX: built by its writer, held there, and handed to the download.
+  const book = await saved(ctx, 'as XLSX, no storage', 'xlsx', () => command(page, 'export xlsx'), { [name]: GCAT }, 'total');
+  if (book) check('nothing to save again', !book.entry.saveAgain, book.entry.reply);
   // ×3 with no estimate known: measured at its turn, refused past the cap.
   await failEstimates(page, () => open(page, X3));
   count = (await exportEntries(page)).length + 1;
@@ -1664,6 +1730,154 @@ async function nostore(ctx: Ctx): Promise<void> {
     check(`\`export ${format}\` refused for the cap`, /Can't export: A private window keeps no files/.test(said), said.trim().slice(0, 140));
   }
   check('no storage held', (await held(page)).duckdb === 0, '');
+}
+
+/** A view saved as a workbook. */
+async function books(ctx: Ctx): Promise<void> {
+  const { page, context, check, dir } = ctx;
+  await openSample(page);
+  await ensureLog(page);
+  const name = await g(page, (x) => x.__tychoView!.source.name);
+  const files = { [name]: GCAT };
+
+  // 1. Its module not coming: said, nothing made, and asked again at the next.
+  ctx.allow(/Failed to load resource|tycho_xlsx|NetworkError|due to access control|Load failed|Failed to fetch/);
+  await context.route('**/tycho_xlsx_bg-*.wasm', (route) => route.abort());
+  let count = (await exportEntries(page)).length + 1;
+  await command(page, 'export xlsx');
+  const unfetched = await ended(page, count, TIMEOUT);
+  check("its writer not coming fails it in words", /^Couldn't write "gcat-all-rows-[\d-]+\.xlsx": XLSX support couldn't be loaded, and it needs the network the first time it's used\. Nothing was saved\.$/.test(unfetched.reply), unfetched.reply);
+  await nothingHeld(page, check, 'after it');
+  await context.unroute('**/tycho_xlsx_bg-*.wasm');
+
+  // 2. From Share: loaded (the module held until its line is read), measured,
+  // written, each step said.
+  const steps = watch(page);
+  const loading = () => steps.lines.some((line) => /^Loading XLSX support/.test(line));
+  await context.route('**/tycho_xlsx_bg-*.wasm', async (route) => {
+    await until('the line of its loading', async () => loading(), (said) => said, STEP).catch(() => {});
+    await route.continue();
+  });
+  const first = await saved(ctx, 'XLSX from Share', 'xlsx', async () => {
+    await shareOpen(page);
+    await page.click('#share [data-share=xlsx]');
+  }, files, 'total');
+  steps.stop();
+  await context.unroute('**/tycho_xlsx_bg-*.wasm');
+  check('Tasks says XLSX support is loading while it is', loading(), steps.lines.join(' | ').slice(0, 300));
+  if (first) {
+    const infinite = Number(await one(`SELECT count(*) FROM read_parquet(${lit(GCAT)}) WHERE isinf(apogee_km)`));
+    check('what its cells couldn\'t hold, a line a column above "Save again"', first.entry.wrote.join() === `"apogee_km": ${infinite} values written as text (inf)` && !!first.entry.saveAgain, JSON.stringify(first.entry.wrote));
+    const told = await noticeNow(page);
+    check('and in the notice', new RegExp(`^Sent "gcat-all-rows-[\\d-]+\\.xlsx" to your downloads · [\\d.]+ MB\\. "apogee_km": ${infinite} values written as text \\(inf\\)\\.$`).test(told?.text ?? '') && told?.tone === 'plain', `${told?.tone}: "${told?.text}"`);
+    check('it was measured before it was written', steps.replies.some((reply) => /^Measuring /.test(reply)) || steps.lines.some((line) => /^Measuring /.test(line)), steps.replies.join(' | ').slice(0, 300));
+    // Its module in, the menu sizes the next from its first rows.
+    await shareOpen(page);
+    const sized = await until('its size in the menu', () => shareLine(page, 'xlsx'), (line) => /about/.test(line)).catch(() => shareLine(page, 'xlsx'));
+    await shareClose(page);
+    const about = Number(/about ([\d.]+) MB/.exec(sized)?.[1]) * 1e6;
+    const size = statSync(first.path).size;
+    check('its size said before the press, near the file', /^71,431 rows · about [\d.]+ MB · A plain new workbook: values on one sheet$/.test(sized) && about > size * 0.7 && about < size * 1.5, `"${sized}" for ${(size / 1e6).toFixed(1)} MB`);
+    await nothingHeld(page, check, 'a kept copy', 1);
+  }
+
+  // A size given up as its writer opens leaves no worker running: each
+  // column hidden or shown is another view to size, sent as the last one's
+  // worker starts.
+  const idle = page.workers().length;
+  let started = 0;
+  for (let round = 0; round < 8; round += 1) {
+    const worker = page.waitForEvent('worker', { timeout: STEP }).then(() => (started += 1), () => 0);
+    await page.evaluate((line) => void (globalThis as unknown as { __tychoCommand: (text: string) => number }).__tychoCommand(line), round % 2 ? 'show jcat' : 'hide jcat');
+    await worker;
+  }
+  await shareOpen(page);
+  await until('the last view sized', () => shareLine(page, 'xlsx'), (line) => /about/.test(line)).catch(() => {});
+  await shareClose(page);
+  const left = await until('the sizing workers gone', async () => page.workers().length, (n) => n <= idle, STEP).catch(() => page.workers().length);
+  check('sizes given up leave no worker running', left <= idle && started === 8, `${idle} workers before, ${started} started, ${left} after`);
+
+  // 3. Typed, its preview first; pasted alone.
+  let preview = '';
+  await saved(ctx, '`export xlsx` typed', 'xlsx', async () => {
+    await openBar(page);
+    await page.keyboard.type('export xlsx');
+    preview = await until('the preview', () => barText(page), (text) => /Saves gcat-all-rows-\[date and time\]\.xlsx/.test(text)).catch(() => barText(page));
+    await page.keyboard.press('Enter');
+  }, files, 'total');
+  check("the bar's preview", /Saves gcat-all-rows-\[date and time\]\.xlsx · 71,431 rows · about [\d.]+ MB/.test(preview), preview.trim().slice(0, 140));
+  await command(page, 'filter inclination_deg >= 90');
+  await command(page, 'sort launch_date desc');
+  await command(page, 'hide jcat, cospar');
+  await noTasks(page);
+  await saved(ctx, '`{"export": "xlsx"}` pasted, filtered, sorted, two columns hidden', 'xlsx', () => paste(page, '{"export": "xlsx"}'), files, 'launch_date');
+
+  // 4. A grouping, a period's dates, and a pivot.
+  for (const [line, what] of [
+    ['group orbit sum(mass_kg)', 'a grouped view'],
+    ['group launch_date by year count', 'a period key'],
+    ['group country across orbit_class', 'a pivot'],
+  ] as const) {
+    await command(page, 'clear all');
+    await command(page, line);
+    await noTasks(page);
+    await saved(ctx, `${what} as XLSX`, 'xlsx', () => command(page, 'export xlsx'), files, 'none');
+    await command(page, 'undo');
+    await until('back to All rows', () => views(page), (v) => v.length === 1);
+  }
+
+  // 5. Odd values, and no rows.
+  const oddFile = join(dir, 'odd-cells.parquet');
+  await native.run(`COPY (SELECT * FROM (VALUES
+      (1, NULL, 1.5::DECIMAL(10,2), 9007199254740993, '2024-03-05 12:34:56.789'::TIMESTAMP, '1776-07-04'::DATE, 'nan'::DOUBLE, ['x', NULL]),
+      (2, '', -2::DECIMAL(10,2), 42, '2024-03-05 00:00:00.000001'::TIMESTAMP, '2024-03-05'::DATE, 0.1::DOUBLE, []),
+      (3, '=1+1', NULL, -7, NULL, 'infinity'::DATE, '-inf'::DOUBLE, NULL),
+      (4, '  two' || chr(10) || 'lines & <b> _x0041_ 👍  ', 0.1::DECIMAL(10,2), 100000000000000000, '1899-01-01 06:00:00'::TIMESTAMP, '9999-12-31'::DATE, 1e300::DOUBLE, ['a, b']),
+      (5, repeat('👍', 20000), NULL, NULL, NULL, NULL, NULL, NULL)
+    ) AS t(id, note, amount, tracking_id, seen, founded, ratio, tags)) TO ${lit(oddFile)} (FORMAT parquet)`);
+  await open(page, oddFile);
+  await ensureLog(page);
+  const oddName = await g(page, (x) => x.__tychoView!.source.name);
+  const oddSaved = await saved(ctx, 'odd values as XLSX', 'xlsx', () => command(page, 'export xlsx'), { [oddName]: oddFile }, 'total');
+  if (oddSaved) {
+    const wrote = [
+      '"note": 1 text cut to 32,767 characters, the most a cell holds; 1 empty text left as nothing, which a cell can\'t tell apart',
+      '"tracking_id": 1 number of more than 15 digits written as text',
+      '"seen": 1 date before March 1900 written as text; 1 time finer than the millisecond a sheet shows',
+      '"founded": 1 date before March 1900 written as text; 1 date past 9999 or infinite written as text',
+      '"ratio": 2 values written as text (nan, -inf)',
+    ];
+    check('a line a column, the cut text first (Excel 15)', oddSaved.entry.wrote.join('\n') === wrote.join('\n'), JSON.stringify(oddSaved.entry.wrote));
+    const told = await noticeNow(page);
+    check('the notice says the loss, and where the rest is', (told?.text ?? '').endsWith('. 1 text in "note" was cut to the 32,767 characters a cell holds, and 4 columns have values written as text: the log has them.'), told?.text ?? 'none');
+  }
+  await command(page, 'filter id > 100');
+  await noTasks(page);
+  await saved(ctx, 'a view with no rows as XLSX', 'xlsx', () => command(page, 'export xlsx'), { [oddName]: oddFile }, 'total');
+
+  // 6. More rows than a sheet holds: said in Share, its panel, and the bar;
+  // filtered to fit, saved; and one stopped as it's written.
+  await open(page, X3);
+  await ensureLog(page);
+  const many = await shareLines(page);
+  check('more rows than a sheet holds: said before the press (Excel 14)', many.xlsx === '4,702,569 rows, more than the 1,048,575 a sheet holds. See the ways around it.', many.xlsx);
+  await page.click('#share [data-share=xlsx]');
+  const panel = (await page.textContent('#share [data-export-refusal]').catch(() => '')) ?? '';
+  check('its panel offers the smallest format that fits', /^Too many rows for a sheet/.test(panel) && /Filter the view, or switch to Parquet \(about [\d.]+ MB\)\./.test(panel), panel);
+  await shareClose(page);
+  const refused = await command(page, 'export xlsx');
+  check('`export xlsx` refused in the bar', refused.includes("Can't export: 4,702,569 rows, more than the 1,048,575 a sheet holds."), refused.trim().slice(0, 140));
+  await command(page, 'filter H < 16');
+  await noTasks(page, LONG);
+  count = (await exportEntries(page)).length + 1;
+  await command(page, 'export xlsx');
+  const task = await until('its rows being written', () => exportTasks(page), (tasks) => tasks.some((task) => (task.progress?.done ?? 0) > 0), TIMEOUT).catch(() => []);
+  check('its bytes in its bar as they are written', task.length === 1, task[0]?.reads ?? 'no bar');
+  if (task[0]) await stopTask(page, task[0].id);
+  const stopped = await ended(page, count, TIMEOUT);
+  check('stopped as it is written', stopped.reply === 'Stopped. Nothing was saved.', stopped.reply);
+  await noTasks(page, TIMEOUT);
+  await nothingHeld(page, check, 'after the Stop');
 }
 
 async function phone(ctx: Ctx): Promise<void> {
@@ -2094,6 +2308,7 @@ const RUNS: Record<string, { run: (ctx: Ctx) => Promise<void>; noStorage?: boole
   long: { run: long, needs: X3 },
   nostore: { run: nostore, noStorage: true, needs: X3 },
   phone: { run: phone },
+  books: { run: books, needs: X3 },
   ends: { run: ends },
   stops: { run: stops, needs: X3 },
   correct: { run: correct, needs: FIXTURE },
@@ -2108,7 +2323,11 @@ for (const browser of BROWSERS) {
     const spec = RUNS[scenario];
     if (!spec) throw new Error(`no scenario ${scenario}`);
     const outcomes: Outcome[] = [];
-    const check: Check = (what, ok, detail) => outcomes.push({ what, ok, detail });
+    // Each as it's judged, so a run that waits says after what.
+    const check: Check = (what, ok, detail) => {
+      outcomes.push({ what, ok, detail });
+      console.log(`${browser.padEnd(9)}${scenario.padEnd(8)}${ok ? 'ok  ' : 'FAIL'}  ${what}${detail ? `: ${detail}` : ''}`);
+    };
     if (spec.needs && !existsSync(spec.needs)) {
       check('its file', false, `${basename(spec.needs)} is missing: just tycho ${spec.needs === NESTED ? 'nested-files nested-' : spec.needs === FIXTURE ? 'drop-files fixtures/asteroids.csv' : 'drop-files x3.parquet'}`);
     } else {
@@ -2140,10 +2359,7 @@ for (const browser of BROWSERS) {
       for (const error of errors) if (!allowed.some((pattern) => pattern.test(error))) check('no console error', false, error.slice(0, 200));
       check('no request left the origin', away.length === 0, away.slice(0, 3).join(', '));
     }
-    for (const outcome of outcomes) {
-      if (!outcome.ok) failures += 1;
-      console.log(`${browser.padEnd(9)}${scenario.padEnd(8)}${outcome.ok ? 'ok  ' : 'FAIL'}  ${outcome.what}${outcome.detail ? `: ${outcome.detail}` : ''}`);
-    }
+    failures += outcomes.filter((outcome) => !outcome.ok).length;
   }
 }
 console.log(`\nLeft on disk (${left.length}), each a directory this run made (profiles, downloads, test files); remove them when done:\n${left.map((dir) => `  ${dir}`).join('\n')}`);

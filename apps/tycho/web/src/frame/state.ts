@@ -1107,8 +1107,8 @@ export interface ExportItem {
   name: string;
   /** "29,118 rows · about 8 MB · A spreadsheet opens it". */
   line: string;
-  /** Why it can't be saved now: no room, or over a private window's cap,
-   *  as the bar refuses it. */
+  /** Why it can't be saved now: no room, over a private window's cap, or
+   *  more than a sheet holds, as the bar refuses it. */
   refused: string | null;
   /** The panel's facts: the rows, the columns, the values, the size. */
   facts: string[];
@@ -1128,6 +1128,7 @@ export interface ExportRefusal {
 export interface ExportView {
   /** Null with no file open. */
   csv: ExportItem | null;
+  xlsx: ExportItem | null;
   parquet: ExportItem | null;
   jsonl: ExportItem | null;
   /** Why nothing can be saved now (DuckDB restarting). */
@@ -1364,7 +1365,7 @@ export const INITIAL: FrameState = {
   totals: null,
   rowHeight: 30,
   readout: null,
-  export: { csv: null, parquet: null, jsonl: null, refused: null, writing: [], asking: null, news: null },
+  export: { csv: null, xlsx: null, parquet: null, jsonl: null, refused: null, writing: [], asking: null, news: null },
   rowsAsk: null,
   trust: {
     title: 'Connections',

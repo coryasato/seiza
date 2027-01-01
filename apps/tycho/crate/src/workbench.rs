@@ -634,29 +634,41 @@ impl Loading {
     }
 }
 
+/// A sheet's editor with what it was built of (`Workbench::sheet_editor`).
+struct SheetEditor {
+    reading: crate::xlsx::Reading,
+    columns: Vec<seiza_duckdb::sql::ColumnInfo>,
+    views: usize,
+    took: Option<u32>,
+    editor: Rc<crate::xlsx::Editor>,
+}
+
+/// Each of `columns`' type as it's shown, by name: an editor's badges, looked
+/// up for every column each render.
+fn type_names(
+    columns: &[seiza_duckdb::sql::ColumnInfo],
+) -> std::collections::HashMap<&str, &'static str> {
+    (columns.iter())
+        .map(|info| (&*info.name, crate::table::type_name(info)))
+        .collect()
+}
+
 /// What `read` is checked against of a CSV's reading; none for a JSON
 /// Lines file, which `read` refuses by its kind.
 fn read_facts(load: &CsvLoad) -> Option<crate::command::plan::ReadFacts> {
     use crate::command::plan::{ReadFacts, SheetFacts};
-    use crate::read::ColumnRead;
 
     let stopped = matches!(load.state, IngestState::Stopped(_));
     let (sniffed, sheet) = match &load.reading {
         LoadReading::Csv { reading, .. } => (reading.sniffed.clone(), None),
         LoadReading::Sheet { reading } => {
-            let held = |name: &String| {
-                Some((
-                    reading.held(name, ColumnRead::Numbers)?,
-                    reading.held(name, ColumnRead::Dates)?,
-                ))
-            };
             let sheet = SheetFacts {
                 name: reading.sheet.clone(),
                 sheets: reading.sheets.clone(),
                 header: reading.header,
                 heads: reading.heads.iter().map(|(row, _)| *row).collect(),
                 last: reading.totals.as_ref().map(|totals| totals.last),
-                held: reading.columns.iter().map(|c| held(&c.name)).collect(),
+                held: reading.held(),
             };
             (reading.infos(), Some(sheet))
         }
@@ -1334,6 +1346,9 @@ pub struct Workbench {
     /// What completion last read (`crate::frame::set_catalog`), and
     /// whether it has.
     shown_catalog: Option<Option<Catalog>>,
+    /// The open sheet's editor as last built, and what of
+    /// (`Workbench::sheet_editor`).
+    sheet_editor: std::cell::RefCell<Option<SheetEditor>>,
     /// The open file's columns as the last context copied of it listed
     /// them: what a column written as its number names while they stand
     /// (`Catalog::numbered`). Let go with the file.
@@ -1535,6 +1550,7 @@ impl Workbench {
             holding: holding::Holding::default(),
             drawn: Vec::new(),
             shown_catalog: None,
+            sheet_editor: std::cell::RefCell::new(None),
             context_columns: None,
             context_written: None,
             catalog_lines: 0,
@@ -3550,6 +3566,43 @@ impl Workbench {
         (job.over() && !asked && !down).then(|| name.to_owned())
     }
 
+    /// What "Read it differently…" draws for the sheet read as `reading`,
+    /// its columns' types `columns`: built again only when one of these
+    /// changed. The frame asks each render, and a sheet has up to 16,384
+    /// columns with a few lines of words each.
+    fn sheet_editor(
+        &self,
+        reading: &crate::xlsx::Reading,
+        columns: &[seiza_duckdb::sql::ColumnInfo],
+        views: usize,
+        took: Option<u32>,
+    ) -> Rc<crate::xlsx::Editor> {
+        let mut kept = self.sheet_editor.borrow_mut();
+        if let Some(kept) = &*kept
+            && (kept.views, kept.took) == (views, took)
+            && kept.reading == *reading
+            && kept.columns == columns
+        {
+            return kept.editor.clone();
+        }
+        let mut editor = reading.editor(views, took);
+        let kinds = type_names(columns);
+        for column in &mut editor.columns {
+            if let Some(kind) = kinds.get(&*column.name) {
+                column.kind = kind;
+            }
+        }
+        let editor = Rc::new(editor);
+        *kept = Some(SheetEditor {
+            reading: reading.clone(),
+            columns: columns.to_vec(),
+            views,
+            took,
+            editor: editor.clone(),
+        });
+        editor
+    }
+
     /// What the page's frame shows ([`crate::frame`]).
     fn frame_view(&self, cx: &App) -> FrameView {
         let engine = cx.try_global::<EngineStatus>().cloned().unwrap_or_default();
@@ -3620,15 +3673,7 @@ impl Workbench {
                         let took = load
                             .finished_at
                             .map(|finished| (finished - load.started_at).max(0.0) as u32);
-                        let mut editor = reading.editor(views, took);
-                        for column in &mut editor.columns {
-                            if let Some(info) =
-                                summary.columns.iter().find(|info| info.name == column.name)
-                            {
-                                column.kind = crate::table::type_name(info);
-                            }
-                        }
-                        Some(editor)
+                        Some(self.sheet_editor(reading, &summary.columns, views, took))
                     }
                     _ => None,
                 }),
@@ -3643,11 +3688,10 @@ impl Workbench {
                         );
                         // Each column's badge is the file's, never the shown
                         // view's (a grouping's columns are its own).
+                        let kinds = type_names(&summary.columns);
                         for column in &mut editor.columns {
-                            if let Some(info) =
-                                summary.columns.iter().find(|info| info.name == column.name)
-                            {
-                                column.kind = crate::table::type_name(info);
+                            if let Some(kind) = kinds.get(&*column.name) {
+                                column.kind = kind;
                             }
                         }
                         editor

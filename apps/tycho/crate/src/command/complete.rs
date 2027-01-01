@@ -2607,7 +2607,7 @@ mod tests {
         catalog.export.rows = Some(12);
         let formats = complete("export ", 7, Some(&catalog));
         assert_eq!(formats.part, Part::Value);
-        assert_eq!(labels(&formats), ["csv", "parquet", "jsonl"]);
+        assert_eq!(labels(&formats), ["csv", "xlsx", "parquet", "jsonl"]);
         assert_eq!(
             formats.items[0].detail,
             "Saves quakes-all-rows.csv · 12 rows"
@@ -2631,7 +2631,7 @@ mod tests {
         );
         // With no file: the format's words.
         assert_eq!(
-            complete("export ", 7, None).items[1].detail,
+            complete("export ", 7, None).items[2].detail,
             "Save the view as a Parquet file"
         );
     }

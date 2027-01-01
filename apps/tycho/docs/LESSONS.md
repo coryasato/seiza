@@ -2985,6 +2985,21 @@ Results: no results note (Tycho records no measurements); the full sheet's secon
 
 Results: no results note (Tycho records no measurements).
 
+## Excel files, part E: the export (M46)
+
+### The first session: the writer in the export's machine (2026-12-31)
+
+**Surprises:**
+- **The engine's loop already had the seam a stream needs.** DuckDB-Wasm answers a fetch with null when no batch is ready, and the engine asks again at once. So a plugin that hands a batch to another worker and answers null in its place streams a query through the page with no change to the engine's core. The plan had allowed for one.
+- **Faster, and what it would have cost was somewhere else.** The batches won on every figure asked for. What nobody had asked was who waits while they're read: a stream reads its tables for a minute where the CSV's `COPY` took four seconds, and a view closed meanwhile would have held back every page of the table until the workbook was done, by the lanes' own rule. Found by reading that rule against the longer query, not by any figure.
+- **A crate built for speed made a library decided for its size a third larger.** The trial's writer was built for size, the app's module for speed since it only read. Together they came to 462 KiB for the 329 decided, and nothing failed: the module has no gate. The build's printed size was the only sign.
+- **The export check had been waiting, not working.** One scenario took 352 s. Two helpers waited on things already gone: the command bar's text after the bar closed (Playwright waits 30 s for it), and a menu's Escape sent before the menu had focus. The new scenario runs in 26 s. A check that prints only at its end hides where it waits; this one prints as it goes now.
+- **What a dropped future leaves running is whatever had not answered yet.** Every writer Rust held was ended with its holder; the one still opening had no holder. The reading's open had met the same thing a part earlier and had a guard for it, in its own module, where the writer's author didn't look. It is one guard for both now (`sources::GiveUp::on_drop`). Fixed delays never caught it in a browser; sending the next command as the worker starts did, each time.
+- **Totals hid a swap.** Two days counted under each other's names left every sum right, and only a mutant showed it. Where two counts trade, each needs a value alone.
+- **A time read back from a sheet is off by a microsecond at most, and that is the cell's.** A day's number as a double has 0.6 µs between two values today. The first comparison to the microsecond failed on a value that was right.
+
+Results: no results note (Tycho records no measurements); the batches' figures beside the CSV's are in `docs/DECISIONS.md`, "Scope", 2026-12-31.
+
 ## The mutants' cost, cut (2026-12-31)
 
 **Surprises:**

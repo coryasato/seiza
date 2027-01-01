@@ -29,6 +29,7 @@
 //   (0.9 to 1.15, over 100 kB), and the one measured from the rows a table
 //   holds, as a remote file's is (0.9 to 1.6 for any size over 2 kB: never
 //   much under, since it decides the room), or none where a value was cut;
+// - the rows a workbook is written of (`sheet`), row for row, as text;
 // - what a row holds in memory (`export/width.rs`), its query run over every
 //   type: a count of the rows sampled and no NULL, and of the embeddings,
 //   the bytes and the lists' values counted by hand (a few values' too, a
@@ -216,6 +217,8 @@ interface Case {
   setup: string[];
   copy: Record<'csv' | 'parquet' | 'jsonl', string>;
   rows: string;
+  /** The rows a workbook is written of. */
+  sheet: string;
   labels: string[];
   types: string[];
   as_sql: string;
@@ -380,6 +383,13 @@ for (const [at, c] of cases.entries()) {
     const most = Number(await one(`SELECT max(row_group_num_rows) FROM parquet_metadata(${literal(cut)})`));
     // Under a vector more, where a filter leaves its vectors part full.
     if (most >= 2 * 2048) fail(`${c.case}: its row groups asked for 2,048 rows hold ${most}`);
+  }
+
+  // The rows a workbook is written of, before its module has them
+  // (`xlsx-write-check.ts` holds what it makes of a value).
+  {
+    const [left, right] = await differ(asText(`SELECT * EXCLUDE (i) FROM ${expected} ORDER BY i`, n), asText(c.sheet, n));
+    if (left || right) fail(`${c.case}: a workbook's rows differ from the view's (${left} only in the view, ${right} only in the workbook)`);
   }
 
   // The JSONL file.

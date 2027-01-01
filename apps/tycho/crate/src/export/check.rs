@@ -18,7 +18,11 @@
 //!   the rows a table holds (`page`, those rows as a page holds them, read by
 //!   the script and given back to `print_held_estimates`).
 //!
-//! `print_line_checks` writes the `COPY` of one value of a type at a time
+//! - the rows a workbook is written of (`sheet`) against `rows`, row for row.
+//!
+//! `print_sheet_checks` writes what leaves DuckDB for a workbook of one value
+//! at a time (`TYCHO_EXPORT_VALUES`), which `data/xlsx-write-check.ts` hands to
+//! the module itself. `print_line_checks` writes the `COPY` of one value of a type at a time
 //! (`TYCHO_EXPORT_VALUES`), for the types no file here holds.
 //!
 //! The source files' columns come from the script (`TYCHO_EXPORT_FILES`,
@@ -34,7 +38,7 @@ use seiza_duckdb::sql::{ColumnInfo, keep_case, quote_identifier, string_literal}
 
 use super::{
     Column, FileRead, Format, SAMPLE_ROWS, Target, ZEROS_NOTE, as_sql, columns, copy_sql,
-    csv_sample_sql, footer_sql, header_bytes, jsonl, rows_sql, texts, width,
+    csv_sample_sql, footer_sql, header_bytes, jsonl, rows_sql, texts, width, xlsx,
 };
 use crate::chunked::Unzipped;
 use crate::csv::Dialect;
@@ -778,6 +782,26 @@ fn print_line_checks() {
     println!("{}", json!({ "cases": values.len() }));
 }
 
+/// The rows a workbook of each value is written of, and its column's kind.
+#[test]
+#[ignore = "printed for `just tycho xlsx-write-check`"]
+fn print_sheet_checks() {
+    let values: Vec<(String, String)> = serde_json::from_str(
+        &std::fs::read_to_string(std::env::var("TYCHO_EXPORT_VALUES").unwrap()).unwrap(),
+    )
+    .unwrap();
+    for (value, data_type) in &values {
+        let columns = [Column {
+            sql: "v".into(),
+            label: "v".into(),
+            data_type: data_type.clone(),
+        }];
+        let sql = xlsx::rows_sql(&format!("SELECT {value} AS v"), &columns);
+        println!("{}", json!({ "sql": sql, "kinds": xlsx::kinds(&columns) }));
+    }
+    println!("{}", json!({ "cases": values.len() }));
+}
+
 /// The columns a sort's rows are measured by.
 fn varying(columns: &[Column]) -> Vec<Column> {
     let varying = columns.iter().filter(|column| width::varies(column));
@@ -884,6 +908,7 @@ fn print_export_checks() {
                 "setup": setup,
                 "copy": copies,
                 "rows": rows_sql(&whole, &columns),
+                "sheet": xlsx::rows_sql(&whole, &columns),
                 "labels": columns.iter().map(|c| &c.label).collect::<Vec<_>>(),
                 "types": columns.iter().map(|c| &c.data_type).collect::<Vec<_>>(),
                 "as_sql": as_sql(&case.view, &file_columns(case, file), &read).unwrap(),

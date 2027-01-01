@@ -873,9 +873,10 @@ pub struct FileView {
     /// beside its name, and its list (Excel 7, 17, and 18).
     pub sheet: Option<SheetView>,
     /// What "Read it differently…" draws for a workbook's sheet
-    /// (`crate::xlsx::Reading::editor`); none for any other file.
+    /// (`crate::xlsx::Reading::editor`); none for any other file. Shared,
+    /// compared by pointer while it's unchanged.
     #[serde(rename = "sheetEditor")]
-    pub sheet_editor: Option<crate::xlsx::Editor>,
+    pub sheet_editor: Option<std::rc::Rc<crate::xlsx::Editor>>,
 }
 
 /// The open workbook's sheets, as the control beside the file's name draws

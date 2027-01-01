@@ -13,7 +13,10 @@
 //! writes, DuckDB's request in flight, the stored files' names on the
 //! page, the bytes read out of DuckDB's memory).
 //!
-//! - **The press** (`export csv`, `parquet`, or `jsonl`, and Share's items, one
+//! - **An XLSX file is no `COPY`** (`crate::export::xlsx`): what writes it is
+//!   fetched at its turn, opens the stored file in a worker of its own, and is
+//!   handed the rows of one query, batch by batch, by DuckDB's worker.
+//! - **The press** (`export csv`, `xlsx`, `parquet`, or `jsonl`, and Share's items, one
 //!   path): the storage read if it isn't yet (the route), then the machine
 //!   pressed: the save dialog where the browser has one, then its entry
 //!   and its task, which waits its turn behind its view's build and any
@@ -25,7 +28,8 @@
 //! - **The estimates** of the shown view (each item's line, the bar's
 //!   preview, the room) are read whenever what they'd write changed, kept
 //!   only for the key they were read for (`machine::Estimating`): a CSV's
-//!   from its first rows' text, a JSONL file's from their lines, a Parquet
+//!   from its first rows' text, a JSONL file's from their lines, an XLSX
+//!   file's from a workbook of them where what writes one is in, a Parquet
 //!   file's from the source's footer,
 //!   never more than a page of rows; and the storage's room from the page.
 
@@ -46,6 +50,7 @@ use crate::export::machine::{
     Machine, Name, Pick, Press, Sample, Save, Stage, Stored,
 };
 use crate::export::texts::Texts;
+use crate::export::xlsx;
 use crate::export::{self, Dated, Estimate, ExportView, Format, Said, Storage, Target};
 use crate::log::{Origin, Reply};
 use crate::task::{Kind, Progress, TaskId};
@@ -130,6 +135,11 @@ struct Run {
     /// What one of them holds, as it was admitted by or measured with its
     /// size at its turn.
     row: Option<crate::peak::Row>,
+    /// Its sheet's XML, as its size was told: a workbook's alone.
+    sheet: Option<u64>,
+    /// What writes it, a workbook's alone, from its file's open until
+    /// DuckDB's part is over.
+    writer: Option<Rc<xlsx::Writer>>,
     /// A Parquet file's row groups' rows, where its rows are too wide for
     /// DuckDB's own (`peak::Group::cut`): of the peak it's admitted by.
     row_group: Option<u64>,
@@ -232,12 +242,14 @@ struct Gate {
     /// Whether the shown table holds a page: a remote file's estimate
     /// waits for one ([`Workbench::estimate_reads`]).
     held: bool,
+    /// Whether what writes an XLSX file is in: its size is told once it is.
+    xlsx: bool,
 }
 
 /// What the estimates are of, and what an export writes: the view, the
 /// relation of its rows, the columns written, and its rows; and, of a
 /// remote file, whether the table holds rows to sample, so the CSV's
-/// figure is read once it does.
+/// figure is read once it does; and whether an XLSX file's size can be told.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Key {
     view: ViewId,
@@ -245,6 +257,7 @@ pub(super) struct Key {
     columns: Vec<export::Column>,
     rows: u64,
     held: bool,
+    xlsx: bool,
 }
 
 /// An export measuring its size at its turn.
@@ -278,7 +291,7 @@ type Sending = (Rc<Cell<Option<seiza_duckdb::RequestId>>>, Rc<Cell<bool>>);
 pub(super) const STOP_IT: &str = "An export is being written. Stop it?";
 
 impl Workbench {
-    /// `export csv`, `export parquet`, or `export jsonl`, checked (`Plan::export`), command
+    /// `export csv`, `xlsx`, `parquet`, or `jsonl`, checked (`Plan::export`), command
     /// `ask`'s: the storage read if it isn't yet (which says the route),
     /// then the export pressed.
     #[expect(clippy::too_many_arguments, reason = "an export's every part")]
@@ -309,6 +322,8 @@ impl Workbench {
             counted: Cell::new(false),
             rows: None,
             row: None,
+            sheet: None,
+            writer: None,
             row_group: None,
             reads: false,
             request: Rc::new(Cell::new(None)),
@@ -433,6 +448,10 @@ impl Workbench {
             Effect::Pick => self.pick_export(id, cx),
             Effect::Queue => self.queue_export(id, cx),
             Effect::Admit => self.admit_export(id, cx),
+            Effect::Load => {
+                let loaded = xlsx::support();
+                self.export_answer(id, loaded, |_, loaded, _| Event::Loaded(loaded), cx);
+            }
             Effect::Measure => self.measure_export(id, cx),
             Effect::Reserve(estimate) => self.reserve_export(id, estimate, cx),
             Effect::Count => self.count_export(id, cx),
@@ -442,6 +461,9 @@ impl Workbench {
                     let failed = Failure::Error("the stored file is gone".into());
                     return self.export_event(id, Event::Registered(Err(failed)), cx);
                 };
+                if self.writes_xlsx(id) {
+                    return self.open_xlsx(id, path, cx);
+                }
                 let engine = cx.global::<seiza_duckdb::Engine>().clone();
                 let registered = crate::sources::register_writable(&engine, &db, &path);
                 self.export_answer(
@@ -453,8 +475,13 @@ impl Workbench {
                     cx,
                 );
             }
+            Effect::Copy(name) if self.writes_xlsx(id) => self.write_xlsx(id, name, cx),
             Effect::Copy(name) => self.copy_export(id, name, cx),
             Effect::Watch(stored) => self.watch_export(id, stored, cx),
+            // Its bytes came with what it was written to.
+            Effect::ReadOut(_) if self.writes_xlsx(id) => {
+                self.export_event(id, Event::ReadOut(Ok(())), cx);
+            }
             Effect::ReadOut(built) => {
                 let Some(db) = self.duckdb_name(id, Name::Built(built)) else {
                     return;
@@ -475,6 +502,14 @@ impl Workbench {
                     },
                     cx,
                 );
+            }
+            Effect::Release(_) if self.writes_xlsx(id) => {
+                if let Some(run) = self.exports.runs.get_mut(&id)
+                    && let Some(writer) = run.writer.take()
+                {
+                    writer.end();
+                }
+                self.export_event(id, Event::Released(Ok(())), cx);
             }
             Effect::Release(name) => {
                 let Some(db) = self.duckdb_name(id, name) else {
@@ -497,6 +532,10 @@ impl Workbench {
                     run.canceled.set(true);
                     if let Some(request) = run.request.take() {
                         cx.global::<seiza_duckdb::Engine>().cancel(request);
+                    }
+                    // Its rows wait for it, and it for them.
+                    if let Some(writer) = &run.writer {
+                        writer.end();
                     }
                 }
             }
@@ -845,12 +884,15 @@ impl Workbench {
         let known = self.exports.estimating.known(&key);
         let estimate = known.and_then(|estimates| estimates.of(run.format));
         run.row = known.and_then(|estimates| estimates.row);
+        run.sheet = known.and_then(|estimates| estimates.sheet);
+        let holds_rows = export::fits(run.format, Some(key.rows), key.columns.len(), None, None);
         let holds = run.format == Format::Jsonl && Texts::holding(&key.columns);
         run.rows = Some(key);
         run.reads = reads;
         Ok(Admission {
             estimate,
             room: storage,
+            holds: holds_rows,
             count: machine::Count::of(holds, fetches),
             emptied: self.emptied_lines(view),
         })
@@ -892,6 +934,7 @@ impl Workbench {
             let _ = this.update(cx, |this, cx| {
                 if let Some(run) = this.exports.runs.get_mut(&id) {
                     run.row = estimates.row;
+                    run.sheet = estimates.sheet;
                 }
                 match estimates.of(format) {
                     Some(estimate) => this.export_event(id, Event::Measured(Ok(estimate)), cx),
@@ -1074,6 +1117,113 @@ impl Workbench {
         .detach();
     }
 
+    /// Whether export `id` writes an XLSX file.
+    fn writes_xlsx(&self, id: ExportId) -> bool {
+        (self.exports.runs.get(&id)).is_some_and(|run| run.format == Format::Xlsx)
+    }
+
+    /// What writes export `id`'s workbook opens its stored file, at `path`.
+    fn open_xlsx(&mut self, id: ExportId, path: String, cx: &mut Context<Self>) {
+        let Some(run) = self.exports.runs.get(&id) else {
+            return;
+        };
+        let columns = (run.rows.as_ref()).map_or_else(Vec::new, |key| key.columns.clone());
+        let large = xlsx::large(run.sheet.unwrap_or_default());
+        let opened = async move { xlsx::Writer::open(Some(&path), &columns, large, false).await };
+        self.export_answer(
+            id,
+            opened,
+            move |this, opened, cx| {
+                Event::Registered(match opened {
+                    Ok(writer) => {
+                        if let Some(run) = this.exports.runs.get_mut(&id) {
+                            run.writer = Some(Rc::new(writer));
+                        }
+                        Ok(())
+                    }
+                    Err(_) if this.engine_went_down(cx) => Err(Failure::Down),
+                    Err(why) => Err(Failure::Error(why)),
+                })
+            },
+            cx,
+        );
+    }
+
+    /// Its rows as they stood at its turn, handed to what writes its workbook
+    /// as DuckDB makes them, in the engine's background lane; held in memory
+    /// where the window has no storage, its writer opened here. What its cells
+    /// couldn't hold is told before it's said written.
+    fn write_xlsx(&mut self, id: ExportId, name: Name, cx: &mut Context<Self>) {
+        let Some(run) = self.exports.runs.get(&id) else {
+            return;
+        };
+        let Some(Key { whole, columns, .. }) = &run.rows else {
+            let failed = Failure::Error("the view's rows aren't ready".into());
+            return self.export_event(id, Event::Copied(Err(failed)), cx);
+        };
+        if let Name::Built(_) = name {
+            crate::targets::gate("build");
+        }
+        let (sql, columns) = (xlsx::rows_sql(whole, columns), columns.clone());
+        let large = xlsx::large(run.sheet.unwrap_or_default());
+        let (request, canceled) = (run.request.clone(), run.canceled.clone());
+        let (writer, reads) = (run.writer.clone(), run.reads);
+        let engine = cx.global::<seiza_duckdb::Engine>().clone();
+        self.fetching.exported |= reads;
+        cx.spawn(async move |this, cx| {
+            let writer = match writer {
+                Some(writer) => Ok(writer),
+                None => xlsx::Writer::open(None, &columns, large, false)
+                    .await
+                    .map(Rc::new),
+            };
+            let written = match writer {
+                Ok(_) if canceled.get() => {
+                    Err(Unwritten::Engine(seiza_duckdb::EngineError::Cancelled))
+                }
+                Ok(writer) => {
+                    let _ = this.update(cx, |this, _| {
+                        if let Some(run) = this.exports.runs.get_mut(&id) {
+                            run.writer = Some(writer.clone());
+                        }
+                    });
+                    write_rows(&engine, &writer, &sql, &request).await
+                }
+                Err(why) => Err(Unwritten::Writer(why)),
+            };
+            request.set(None);
+            let _ = this.update(cx, |this, cx| {
+                if let Some(run) = this.exports.runs.get_mut(&id) {
+                    run.watching = None;
+                }
+                let failure = match written {
+                    Ok(written) => {
+                        let told = match xlsx::read(&written.held, &columns) {
+                            Some(cells) if cells.is_empty() => Texts::None,
+                            Some(cells) => Texts::Cells(cells),
+                            None => Texts::Uncounted,
+                        };
+                        if let Some(run) = this.exports.runs.get_mut(&id) {
+                            run.bytes = written.bytes;
+                        }
+                        this.export_event(id, Event::Told(told), cx);
+                        this.export_event(id, Event::Wrote(written.size), cx);
+                        return this.export_event(id, Event::Copied(Ok(())), cx);
+                    }
+                    Err(Unwritten::Engine(error)) => this.engine_failure(error, cx),
+                    Err(Unwritten::Writer(_)) if this.engine_went_down(cx) => Failure::Down,
+                    Err(Unwritten::Writer(why)) => Failure::Error(why),
+                };
+                let failed = |failure| Event::Copied(Err(failure));
+                match failure {
+                    Failure::Error(why) => this.export_failed(id, reads, why, failed, cx),
+                    failure => this.export_event(id, failed(failure), cx),
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Reads its stored file's bytes through the page's handle every
     /// [`PROGRESS_EVERY`] while it copies.
     fn watch_export(&mut self, id: ExportId, stored: Stored, cx: &mut Context<Self>) {
@@ -1153,7 +1303,10 @@ impl Workbench {
                         now,
                     );
                 }
-                Said::Measuring { .. } | Said::Counting { .. } | Said::Saving { .. } => {
+                Said::Loading { .. }
+                | Said::Measuring { .. }
+                | Said::Counting { .. }
+                | Said::Saving { .. } => {
                     self.tasks.set_progress(task, None, said.task_line(), now);
                 }
                 _ => {}
@@ -1348,7 +1501,18 @@ impl Workbench {
             columns,
             rows: table.rows(),
             held,
+            xlsx: self.sizes_xlsx(view, cx),
         })
+    }
+
+    /// Whether an XLSX file of view `view` is sized before its export: what
+    /// writes one is in, its file loaded, and its first rows read for nothing.
+    fn sizes_xlsx(&self, view: ViewId, cx: &App) -> bool {
+        let loading = matches!(
+            &self.load,
+            Load::Open { csv: Some(load), .. } if load.state == super::IngestState::Loading
+        );
+        self.trust.xlsx_in() && !loading && !self.reads_remote(view, cx)
     }
 
     /// Whether view `view`'s rows are a remote file's own, its CSV
@@ -1394,7 +1558,13 @@ impl Workbench {
         let footer = self
             .view_parts(view)
             .is_some_and(|(_, controller)| controller.of().is_none());
-        let holding = key.held && !(run.format == Format::Jsonl && self.held_cut(view, cx));
+        let holding = key.held
+            && match run.format {
+                // A workbook is sized by its writer, never from rows held.
+                Format::Xlsx => false,
+                Format::Jsonl => !self.held_cut(view, cx),
+                Format::Csv | Format::Parquet => true,
+            };
         let counted = machine::reads_first(
             run.format,
             self.reads_remote(view, cx),
@@ -1591,6 +1761,7 @@ impl Workbench {
             rows,
             file: self.file_open(),
             held: table.read(cx).delegate().holds_rows(),
+            xlsx: self.sizes_xlsx(view, cx),
         };
         if self.exports.gate.as_ref() == Some(&gate) {
             return;
@@ -1704,8 +1875,13 @@ impl Workbench {
             .map(|(page, places)| (&**page, places.clone()))
             .collect();
         let lines = export::jsonl::held(&of_pages, &placed(controller));
-        // Rows held that can't size a JSONL file are none to measure it by.
-        let holding = !pages.is_empty() && !(measuring == Some(Format::Jsonl) && lines.is_none());
+        // Rows held that can't size a file are none to measure it by.
+        let holding = !pages.is_empty()
+            && match measuring {
+                Some(Format::Jsonl) => lines.is_some(),
+                Some(Format::Xlsx) => false,
+                None | Some(Format::Csv | Format::Parquet) => true,
+            };
         let first = match Sample::of(remote, holding, reads) {
             Sample::Held => {
                 let shown = export::shown(controller);
@@ -1719,7 +1895,7 @@ impl Workbench {
         let across: Vec<RangeRows> = if remote
             || own
             || !matches!(first, Sampled::Read(_))
-            || measuring == Some(Format::Csv)
+            || matches!(measuring, Some(Format::Csv | Format::Xlsx))
         {
             Vec::new()
         } else {
@@ -1731,6 +1907,7 @@ impl Workbench {
         // The footer's read, under the open's grant: what reads it held
         // until it's sent.
         let footer = match (rows.query(), controller.of()) {
+            _ if measuring == Some(Format::Xlsx) => None,
             (crate::table::Source::Parquet(parquet), None) => Some((
                 {
                     let read = self.door(crate::consent::Door::Footer);
@@ -1747,6 +1924,12 @@ impl Workbench {
         };
         let engine = cx.global::<seiza_duckdb::Engine>().clone();
         let asked = key.clone();
+        // Share's menu sizes one only where that asks nothing: what writes it
+        // in, and a sheet that holds the view.
+        let sizes = match measuring {
+            Some(format) => format == Format::Xlsx,
+            None => key.xlsx && xlsx::fits(Some(key.rows), key.columns.len()) == export::Room::Fits,
+        };
         Some(Box::pin(async move {
             let ask = |sql: String| {
                 let sent = match &sending {
@@ -1774,6 +1957,7 @@ impl Workbench {
             let header = export::header_bytes(&asked.columns);
             // Each read alone: one that fails leaves the other's figure. An
             // export measuring reads the one it's judged by.
+            let mut book = None;
             let (csv, lines, cut, row) = match first {
                 Sampled::Held(sample, lines) => (Some(sample), lines, lines.is_none(), None),
                 Sampled::None => (None, None, false, None),
@@ -1781,7 +1965,7 @@ impl Workbench {
                     let first = relation(first).await;
                     let csv = first
                         .as_ref()
-                        .filter(|_| measuring != Some(Format::Jsonl))
+                        .filter(|_| !matches!(measuring, Some(Format::Jsonl | Format::Xlsx)))
                         .map(|first| export::csv_sample_sql(first, &asked.columns));
                     let lines = first
                         .as_ref()
@@ -1796,13 +1980,17 @@ impl Workbench {
                                 .and_then(|read| export::Sample::read(&read).ok());
                         }
                     }
+                    if sizes && let Some(first) = &first {
+                        let sending = sending.clone().unwrap_or_default();
+                        book = size_xlsx(&engine, first, &asked.columns, sending).await;
+                    }
                     // A remote file's is the footer's alone: this would
                     // fetch its rows once more.
                     let width = async |rows: Option<String>| {
                         let sql = export::width::sample_sql(&rows?, &asked.columns);
                         export::width::read(&ask(sql).await.ok()?)
                     };
-                    let wide = !remote && measuring != Some(Format::Csv);
+                    let wide = !remote && !matches!(measuring, Some(Format::Csv | Format::Xlsx));
                     let mut row = if wide { width(first).await } else { None };
                     // The widest place's: a row group is rows side by side.
                     for place in across {
@@ -1840,10 +2028,12 @@ impl Workbench {
             };
             Estimates {
                 csv: csv.map(Estimate::Bytes),
+                xlsx: book.map(|book| book.estimate(asked.rows)),
                 parquet,
                 jsonl: lines.map(|sample| Estimate::Bytes(sample.lines_bytes(asked.rows))),
                 cut,
                 row,
+                sheet: book.map(|book| book.sheet_of(asked.rows)),
             }
         }))
     }
@@ -1900,6 +2090,7 @@ impl Workbench {
                     total: view.columns().len(),
                     sorted: view.sort().is_some(),
                     cut: facts.estimates.cut,
+                    unsized_xlsx: shown.is_some_and(|view| !self.sizes_xlsx(view, cx)),
                 })
                 .unwrap_or_default();
             let item = |format: Format| {
@@ -1914,17 +2105,16 @@ impl Workbench {
                     .and_then(|view| self.view_parts(view))
                     .and_then(|(_, view)| export::not_reopened(view, format));
                 let estimate = facts.estimates.of(format);
-                let room = facts
-                    .storage
-                    .zip(estimate)
-                    .map(|(storage, estimate)| export::room(estimate, storage));
-                let switch = facts
-                    .storage
-                    .and_then(|storage| export::smallest_other(format, facts.estimates, storage));
-                export::item(name, format, facts.rows, estimate, room, shape, switch).noted(note)
+                let (rows, storage) = (facts.rows, facts.storage);
+                let room = export::fits(format, rows, shape.shown, estimate, storage);
+                let switch = storage.and_then(|storage| {
+                    export::smallest_other(format, rows, shape.shown, facts.estimates, storage)
+                });
+                export::item(name, format, rows, estimate, Some(room), shape, switch).noted(note)
             };
             ExportView {
                 csv: Some(item(Format::Csv)),
+                xlsx: Some(item(Format::Xlsx)),
                 parquet: Some(item(Format::Parquet)),
                 jsonl: Some(item(Format::Jsonl)),
                 refused: facts.refused,
@@ -2153,6 +2343,69 @@ impl Workbench {
         let effects = self.exports.machines.engine_down();
         self.carry_exports(effects, cx);
     }
+}
+
+/// Why a workbook's rows weren't written.
+enum Unwritten {
+    Engine(seiza_duckdb::EngineError),
+    /// What writes it failed or ended, in its words.
+    Writer(String),
+}
+
+/// `sql`'s rows handed to `writer` as DuckDB makes them, `request` the
+/// query's while it runs: what they came to once its last is written.
+async fn write_rows(
+    engine: &seiza_duckdb::Engine,
+    writer: &xlsx::Writer,
+    sql: &str,
+    request: &Cell<Option<seiza_duckdb::RequestId>>,
+) -> Result<xlsx::Written, Unwritten> {
+    use futures::future::{Either, select};
+
+    let (sent, answer) = engine.query_background(&format!("{}{sql}", writer.mark()));
+    request.set(Some(sent));
+    let answer = std::pin::pin!(answer);
+    let done = std::pin::pin!(writer.done());
+    match select(answer, done).await {
+        // DuckDB's last answer is the page's after the last batch is the
+        // writer's.
+        Either::Left((Ok(_), done)) => done.await.map_err(Unwritten::Writer),
+        Either::Left((Err(error), _)) => Err(Unwritten::Engine(error)),
+        Either::Right((Ok(written), answer)) => match answer.await {
+            Ok(_) => Ok(written),
+            Err(error) => Err(Unwritten::Engine(error)),
+        },
+        // Nothing takes its rows any more: its query's answer, dropped,
+        // cancels it.
+        Either::Right((Err(why), _)) => {
+            writer.end();
+            Err(Unwritten::Writer(why))
+        }
+    }
+}
+
+/// A workbook of `first`, a view's first rows, written for its size: none
+/// where it couldn't be. A Stop heard while its writer opens sends no query.
+async fn size_xlsx(
+    engine: &seiza_duckdb::Engine,
+    first: &str,
+    columns: &[export::Column],
+    (request, canceled): Sending,
+) -> Option<xlsx::Sized> {
+    if canceled.get() {
+        return None;
+    }
+    let writer = xlsx::Writer::open(None, columns, false, true).await.ok()?;
+    if canceled.get() {
+        return None;
+    }
+    let sql = format!(
+        "{} LIMIT {}",
+        xlsx::rows_sql(first, columns),
+        xlsx::sample_rows(columns.len())
+    );
+    let written = write_rows(engine, &writer, &sql, &request).await.ok()?;
+    Some(written.sized)
 }
 
 /// The page's half (`web/src/frame/export.ts`), through the frame's sink.

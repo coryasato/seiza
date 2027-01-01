@@ -10,8 +10,8 @@
  *   is the worker's first message.
  * - **The remote size's is after the read counter's:** it calls the
  *   counter's wrappers of `XMLHttpRequest`, so its own `GET` is counted.
- * - **The storage's** leans on no other, and **the worker** has no
- *   fragment: it keeps the worker for the calls.
+ * - **The storage's** and **the stream's** lean on no other, and **the
+ *   worker** has no fragment: it keeps the worker for the calls.
  * - **The lanes** have no fragment either: they schedule each worker's
  *   queries on the page (`lanes.ts`), the one plugin that may.
  */
@@ -21,12 +21,13 @@ import { lanes } from './lanes.ts';
 import { reads } from './reads.ts';
 import { remoteSize } from './remote.ts';
 import { storage } from './storage.ts';
+import { stream } from './stream.ts';
 import { watch, type WorkerReport } from './watch.ts';
 import { worker } from './worker.ts';
 
-export { registerCounted, registerRemote, registerWritable } from './calls.ts';
+export { openRows, registerCounted, registerRemote, registerWritable } from './calls.ts';
 export type { FileInfo, RemoteSource } from './calls.ts';
 
 export function plugins(heard: (report: WorkerReport) => void): EnginePlugin[] {
-  return [watch(heard), reads, remoteSize, storage, worker, lanes];
+  return [watch(heard), reads, remoteSize, storage, stream, worker, lanes];
 }
