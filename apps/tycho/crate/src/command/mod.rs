@@ -4725,11 +4725,18 @@ mod tests {
             typed("read header none").words(),
             "Read no row as the columns' names"
         );
-        // A column named as one of their words goes in quotes.
-        assert_eq!(
-            typed(r#"read "header" as text, "sheet" as dates"#).written(),
-            r#"read "header" as text, "sheet" as dates"#
-        );
+        // A column named as one of their words is corrected bare too, and is
+        // written back in quotes.
+        for text in [
+            r#"read "header" as text, "sheet" as dates"#,
+            "read header as text, sheet as dates",
+        ] {
+            assert_eq!(
+                typed(text).written(),
+                r#"read "header" as text, "sheet" as dates"#,
+                "{text}"
+            );
+        }
         for text in [
             "read header",
             "read header row",

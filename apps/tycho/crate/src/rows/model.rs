@@ -362,6 +362,8 @@ struct View {
     /// apart from the machine's `making`, so a task's answer the machine
     /// never takes in is seen.
     task: bool,
+    /// The event its task was last queued at.
+    queued: usize,
     /// Its table draws rows: none since the engine stopped under it, or
     /// before a task has made them.
     drawn: bool,
@@ -568,8 +570,8 @@ struct Model {
     gone: bool,
     /// The event being carried out, counted from 0.
     at: usize,
-    /// Each answer a view's job out got: the event, the view, the event
-    /// that started the job.
+    /// Each answer a view's job out got, or its task: the event, the view,
+    /// the event that started it.
     answers: Vec<(usize, usize, usize)>,
     /// Before each event, whether each view was parked.
     hidden: Vec<Vec<bool>>,
@@ -654,6 +656,7 @@ impl Model {
                 line: None,
                 late: Vec::new(),
                 task: false,
+                queued: 0,
                 drawn: true,
                 waiting_said: 0,
                 lost: false,
@@ -713,8 +716,8 @@ impl Model {
 
     /// `events` with one [`Do::Away`] and a [`Do::Return`] after it ends,
     /// drained, where it ends without them. Held only of a stretch the
-    /// view is shown through, with no answer in it for a job started in
-    /// it (a parked view starts none until it's shown), and with nothing
+    /// view is shown through, with no answer in it for a job or a task
+    /// started in it (a parked view starts none until it's shown), and with nothing
     /// of a stop in it or after it (the recovery is over when the shown
     /// view's rows are in, so which view is shown changes what a later
     /// stop meets): any other passes. Whether it was compared.
@@ -1069,6 +1072,7 @@ impl Model {
                     && self.engine.answers()
                     && std::mem::take(&mut self.views[view].task)
                 {
+                    self.answers.push((self.at, view, self.views[view].queued));
                     // With nowhere to store it, its admission refuses it.
                     if !self.recovery.keeps() {
                         self.tally.reached.turned_away += 1;
@@ -1110,6 +1114,7 @@ impl Model {
                     && self.engine.answers()
                     && std::mem::take(&mut self.views[view].task)
                 {
+                    self.answers.push((self.at, view, self.views[view].queued));
                     self.send(view, Event::Unmade);
                 }
             }
@@ -1405,6 +1410,7 @@ impl Model {
             line: None,
             late: Vec::new(),
             task: making,
+            queued: self.at,
             drawn: !making,
             waiting_said: 0,
             lost: false,
@@ -1456,6 +1462,7 @@ impl Model {
             line: None,
             late: Vec::new(),
             task: false,
+            queued: 0,
             drawn: true,
             waiting_said: 0,
             lost: false,
@@ -1801,6 +1808,7 @@ impl Model {
     fn stop(&mut self, view: usize, event: Event, stopped: Stopped) -> Vec<Effect> {
         let before = self.before_stop(view);
         let cleared = Self::clears_sort(&self.views[view].machine);
+        let unsortable = self.unsortable(view);
         // Rows with no table since the engine stopped, and nothing asked
         // beyond them: the log holds nothing a Stop could answer in.
         let bare = Self::bare(&self.views[view].machine);
@@ -1810,8 +1818,20 @@ impl Model {
             return effects;
         }
         self.answered(view, &before, &stopped, &effects);
-        self.after_stop(view, before, cleared, stopped);
+        self.after_stop(view, before, cleared, unsortable, stopped);
         effects
+    }
+
+    /// The rows that were on screen have no table, and their own sort's
+    /// copy was refused since: going back to them lands them without it.
+    fn unsortable(&self, view: usize) -> bool {
+        let machine = &self.views[view].machine;
+        let shown = machine.shown();
+        machine.forgot()
+            && self.views[view]
+                .copies_refused
+                .iter()
+                .any(|key| key.filters == shown.filters && Some(&key.sort) == shown.sort.as_ref())
     }
 
     /// A step waiting cleared the sort.
@@ -1916,12 +1936,15 @@ impl Model {
     /// them at once, a sort's Stop over rows to come that then need no
     /// copy, or over those on screen where a step waiting had cleared
     /// their sort (`cleared`), and one filter's Stop that leaves every
-    /// row asked with no sort.
+    /// row asked with no sort; and the whole build's Stop back to rows
+    /// that lost their table and whose own sort was refused since
+    /// (`unsortable`), which land without it.
     fn after_stop(
         &self,
         view: usize,
         before: (Rows, Rows, Stage),
         cleared: bool,
+        unsortable: bool,
         stopped: Stopped,
     ) {
         let machine = &self.views[view].machine;
@@ -1930,15 +1953,17 @@ impl Model {
         }
         let (shown, asked, stage) = before;
         let now = machine.shown();
+        let unsorted = unsortable && now.filters == shown.filters && now.sort.is_none();
         match &stopped {
             Stopped::Build => assert!(
                 !matches!(stage, Stage::Index | Stage::RowsCopy)
-                    || (Self::back_on_screen(machine) && *now == shown),
+                    || (Self::back_on_screen(machine) && (*now == shown || unsorted)),
                 "the build's Stop left view {view} building: asked {:?}, shown {now:?}",
                 machine.asked()
             ),
             Stopped::Whole => assert!(
-                stage == Stage::AtRest || (Self::back_on_screen(machine) && *now == shown),
+                stage == Stage::AtRest
+                    || (Self::back_on_screen(machine) && (*now == shown || unsorted)),
                 "a refused Stop left view {view} building: asked {:?}, shown {now:?}",
                 machine.asked()
             ),
@@ -1961,7 +1986,7 @@ impl Model {
             return;
         }
         let landed = match &stopped {
-            Stopped::Build | Stopped::Whole => false,
+            Stopped::Build | Stopped::Whole => unsorted,
             // Rows to come come, unsorted. Those on screen stay, but
             // where the visitor had cleared their sort: it stays cleared.
             Stopped::Sort => {
@@ -3586,6 +3611,85 @@ fn found_shared_table_ran_out_try_again_on_its_duplicate() {
         Do::PutBack,
         Do::TryAgain(2),
     ]);
+}
+
+/// A grouping whose table ran out, its sort said not counted: a correction
+/// of how the file is read asks its rows again, so the sort counts again.
+#[test]
+fn found_database_ended_then_read_again_under_a_sort() {
+    Model::always(&[
+        Do::Open(false, true, Some("B"), None),
+        Do::Sort(1, Some("t")),
+        Do::Ended(Some(1)),
+        Do::PutBack,
+        Do::Correct,
+    ]);
+}
+
+/// A file chosen after recovery ended closed, held for the engine through a
+/// restart that stops too.
+#[test]
+fn found_held_file_kept_as_the_restart_it_waits_for_stops() {
+    Model::always(&[
+        Do::Stop(None),
+        Do::Stop(Some(0)),
+        Do::Replace,
+        Do::Restart,
+        Do::Stop(Some(1)),
+    ]);
+}
+
+/// A refused Stop back to rows that lost their table, whose own sort's copy
+/// was refused since: they land without the sort, and a step says so.
+#[test]
+fn found_refused_stop_back_to_rows_whose_sort_was_refused() {
+    Model::always(&[
+        Do::Sort(0, Some("t")),
+        Do::Land(0),
+        Do::Ended(None),
+        Do::PutBack,
+        Do::Sort(0, Some("s")),
+        Do::Sort(0, Some("t")),
+        Do::Fail(0),
+        Do::StopSort(0, true),
+    ]);
+}
+
+/// A table that ran out, asked for again by a step: its task is queued
+/// once the view is shown, so a stretch with its answer isn't compared
+/// (seed 165753834645918).
+#[test]
+fn found_task_queued_as_its_view_is_parked_isnt_compared() {
+    assert!(!Model::parked(&[
+        Do::Open(false, true, Some("A"), Some("s")),
+        Do::Show(1),
+        Do::Ended(Some(1)),
+        Do::PutBack,
+        Do::Away(1),
+        Do::Clear(1, "Z"),
+        Do::Made(1),
+        Do::Return(1),
+        Do::Fail(1),
+    ]));
+}
+
+/// A filter's index built again after a correction, over a table a task
+/// made again: a stop takes that table, a failure leaves it
+/// (seed 165753834942644).
+#[test]
+fn found_rows_built_again_over_a_tasks_table_arent_compared() {
+    let (compared, _) = Model::recovered(&[
+        Do::Open(true, true, None, None),
+        Do::Show(1),
+        Do::Made(1),
+        Do::Swap(1, "B", "B"),
+        Do::Land(1),
+        Do::Correct,
+        Do::Reread,
+        Do::Made(1),
+        Do::Compared(Some(1)),
+    ]);
+    assert!(!compared);
 }
 
 #[test]

@@ -82,6 +82,11 @@
 //    its question unanswered, each said under its command; the export ending
 //    first, and "Stop it", each opening it.
 //
+// 18. `trip`: the round trip: a workbook opened, its second sheet chosen and
+//    filtered, and saved as an XLSX file, then grouped and saved again; each
+//    saved file's cells by its XML, then opened in Tycho, its types, its rows,
+//    and nothing said of it but its sheet.
+//
 // Against the preview by default (`just tycho preview`).
 // Usage: node apps/tycho/perf/xlsx.ts [url] [--only cases,…] [--browsers chromium,…] [--files 10,…]
 
@@ -98,6 +103,7 @@ import { same, tableOf } from '../data/xlsx-table.ts';
 import { error, num, workbook, zip } from '../data/xlsx_files.ts';
 import { answerTo } from './answers.ts';
 import { uncompressed } from './compressed.ts';
+import { cellsIn, spelled } from './xlsx-cells.ts';
 
 const DATA = join(import.meta.dirname, '../data');
 const CASES = join(DATA, 'fixtures-src/xlsx');
@@ -1165,6 +1171,55 @@ async function asked(page: Page, check: Check): Promise<void> {
   await nothingHeld(page, check, 'after them');
 }
 
+async function trip(page: Page, check: Check, browser: string): Promise<void> {
+  await page.evaluate(() => Object.defineProperty(globalThis, 'showSaveFilePicker', { value: undefined, configurable: true }));
+  // Text that would read as numbers, days, a part of one, halves, and a hole.
+  const sales = [['North', 'Ada', '00420', 46_000, 12.5], ['South', 'Bo', '01733', 46_001, 80], ['North', 'Cy', '00421', 46_002.25, 42.25], ['North', 'Ada', '00420', 46_003, null], ['West', 'Di', '09999', 46_004, 7], ['North', 'Ada', '00422', 46_005.5, 100]] as const;
+  const file = write('sales.xlsx', workbook([
+    { name: 'Notes', rows: [['note'], ['Not this one']] },
+    { name: 'By month', rows: [['Sales, all regions'], ['region', 'account', 'code', 'sold', 'amount'], ...sales.map(([region, account, code, sold, amount]) => [region, account, code, num(sold, 'datetime'), amount])] },
+  ]));
+  await open(page, file, 'pick');
+  await reads(page, 'read sheet "By month"', true);
+  check('its second sheet chosen', (await sheetOf(page)) === 'By month' && (await shownRows(page)) === 6, `${await sheetOf(page)}, ${await shownRows(page)} rows`);
+
+  // The writer spells a whole number `3.0`, which is the same number.
+  const save = async (name: string, want: string[]) => {
+    const [download] = await Promise.all([page.waitForEvent('download', { timeout: LONG }), answerTo(page, 'export xlsx', LONG)]);
+    const saved = write(`trip-${browser}-${name}.xlsx`, readFileSync((await download.path())!));
+    const got = cellsIn(readFileSync(saved)).map((row) => Array.from({ length: want[0]!.split(' | ').length }, (_, x) => spelled(row[x]).replace(/^(n:\d+)\.0$/, '$1')).join(' | '));
+    // The title over the header left a notice with a press, which this takes the place of.
+    const notice = await until(() => noticeOf(page), (text) => text.includes('to your downloads'), page);
+    check(`${name}: the notice says it was saved`, notice.includes(`Sent "${download.suggestedFilename()}" to your downloads`) || notice.includes(`Sent ${download.suggestedFilename()} to your downloads`), notice);
+    check(`${name}: ${download.suggestedFilename()} holds the view's cells`, /^sales-by-month-.*\.xlsx$/.test(download.suggestedFilename()) && JSON.stringify(got) === JSON.stringify(want), JSON.stringify(got));
+    return saved;
+  };
+  await answerTo(page, 'filter region = North', LONG);
+  await settled(page);
+  const filtered = await save('filtered', ['t:region | t:account | t:code | t:sold | t:amount', 't:North | t:Ada | t:00420 | s:2025-12-09 00:00:00 | n:12.5', 't:North | t:Cy | t:00421 | s:2025-12-11 06:00:00 | n:42.25', 't:North | t:Ada | t:00420 | s:2025-12-12 00:00:00 | ', 't:North | t:Ada | t:00422 | s:2025-12-14 12:00:00 | n:100']);
+  await answerTo(page, 'group account sum(amount)', LONG);
+  await until(() => shownRows(page), (rows) => rows === 2, page, LONG);
+  await settled(page);
+  const grouped = await save('grouped', ['t:account | t:count | t:share | t:sum(amount)', 't:Ada | n:3 | n:75 | n:112.5', 't:Cy | n:1 | n:25 | n:42.25']);
+
+  const again = async (saved: string, types: string, rows: (string | null)[][]) => {
+    await open(page, saved);
+    const columns = await page.evaluate(() => (globalThis as G).__tychoView!.columns);
+    const drawn: (string | null)[][] = [];
+    for (const y of rows.keys()) {
+      const row = await rowAt(page, y);
+      drawn.push(columns.map((column) => row[column.name] ?? null));
+    }
+    const got = columns.map((column) => `${column.name} ${column.type}`).join(', ');
+    check(`${nameOf(saved)} opens as it was saved`, got === types && (await shownRows(page)) === rows.length && JSON.stringify(drawn) === JSON.stringify(rows), `${got}; ${await shownRows(page)} rows, ${JSON.stringify(drawn)}`);
+    const [lines, notice] = [await said(page), await noticeOf(page)];
+    check('and nothing is said of how it was read', lines.length === 0 && notice === '', JSON.stringify([lines, notice]));
+  };
+  await again(filtered, 'region VARCHAR, account VARCHAR, code VARCHAR, sold TIMESTAMP, amount DOUBLE', [['North', 'Ada', '00420', '2025-12-09 00:00:00', '12.5'], ['North', 'Cy', '00421', '2025-12-11 06:00:00', '42.25'], ['North', 'Ada', '00420', '2025-12-12 00:00:00', 'NULL'], ['North', 'Ada', '00422', '2025-12-14 12:00:00', '100.0']]);
+  await again(grouped, 'account VARCHAR, count BIGINT, share BIGINT, sum(amount) DOUBLE', [['Ada', '3', '75', '112.5'], ['Cy', '1', '25', '42.25']]);
+  await nothingHeld(page, check, 'after the trip');
+}
+
 async function stopped(page: Page, check: Check): Promise<void> {
   await open(page, full('10'));
   const rows = (await probe(page)).rows!;
@@ -1186,7 +1241,7 @@ async function stopped(page: Page, check: Check): Promise<void> {
   await nothingHeld(page, check, 'after the stopped read');
 }
 
-const SCENARIOS: Record<string, (page: Page, check: Check, browser: string) => Promise<void>> = { cases, refusals, lies, unfetched, held, linked, load, stops, said: saidOf, corrects, sheets, stopped, kept: keptSheets, links, rereads, saves, asked, full: fullSheets };
+const SCENARIOS: Record<string, (page: Page, check: Check, browser: string) => Promise<void>> = { cases, refusals, lies, unfetched, held, linked, load, stops, said: saidOf, corrects, sheets, stopped, kept: keptSheets, links, rereads, saves, asked, trip, full: fullSheets };
 const TYPES: Record<string, BrowserType> = { chromium, firefox, webkit };
 for (const name of only ?? []) if (!SCENARIOS[name]) throw new Error(`--only takes ${Object.keys(SCENARIOS).join(', ')}`);
 if ((!only || only.some((name) => ['load', 'stops', 'stopped'].includes(name))) && !existsSync(full('10'))) throw new Error(`${full('10')} is missing: just tycho xlsx-full-files 10`);

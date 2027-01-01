@@ -681,9 +681,16 @@ impl Model {
                     if !self.open(view) {
                         continue;
                     }
+                    // A correction asks rows at rest again, as a stop does: a
+                    // step waiting on a task's that ran out counts again.
+                    let rested = self.views[view].machine.rest().is_some();
                     let effects = self.send(view, Event::Lost { blamed: None });
                     assert!(
-                        effects.iter().all(|effect| *effect == Effect::Forgotten),
+                        effects.iter().all(|effect| match effect {
+                            Effect::Forgotten => true,
+                            Effect::Says { said, .. } => rested && *said == Said::Counting,
+                            _ => false,
+                        }),
                         "a correction did more to view {view} than drop its tables: {effects:?}"
                     );
                 }
@@ -1081,6 +1088,7 @@ impl Model {
                 && !shared;
             if again && takes {
                 self.views[at].task = true;
+                self.views[at].queued = self.at;
                 self.tally.reached.requeued += 1;
             }
         }
@@ -1129,8 +1137,13 @@ impl Model {
                     "a stop is said nowhere: from {before:?} the state is Running"
                 );
                 if mending && !restarts {
+                    // A file chosen while the engine was down is held for it
+                    // still: a restart with nothing to open afresh has none
+                    // of its own to close.
+                    let held = matches!(before, State::Restarting { reopen: false, .. })
+                        && self.file == FileIs::Reading;
                     assert!(
-                        closed && !views_open && self.file == FileIs::None,
+                        closed && !views_open && (held || self.file == FileIs::None),
                         "a second stop during recovery doesn't end closed: from {before:?} to \
                          {after:?}"
                     );
@@ -1508,7 +1521,9 @@ impl Model {
     /// in the stop's words in its place, and a mark in the log. Held where
     /// the file is open and DuckDB running at the stop, and no view's
     /// rows rest, or would if what's asked since failed (a stop asks those
-    /// again); and not of a blamed sort no
+    /// again); not of a build blamed for rows being built again over a
+    /// task's table (they rest either way, and a stop takes that table with
+    /// them, made again only once they're asked); and not of a blamed sort no
     /// step asked, which a failure lands without and a stop can't.
     /// Whether it was compared, and with a build blamed.
     pub(super) fn recovered(events: &[Do]) -> (bool, bool) {
@@ -1535,6 +1550,12 @@ impl Model {
         let blame = blame.filter(|&view| {
             with.open(view) && (with.views[view].machine.job().is_some() || with.views[view].task)
         });
+        if blame.is_some_and(|view| {
+            let machine = &with.views[view].machine;
+            machine.forgot() && machine.task_made && machine.job().is_some()
+        }) {
+            return (false, false);
+        }
         let mut without = Self::new();
         without.play(&events[..at]);
         if let Some(view) = blame {

@@ -3011,6 +3011,15 @@ Results: no results note (Tycho records no measurements); the batches' figures b
 
 Results: no results note (Tycho records no measurements); the figures are in `docs/DECISIONS.md`, "Scope", 2027-01-01.
 
+## Excel files, part F: the check and the close (M46)
+
+**Surprises:**
+- **The round trip's own workbook showed what no export scenario had.** Every workbook the exports were checked on had its header in row 1. One with a title over it opens with a notice that has a button, and an export's end never replaces a notice with a button, so the save went unsaid in the notice. The code review read it from the code; the trip's workbook, made with a title because real ones have one, met it on the next run. A button had stood for "this waits for you", and here it doesn't.
+- **The rows' model held too much in five places, and each looked like a fault of the app.** Random blocks of 100,000 seeds kept stopping: since the views' database can end and be put back, and with more seeds than before, rare orders of events reach comparisons the model shouldn't make (a stop takes a grouping's table, a failure leaves it). Each was settled by the rule in `rows.rs`' header or a case already written, never by the failure alone. Two more are left unsettled, in `PLAN.md`, "Bugs": 2 of the last 8 blocks stopped at one.
+- **A review's finding can be wrong with its example spelled out.** One named a command, its answer, and the fix; the command did the right thing already. One line of test settled it, sooner than an argument would have.
+
+Results: no results note (Tycho records no measurements).
+
 ## The mutants' cost, cut (2026-12-31)
 
 **Surprises:**

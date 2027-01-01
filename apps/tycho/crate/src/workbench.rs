@@ -1070,13 +1070,25 @@ impl Notice {
     /// on (its button: "Read the whole file", "What it holds", "Try now"),
     /// or the recovery's (DuckDB down, or started again). Told by what it's
     /// about, never by its tone: the views' ceiling shares the recovery's.
+    /// The rows above a sheet's header don't, though they have a button:
+    /// nothing waits on it, and the log and the file's menu keep both. Of
+    /// one that joins several, any that stays keeps it.
     /// A "Stop it" question and an export's own end are the caller's.
     #[cfg_attr(
         not(any(target_family = "wasm", test)),
         expect(dead_code, reason = "only the web build exports")
     )]
     fn outlives_export(&self) -> bool {
-        self.view().button.is_some() || matches!(self.about, About::Down | About::Recovered)
+        let stays = |notice: &Self| {
+            notice.about != About::Header
+                && (notice.view().button.is_some()
+                    || matches!(notice.about, About::Down | About::Recovered))
+        };
+        if self.parts.is_empty() {
+            stays(self)
+        } else {
+            self.parts.iter().any(stays)
+        }
     }
 }
 
@@ -5933,6 +5945,15 @@ mod line_tests {
         assert_eq!(ceiling.view().tone, "accent");
         assert!(!ceiling.outlives_export());
         assert!(!notice("Couldn't sort.", About::Refused).outlives_export());
+        // The rows above a sheet's header: a button, and nothing waits on
+        // it. Beside one that stays, it stays too.
+        let above = || notice("Columns are named from row 2.", About::Header).ending();
+        assert!(above().view().button.is_some());
+        assert!(!above().outlives_export());
+        let cut = notice("Cut.", About::Ended).ending();
+        assert!(!cut.beside(Some(above())).outlives_export());
+        let back = notice("DuckDB started again.", About::Recovered);
+        assert!(back.beside(Some(above())).outlives_export());
     }
 
     fn said(text: &str, about: About) -> Notice {
