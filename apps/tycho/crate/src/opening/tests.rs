@@ -1319,7 +1319,7 @@ fn a_workbook_takes_the_files_place_once_its_sheets_are_listed() {
     let out = machine.handle(listed(number), &UP);
     assert_eq!(out[0], Effect::ClearNotice);
     assert!(out.contains(&Effect::Replace { again: false }));
-    let read = ReadAs::Sheet("Orders".into());
+    let read = ReadAs::Sheet("Orders".into(), Corrections::default());
     assert_eq!(
         out.last(),
         Some(&Effect::Read {
@@ -1392,7 +1392,7 @@ fn a_workbook_asks_of_an_export_and_waits_for_the_engine_once_listed() {
     assert!(matches!(
         out.last(),
         Some(Effect::Read {
-            read: ReadAs::Sheet(_),
+            read: ReadAs::Sheet(..),
             ..
         })
     ));
@@ -1438,7 +1438,7 @@ fn a_workbook_past_its_most_is_never_listed() {
 /// after its name.
 #[test]
 fn a_sheets_first_read_failing_is_said_once() {
-    let read = ReadAs::Sheet("Orders".into());
+    let read = ReadAs::Sheet("Orders".into(), Corrections::default());
     let of = |message: &str| first_chunk(&read, "b.xlsx", message.into());
     let refused = crate::xlsx::Refused::Damaged.words("b.xlsx");
     assert_eq!(of(&refused), Err(refused.clone()));
@@ -1471,4 +1471,140 @@ fn an_export_begun_while_a_picked_workbook_is_listed_is_asked_of() {
         assert_eq!(asks, asked, "{out:?}");
         assert_eq!(out.contains(&Effect::Replace { again: false }), !asked);
     }
+}
+
+/// The sheet "March" of the workbook shown, its header in row 5.
+fn march() -> What {
+    let read = Corrections {
+        header: Some(5),
+        ..Corrections::default()
+    };
+    What {
+        name: "b.xlsx".into(),
+        source: Source::Device,
+        read: ReadAs::Sheet("March".into(), read),
+        from: Origin::Typed,
+    }
+}
+
+/// Another sheet of the workbook shown, or the same under another header's
+/// row, is a choice beside it: the file shown gives way only once the
+/// sheet's start is read, and it opens as it was asked, not as listed.
+#[test]
+fn a_sheet_of_the_workbook_shown_takes_its_place_once_its_start_is_read() {
+    let mut machine = open();
+    let (number, out) = machine.sheet(march(), 9.0);
+    assert_eq!(out, vec![Effect::List { open: number }]);
+    assert!(matches!(machine.state(), State::Open { name } if name == "a.parquet"));
+    // It is no other file's: nothing is said over the one shown.
+    assert_eq!(machine.beside_line(), None);
+    let out = machine.handle(listed(number), &UP);
+    assert_eq!(out[0], Effect::ClearNotice);
+    assert!(out.contains(&Effect::Replace { again: true }));
+    assert!(out.contains(&Effect::Keep {
+        open: number,
+        what: march(),
+    }));
+    assert_eq!(
+        out.last(),
+        Some(&Effect::Read {
+            open: number,
+            name: None,
+            read: march().read,
+        })
+    );
+    assert_eq!(machine.job().unwrap().what(), &march());
+    // Shown, it is handed over as asked.
+    let out = machine.handle(
+        Event::Read {
+            open: number,
+            answer: Ok(()),
+        },
+        &UP,
+    );
+    assert!(
+        matches!(&out[..], [Effect::Show(file)] if file.what == march() && file.open == number)
+    );
+}
+
+#[test]
+fn a_sheet_that_cant_be_read_leaves_the_one_shown() {
+    use crate::xlsx::Refused as Why;
+    for why in [Why::NoHeader, Why::Damaged, Why::Gone, Why::Unfetched] {
+        let mut machine = open();
+        let (number, _) = machine.sheet(march(), 9.0);
+        let event = Event::Listed {
+            open: number,
+            told: Err(why),
+        };
+        let out = machine.handle(event, &UP);
+        let notice = Effect::Notice {
+            text: why.words("b.xlsx"),
+            error: true,
+        };
+        assert_eq!(out, vec![gives_up(number, None), notice]);
+        assert!(matches!(machine.state(), State::Open { .. }));
+        assert!(machine.beside().is_none());
+    }
+}
+
+/// It stops an export as any open does, so it asks first, whenever the
+/// export began, and is held whole to be asked again; a newer choice gives it
+/// up, and it gives up a file being sniffed.
+#[test]
+fn a_sheet_asks_of_an_export_and_is_one_choice_among_the_newest() {
+    let exporting = Facts {
+        exporting: true,
+        ..UP
+    };
+    let mut machine = open();
+    let (number, _) = machine.sheet(march(), 9.0);
+    let out = machine.handle(listed(number), &exporting);
+    assert_eq!(
+        out,
+        vec![Effect::AskExport(Again::Sheet {
+            open: number,
+            what: Box::new(march()),
+            at: 9.0,
+        })]
+    );
+    assert!(machine.beside().is_none());
+    assert!(matches!(machine.state(), State::Open { .. }));
+    // A newer choice.
+    let (number, _) = machine.sheet(march(), 9.0);
+    let (dropped, out) = choose(&mut machine, "c.csv", Origin::Drop);
+    assert_eq!(out[0], gives_up(number, None));
+    assert_eq!(machine.handle(listed(number), &UP), vec![]);
+    let (_, out) = machine.sheet(march(), 10.0);
+    assert_eq!(out[0], gives_up(dropped, None));
+    // A press on Cancel.
+    let (number, _) = machine.sheet(march(), 11.0);
+    assert_eq!(
+        machine.handle(Event::Cancel, &UP),
+        vec![gives_up(number, None)]
+    );
+}
+
+/// The workbook closed, or replaced, while a sheet of it is asked: the sheet
+/// goes with it, and its answer brings nothing back.
+#[test]
+fn a_sheet_asked_goes_with_its_workbook() {
+    let mut machine = open();
+    let (number, _) = machine.sheet(march(), 9.0);
+    let out = machine.handle(Event::CloseFile, &UP);
+    assert!(out.contains(&gives_up(number, None)), "{out:?}");
+    assert!(machine.beside().is_none());
+    assert_eq!(machine.handle(listed(number), &UP), vec![]);
+    assert!(matches!(machine.state(), State::Idle));
+    // The recovery closing it is the same.
+    let mut machine = open();
+    let (number, _) = machine.sheet(march(), 9.0);
+    let out = machine.handle(Event::Closed, &UP);
+    assert!(out.contains(&gives_up(number, None)), "{out:?}");
+    assert_eq!(machine.handle(listed(number), &UP), vec![]);
+    // A workbook dropped and still listed is another file's, and stays.
+    let mut machine = open();
+    workbook(&mut machine, &UP);
+    machine.handle(Event::CloseFile, &UP);
+    assert_eq!(machine.listing(), Some("b.xlsx"));
 }

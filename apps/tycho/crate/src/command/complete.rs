@@ -979,14 +979,31 @@ fn read_part(
         .collect();
     let bare: Vec<Option<&str>> = bare.iter().map(Option::as_deref).collect();
     let word = |text: &str, detail: &str| Item::word(text, detail, false);
+    // A workbook's sheet takes its own settings, and a column as dates.
+    let sheet = catalog
+        .and_then(|catalog| catalog.reading.as_ref())
+        .and_then(|reading| reading.sheet.as_ref());
     let (part, mut items) = match bare.as_slice() {
         [] => {
-            let mut items = vec![
-                Item::word("dates", "Day, month, or year first", true),
-                Item::word("numbers", "1,234.56 or 1.234,56", true),
-                Item::word("delimiter", "Comma, semicolon, tab, or pipe", true),
-                Item::word("first row as", "Names or data", true),
-            ];
+            let mut items = match sheet {
+                None => vec![
+                    Item::word("dates", "Day, month, or year first", true),
+                    Item::word("numbers", "1,234.56 or 1.234,56", true),
+                    Item::word("delimiter", "Comma, semicolon, tab, or pipe", true),
+                    Item::word("first row as", "Names or data", true),
+                ],
+                Some(of) => {
+                    let mut items = vec![
+                        Item::word("header row", "The sheet's row that names the columns", true),
+                        word("header none", "Every row is data"),
+                    ];
+                    let others = of.sheets.iter().filter(|sheet| sheet.cells).count() > 1;
+                    if others && commas == 0 {
+                        items.push(Item::word("sheet", "Another sheet of the workbook", true));
+                    }
+                    items
+                }
+            };
             // Alone on its line.
             if commas == 0 {
                 items.push(word("as found", "Drop every correction"));
@@ -1012,6 +1029,38 @@ fn read_part(
             }
             return (Part::Column, span, items);
         }
+        [Some("header")] => (
+            Part::Value,
+            vec![
+                Item::word("row", "Its number in the sheet", true),
+                word("none", "Every row is data"),
+            ],
+        ),
+        [Some("sheet")] => (
+            Part::Value,
+            sheet
+                .map(|of| {
+                    let read = of
+                        .sheets
+                        .iter()
+                        .filter(|sheet| sheet.cells && sheet.name != of.name);
+                    read.take(MOST)
+                        .map(|sheet| Item {
+                            text: super::quoted(&sheet.name),
+                            label: sheet.name.clone(),
+                            detail: if sheet.hidden {
+                                "hidden in the workbook".into()
+                            } else {
+                                String::new()
+                            },
+                            later: false,
+                            kind: None,
+                            space: false,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        ),
         [Some("dates")] => (
             Part::Value,
             vec![
@@ -1061,14 +1110,40 @@ fn read_part(
         | [Some("numbers"), Some("as"), Some("found")]
         | [Some("delimiter"), Some(_)]
         | [Some("first"), Some("row"), Some("as"), Some(_)]
-        | [_, .., Some("as"), Some("text" | "numbers" | "found")] => (Part::None, Vec::new()),
+        | [Some("header"), Some("none")]
+        | [Some("header"), Some("row"), ..]
+        | [Some("sheet"), _, ..]
+        | [
+            _,
+            ..,
+            Some("as"),
+            Some("text" | "numbers" | "dates" | "found"),
+        ] => (Part::None, Vec::new()),
         // A column, then what it's read as.
+        [.., Some("as")] if sheet.is_some() => (
+            Part::Value,
+            vec![
+                word("text", "Every value as written, an error too"),
+                word("numbers", "Its cells that aren't numbers left empty"),
+                word("dates", "Its cells that aren't dates left empty"),
+                word("found", "As its cells are"),
+            ],
+        ),
         [.., Some("as")] => (
             Part::Value,
             vec![
                 word("text", "Its values as the file writes them"),
                 word("numbers", "A column kept as text, as numbers"),
                 word("found", "As Tycho found it"),
+            ],
+        ),
+        _ if sheet.is_some() => (
+            Part::Value,
+            vec![
+                word("as text", "Every value as written, an error too"),
+                word("as numbers", "Its cells that aren't numbers left empty"),
+                word("as dates", "Its cells that aren't dates left empty"),
+                word("as found", "As its cells are"),
             ],
         ),
         _ => (
@@ -1080,7 +1155,11 @@ fn read_part(
             ],
         ),
     };
-    items.retain(|item| item.text.starts_with(&typed));
+    // A sheet's name is matched as it's typed, in quotes or not.
+    let typed = typed.trim_start_matches('"').to_owned();
+    items.retain(|item| {
+        item.text.starts_with(&typed) || item.label.to_lowercase().starts_with(&typed)
+    });
     (part, span, items)
 }
 
@@ -2699,8 +2778,95 @@ mod tests {
         catalog.reading = Some(plan::ReadFacts {
             sniffed,
             stopped: false,
+            sheet: None,
         });
         catalog
+    }
+
+    /// A workbook's sheet takes its own settings, a column as dates, and
+    /// another sheet by its name.
+    #[test]
+    fn read_completes_a_sheets_header_its_dates_and_the_other_sheets() {
+        let mut catalog = csv();
+        let listed = |name: &str, hidden: bool, cells: bool| crate::xlsx::Sheet {
+            name: name.into(),
+            hidden,
+            chart: false,
+            cells,
+        };
+        catalog.reading.as_mut().unwrap().sheet = Some(plan::SheetFacts {
+            name: "Orders".into(),
+            sheets: vec![
+                listed("Orders", false, true),
+                listed("Q1 sales", false, true),
+                listed("Rates", true, true),
+                listed("Empty", false, false),
+            ],
+            ..plan::SheetFacts::default()
+        });
+        let at = |text: &str| complete(text, text.encode_utf16().count(), Some(&catalog));
+        let texts = |completion: &Completion| -> Vec<String> {
+            completion
+                .items
+                .iter()
+                .map(|item| item.text.clone())
+                .collect()
+        };
+        assert_eq!(
+            texts(&at("read ")),
+            [
+                "header row",
+                "header none",
+                "sheet",
+                "as found",
+                "order_id",
+                "\"dates\"",
+                "ordered"
+            ]
+        );
+        // A CSV's settings aren't offered of a sheet.
+        assert!(!texts(&at("read d")).contains(&"dates".to_owned()));
+        assert_eq!(texts(&at("read header ")), ["row", "none"]);
+        assert_eq!(texts(&at("read header n")), ["none"]);
+        assert!(at("read header row ").items.is_empty());
+        assert!(at("read header none ").items.is_empty());
+        // The other sheets with cells, a hidden one marked, a name with a
+        // space in quotes; matched as typed, in quotes or not.
+        let sheets = at("read sheet ");
+        assert_eq!(texts(&sheets), ["\"Q1 sales\"", "\"Rates\""]);
+        assert_eq!(sheets.items[1].detail, "hidden in the workbook");
+        assert_eq!(texts(&at("read sheet q")), ["\"Q1 sales\""]);
+        assert_eq!(texts(&at("read sheet \"ra")), ["\"Rates\""]);
+        assert!(at("read sheet Rates ").items.is_empty());
+        assert_eq!(
+            texts(&at("read order_id as ")),
+            ["text", "numbers", "dates", "found"]
+        );
+        assert_eq!(
+            texts(&at("read order_id ")),
+            ["as text", "as numbers", "as dates", "as found"]
+        );
+        assert!(at("read order_id as dates ").items.is_empty());
+        // After a comma, no sheet: it is written alone.
+        assert!(!texts(&at("read order_id as text, ")).contains(&"sheet".to_owned()));
+        // One sheet with cells: none to offer.
+        let mut one = catalog.clone();
+        one.reading
+            .as_mut()
+            .unwrap()
+            .sheet
+            .as_mut()
+            .unwrap()
+            .sheets
+            .truncate(1);
+        let texts_of = |text: &str| texts(&complete(text, text.len(), Some(&one)));
+        assert!(!texts_of("read ").contains(&"sheet".to_owned()));
+        // A CSV's own are as they were.
+        let plain = csv();
+        let csv_at = |text: &str| texts(&complete(text, text.len(), Some(&plain)));
+        assert_eq!(csv_at("read order_id as "), ["text", "numbers", "found"]);
+        assert!(csv_at("read ").contains(&"dates".to_owned()));
+        assert!(!csv_at("read ").contains(&"header row".to_owned()));
     }
 
     #[test]

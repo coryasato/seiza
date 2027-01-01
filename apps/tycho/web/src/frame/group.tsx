@@ -640,7 +640,7 @@ function Sheet({ current, state }: { current: Open; state: FrameState }) {
 export function GroupEditor({ state }: { state: FrameState }) {
   const phone = usePhone();
   const current = useSyncExternalStore(subscribe, getOpen, () => null);
-  const opening = state.log.entries[0]?.id ?? null;
+  const opening = state.log.opening;
   useEffect(() => setOpen(null), [opening]);
   useEffect(() => subscribeFind(() => getFind() && getOpen() && setOpen(null)), []);
   if (!current || !state.file) return null;

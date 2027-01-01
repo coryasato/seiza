@@ -76,6 +76,9 @@ struct Run {
     stop: Option<crate::chunked::Stop>,
     /// A workbook open in its reader's worker, which ends with it.
     book: Option<crate::xlsx::Book>,
+    /// A sheet of the workbook shown, asked for by its name
+    /// (`super::sheets`): what its listing starts reading.
+    sheet: Option<super::sheets::Asked>,
     /// What its read made, to be shown.
     read: Option<Read>,
 }
@@ -116,6 +119,7 @@ pub(super) async fn start_sheet(
     book: Option<crate::xlsx::Book>,
     open: u64,
     sheet: &str,
+    read: &Corrections,
 ) -> Result<
     (
         crate::chunked::Browser,
@@ -133,12 +137,15 @@ pub(super) async fn start_sheet(
             .map_err(|why| EngineError::Engine(why.words(&name)))?,
     };
     let sheets = book.listed().sheets.clone();
-    book.read(sheet);
+    // One asked for by its name is being read already (`list_sheets`).
+    if !book.is_reading() {
+        book.read(sheet, read);
+    }
     let host = Browser::sheet(engine.clone(), file, stop, book);
     let Browser::Sheet(rows) = &host else {
         unreachable!("a sheet's host");
     };
-    let started = crate::xlsx::start(rows, open, &name, sheet, sheets).await?;
+    let started = crate::xlsx::start(rows, open, &name, sheet, sheets, read).await?;
     Ok((host, started))
 }
 
@@ -263,6 +270,12 @@ impl Workbench {
                 self.file_chosen(file, at, more, Origin::Drop, cx);
             }
             (Again::File { .. }, None) => {}
+            (Again::Sheet { what, .. }, _) => {
+                let (step, ask) = self.sheets.held.take().unwrap_or_default();
+                if let ReadAs::Sheet(sheet, read) = what.read {
+                    self.open_sheet(sheet, read, step, ask, cx);
+                }
+            }
             (
                 Again::Address {
                     address,
@@ -290,6 +303,25 @@ impl Workbench {
         self.carry_opening(effects, cx);
     }
 
+    /// A sheet of the workbook shown was asked of the machine as open
+    /// `open`: its handle and what was asked, kept under its number.
+    pub(super) fn sheet_asked(
+        &mut self,
+        open: u64,
+        file: web_sys::File,
+        asked: super::sheets::Asked,
+    ) {
+        let run = self.opener.runs.entry(open).or_default();
+        run.file = Some(file);
+        run.sheet = Some(asked);
+    }
+
+    /// Whether open `open` is of a sheet of the workbook shown.
+    pub(super) fn sheet_was_asked(&self, open: u64) -> bool {
+        let run = self.opener.runs.get(&open);
+        run.is_some_and(|run| run.sheet.is_some())
+    }
+
     // ---------- The machine ----------
 
     fn opening_facts(&self, cx: &App) -> Facts {
@@ -310,7 +342,7 @@ impl Workbench {
         self.carry_opening(effects, cx);
     }
 
-    fn carry_opening(&mut self, effects: Vec<Effect>, cx: &mut Context<Self>) {
+    pub(super) fn carry_opening(&mut self, effects: Vec<Effect>, cx: &mut Context<Self>) {
         self.opener.effects.extend(effects);
         if std::mem::replace(&mut self.opener.carrying, true) {
             return;
@@ -393,11 +425,18 @@ impl Workbench {
             Effect::MarkFailed { at } => FILE_MARKS.fail(at, cx),
             Effect::AskExport(again) => {
                 // Held whole: nothing of it stays here under its number.
-                let file = match &again {
-                    Again::File { open, .. } => self.opener.runs.remove(open),
+                let run = match &again {
+                    Again::File { open, .. } | Again::Sheet { open, .. } => {
+                        self.opener.runs.remove(open)
+                    }
                     Again::Address { .. } => None,
-                }
-                .and_then(|run| run.file);
+                };
+                // A sheet's step is asked again with it.
+                self.sheets.held = run
+                    .as_ref()
+                    .and_then(|run| run.sheet.as_ref())
+                    .map(|asked| (asked.step.clone(), asked.ask));
+                let file = run.and_then(|run| run.file);
                 self.hold_for_export(exporting::Held::Open { again, file }, cx);
             }
             Effect::Notice { text, error } => {
@@ -499,18 +538,56 @@ impl Workbench {
         let Some(file) = run.file.clone() else {
             return;
         };
+        // A sheet asked for by its name: its read is started, and what it
+        // says first heard, so one that can't be read ends here.
+        let asked = run
+            .sheet
+            .as_ref()
+            .map(|asked| (asked.sheet.clone(), asked.read.clone()));
         run.task = Some(cx.spawn(async move |this, cx| {
-            let opened = crate::xlsx::Book::open(&file).await;
+            let mut opened = crate::xlsx::Book::open(&file).await;
+            if let (Ok(book), Some((sheet, read))) = (&opened, &asked) {
+                book.read(sheet, read);
+                if let Err(why) = book.started().await {
+                    opened = Err(why);
+                }
+            }
             let _ = this.update(cx, |this, cx| {
+                // A sheet asked that can't be read: said under its command
+                // too, in its own words, since the one shown stays.
+                let refused = match (&opened, &asked) {
+                    (Err(why), Some((sheet, read))) => {
+                        let name = file.name();
+                        Some(match why {
+                            crate::xlsx::Refused::NoHeader => {
+                                crate::xlsx::no_header(&name, sheet, read.header)
+                            }
+                            why => why.words(&name),
+                        })
+                    }
+                    _ => None,
+                };
+                let ask = this.opener.runs.get(&open).and_then(|run| run.sheet.as_ref());
+                let ask = ask.map_or(0, |asked| asked.ask);
                 let told = opened.map(|book| {
                     let listed = book.listed();
-                    let sheet = listed.sheets[listed.first].name.clone();
+                    let sheet = match &asked {
+                        Some((sheet, _)) => sheet.clone(),
+                        None => listed.sheets[listed.first].name.clone(),
+                    };
                     if let Some(run) = this.opener.runs.get_mut(&open) {
                         run.book = Some(book);
                     }
                     sheet
                 });
+                let live = this.opening.beside().is_some_and(
+                    |beside| matches!(beside, Beside::Listing { number, .. } if number.get() == open),
+                );
                 this.opening_event(Event::Listed { open, told }, cx);
+                if let Some(words) = refused.filter(|_| live) {
+                    this.say_for(ask, "refused", words.clone(), true, cx);
+                    this.notice = Some(Notice::new(words.into(), true, About::File));
+                }
             });
         }));
     }
@@ -662,8 +739,8 @@ impl Workbench {
                 window,
             };
             let keep = match read {
-                ReadAs::Sheet(sheet) => {
-                    let started = start_sheet(&engine, file, stop, book, open, &sheet).await;
+                ReadAs::Sheet(sheet, read) => {
+                    let started = start_sheet(&engine, file, stop, book, open, &sheet, &read).await;
                     match started {
                         Ok((host, started)) => load.run(&this, cx, host, Ok(started)).await,
                         Err(error) => load.failed(&this, cx, &error),
@@ -754,7 +831,7 @@ impl Workbench {
                 let source = source_of(&file.what, run.file.as_ref(), None);
                 self.show_parquet(file, source, *opened, cx);
             }
-            Some(Read::Chunked(first)) => self.show_chunked(file, *first, cx),
+            Some(Read::Chunked(first)) => self.show_chunked(file, *first, run.sheet, cx),
             None => {}
         }
     }
@@ -776,6 +853,8 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let (what, open) = (file.what, file.open);
+        // Nothing of a workbook shown before it stays.
+        self.sheet_shown(None);
         let sql_name = file.sql_name.unwrap_or_default();
         let sample = what.source == Source::Sample;
         let summary = FileSummary::parquet(&what.name, opened.summary, sample);
@@ -857,7 +936,13 @@ impl Workbench {
     }
 
     /// A chunked file's first chunk, `first`, is a table: show it.
-    fn show_chunked(&mut self, file: File, first: FirstChunk, cx: &mut Context<Self>) {
+    fn show_chunked(
+        &mut self,
+        file: File,
+        first: FirstChunk,
+        asked: Option<super::sheets::Asked>,
+        cx: &mut Context<Self>,
+    ) {
         let FirstChunk {
             chunk,
             bytes,
@@ -891,7 +976,13 @@ impl Workbench {
                 (SourceKind::Csv, read, gone)
             }
             LoadReading::Lines { .. } => (SourceKind::Jsonl, None, Vec::new()),
-            LoadReading::Sheet { .. } => (SourceKind::Xlsx, None, Vec::new()),
+            // A sheet's are kept whole: a column may arrive after its first
+            // rows, and the module reads it as asked from then. A new
+            // header's row carries none (`plan::sheet_changes`).
+            LoadReading::Sheet { reading } => {
+                self.kept_reads(reading.read.clone());
+                (SourceKind::Xlsx, reading.read.clone().stored(), Vec::new())
+            }
         };
         let view = Controller::of_file(
             SourceView {
@@ -941,7 +1032,13 @@ impl Workbench {
         self.watch_table(&table, Some(FILE_MARKS), file.at, cx);
         let said = match &reading {
             LoadReading::Csv { opening, .. } => opening.said(),
-            LoadReading::Lines { .. } | LoadReading::Sheet { .. } => Vec::new(),
+            LoadReading::Sheet { reading } => reading.said(),
+            LoadReading::Lines { .. } => Vec::new(),
+        };
+        // A sheet's opening says which it is, before its rows.
+        let opened = match &reading {
+            LoadReading::Sheet { reading } => Some(reading.opened_said()),
+            _ => None,
         };
         let mut load = CsvLoad {
             state: IngestState::Loading,
@@ -987,7 +1084,33 @@ impl Workbench {
             }),
         };
         // Its kept views come back once it's read to its end.
-        self.file_shown(file.what.from);
+        let sheet = opened.is_some();
+        match (&asked, opened) {
+            // A sheet of the workbook that was shown: the log goes on, and
+            // what the sheet was left with waits for its rows.
+            (Some(asked), Some(opened)) => {
+                self.sheet_shown(Some(asked));
+                if let Load::Open { view, .. } = &self.load {
+                    let (line, words, origin, at) = asked.step.clone().unwrap_or_else(|| {
+                        (None, opened.clone(), file.what.from, crate::log::now())
+                    });
+                    self.log
+                        .open_sheet(line, words, opened.clone(), view, origin, at);
+                }
+                self.sheet_coming();
+                // The bar's answer, of the step that asked.
+                if asked.step.is_some() {
+                    self.say_for(asked.ask, "done", format!("{opened}."), false, cx);
+                }
+            }
+            (_, opened) => {
+                self.sheet_shown(None);
+                self.file_shown(file.what.from);
+                if let Some(opened) = opened {
+                    self.log.lead_opening(opened);
+                }
+            }
+        }
         // What the opening says of how the file was read: its entry's
         // lines, then an entry for each column the first chunk widened.
         self.log.opening_says(said);
@@ -1005,6 +1128,10 @@ impl Workbench {
         }
         for widened in &widened {
             self.say_widened(widened);
+        }
+        // A sheet's rows passed over above its header are its notice's.
+        if sheet {
+            self.sheet_says(true, false);
         }
         // A JSON Lines file's first chunk widens nothing (it is sniffed
         // whole), and one read whole in it has no late column to show.

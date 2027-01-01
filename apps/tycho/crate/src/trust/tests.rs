@@ -49,6 +49,9 @@ fn visit() -> Counts {
         webkit: false,
         worker_refused: false,
         rule: Some("default-src 'none'; connect-src 'self'; frame-ancestors 'none'".into()),
+        // A visit that opened a workbook: what reads one is in.
+        xlsx: Support::In,
+        xlsx_bytes: 199_270.0,
     }
 }
 
@@ -608,4 +611,99 @@ fn kept_views_are_rows_of_their_own_with_the_total_and_the_browsers_sentence() {
     assert_eq!(view.kept.len(), 1);
     assert_eq!(view.kept[0].value, "No copy of a file");
     assert!(!view.kept[0].forget_all);
+}
+
+/// Until XLSX support is in, the offline line is of the other formats, and
+/// a line of its own says so with the press that loads it (Excel 21).
+#[test]
+fn xlsx_support_is_said_until_it_is_in() {
+    let mut counts = visit();
+    for (support, state, text, button) in [
+        (
+            Support::None,
+            "none",
+            "XLSX support isn't loaded yet.",
+            Some("Load it (195 KiB)"),
+        ),
+        (Support::Loading, "loading", "Loading XLSX support…", None),
+        (
+            Support::Failed,
+            "failed",
+            "XLSX support couldn't be loaded.",
+            Some("Try again"),
+        ),
+    ] {
+        counts.xlsx = support;
+        let view = written(&counts, strict(), None);
+        assert_eq!(view.offline, Some(OFFLINE_BUT_XLSX), "{support:?}");
+        let line = view.xlsx.expect("a line until it is in");
+        assert_eq!(
+            (line.state, line.text, line.button.as_deref()),
+            (state, text, button)
+        );
+        // The first screen's foot stays as it is.
+        assert_eq!(view.foot, Some(FOOT));
+    }
+    counts.xlsx = Support::In;
+    let view = written(&counts, strict(), None);
+    assert_eq!((view.offline, view.xlsx), (Some(OFFLINE), None));
+    // A size the build didn't say isn't made up; one is said in whole KiB.
+    assert_eq!(
+        xlsx_line(Support::None, 0.0).unwrap().button.as_deref(),
+        Some("Load it")
+    );
+    assert_eq!(
+        xlsx_line(Support::None, 1_299_000.0)
+            .unwrap()
+            .button
+            .as_deref(),
+        Some("Load it (1,269 KiB)")
+    );
+    // Before the page has loaded the offline line waits, the support's
+    // doesn't.
+    counts.xlsx = Support::None;
+    counts.loaded = false;
+    let view = written(&counts, strict(), None);
+    assert!(view.offline.is_none() && view.xlsx.is_some());
+}
+
+/// The offline line is said again as it comes to hold for XLSX files too.
+#[test]
+fn the_offline_line_is_said_again_once_xlsx_support_is_in() {
+    let mut trust = Trust::default();
+    let mut counts = visit();
+    counts.xlsx = Support::None;
+    trust.take(counts.clone());
+    trust.settle(true);
+    let first = trust.view(strict()).news.expect("said");
+    assert_eq!(first.text, OFFLINE_BUT_XLSX);
+    counts.xlsx = Support::Loading;
+    trust.take(counts.clone());
+    trust.settle(true);
+    assert_eq!(trust.view(strict()).news, Some(first.clone()));
+    counts.xlsx = Support::In;
+    trust.take(counts);
+    trust.settle(true);
+    let whole = trust.view(strict()).news.expect("said again");
+    assert_eq!(whole.text, OFFLINE);
+    assert!(whole.id > first.id);
+}
+
+/// A page's counts written before there was such support read as none.
+#[test]
+fn counts_say_the_support_in_one_word() {
+    let written = serde_json::to_value(visit()).unwrap();
+    assert_eq!(written["xlsx"], "in");
+    assert_eq!(written["xlsxBytes"], 199_270.0);
+    for (word, support) in [
+        ("none", Support::None),
+        ("loading", Support::Loading),
+        ("failed", Support::Failed),
+        ("in", Support::In),
+    ] {
+        let mut value = written.clone();
+        value["xlsx"] = word.into();
+        let read: Counts = serde_json::from_value(value).unwrap();
+        assert_eq!(read.xlsx, support);
+    }
 }

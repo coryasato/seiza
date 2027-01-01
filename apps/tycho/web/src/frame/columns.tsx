@@ -447,7 +447,7 @@ export function ColumnList({ state }: { state: FrameState }) {
   const shown = columns.filter((column) => !column.hidden).length;
   // The open profile, if it was opened in this file and its column is
   // still one of it: another file closes it.
-  const file = state.log.entries[0]?.id ?? 0;
+  const file = state.log.opening ?? 0;
   const asked = useOpenProfile();
   const open = asked && asked.file === file && columns.some((column) => column.name === asked.column) ? asked : null;
   const openColumn = open?.column ?? null;

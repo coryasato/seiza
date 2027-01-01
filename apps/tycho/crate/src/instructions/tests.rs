@@ -50,6 +50,7 @@ fn fresh() -> Catalog {
         reading: Some(ReadFacts {
             sniffed: orders(),
             stopped: false,
+            sheet: None,
         }),
         export: Default::default(),
         numbered: Default::default(),
@@ -105,9 +106,43 @@ fn corrected() -> Catalog {
 }
 
 /// Every catalog an example is planned against: one of them takes it.
+/// The orders as a sheet of a workbook, read to its end: its header in
+/// row 1, a column of dates with a stray, and another sheet beside it.
+fn workbook() -> Catalog {
+    let mut columns = orders();
+    columns.push(ColumnInfo::new("due", "VARCHAR"));
+    let sheet = |name: &str| crate::xlsx::Sheet {
+        name: name.into(),
+        hidden: false,
+        chart: false,
+        cells: true,
+    };
+    let held = columns.iter().map(|column| match &*column.name {
+        "due" => (0, 24_999),
+        _ => (0, 0),
+    });
+    Catalog {
+        view: Controller::of_file(source(SourceKind::Xlsx, "sales.xlsx", 25_000), &columns),
+        reading: Some(ReadFacts {
+            sheet: Some(crate::command::plan::SheetFacts {
+                name: "Orders".into(),
+                sheets: vec![sheet("Orders"), sheet("March")],
+                header: Some(1),
+                heads: (1..=70).collect(),
+                last: Some(25_001),
+                held: Some(held.collect()),
+            }),
+            sniffed: columns,
+            stopped: false,
+        }),
+        ..fresh()
+    }
+}
+
 fn catalogs() -> Vec<Catalog> {
     vec![
         fresh(),
+        workbook(),
         arranged(),
         corrected(),
         grouped(r#"{"group": {"keys": ["country"]}}"#),

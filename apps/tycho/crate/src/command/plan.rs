@@ -197,6 +197,28 @@ pub struct ReadFacts {
     /// The last read was stopped, or stopped itself, part way: the same
     /// reading asked again reads the rest.
     pub stopped: bool,
+    /// The open sheet's, where the file is a workbook: `sniffed` are then
+    /// its columns as its cells type them.
+    pub sheet: Option<SheetFacts>,
+}
+
+/// What `read` is checked against of a workbook's open sheet
+/// (`crate::xlsx::Reading`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SheetFacts {
+    pub name: String,
+    pub sheets: Vec<crate::xlsx::Sheet>,
+    /// The row that names the columns now, from 1; none where none does.
+    pub header: Option<u32>,
+    /// The sheet's first rows that hold something, by their numbers: one
+    /// before the last of them and not among them holds nothing.
+    pub heads: Vec<u32>,
+    /// The sheet's last row with a value, once it's read to its end.
+    pub last: Option<u32>,
+    /// By column, as [`ReadFacts::sniffed`]: how many of its cells are
+    /// numbers, and how many dates; none until the sheet is read to its
+    /// end.
+    pub held: Option<Vec<(u64, u64)>>,
 }
 
 impl Catalog {
@@ -247,6 +269,9 @@ pub struct Plan {
     /// A `read` step's corrections, the whole reading after it: the file
     /// is read again with them (the view's source holds them too).
     pub reads: Option<Corrections>,
+    /// `read sheet`'s sheet, by the workbook's own name for it: it opens in
+    /// the place of the one shown.
+    pub sheet: Option<String>,
     /// An `export` or `sql` step: on a line of its own, so the action's
     /// one step, changing nothing of the view.
     pub export: Option<Exporting>,
@@ -559,6 +584,7 @@ fn planned(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
     let mut ask = None;
     let mut opens = None;
     let mut reads = None;
+    let mut sheet = None;
     let mut export = None;
     let mut checked = Vec::with_capacity(steps.len());
     let several = steps.len() > 1;
@@ -1373,16 +1399,7 @@ fn planned(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                 if source.kind == SourceKind::Jsonl {
                     return Err(refuse(read_jsonl_refused(&source.name), false));
                 }
-                if source.kind == SourceKind::Xlsx {
-                    return Err(refuse(
-                        format!(
-                            "read can't correct how an XLSX file is read yet, and {} is one: how it was read is shown under its name.",
-                            said(&source.name)
-                        ),
-                        false,
-                    ));
-                }
-                if source.kind != SourceKind::Csv {
+                if !matches!(source.kind, SourceKind::Csv | SourceKind::Xlsx) {
                     return Err(refuse(
                         format!(
                             "read corrects how a CSV is read, and {} is a Parquet file: its columns' types are the file's own.",
@@ -1398,8 +1415,32 @@ fn planned(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                     ));
                 };
                 let before = source.read.clone().unwrap_or_default();
-                let (after, named) = read_changes(changes, &before, facts)
-                    .map_err(|(why, error)| refuse(why, error))?;
+                if let [ReadChange::Sheet(asked)] = changes.as_slice() {
+                    let Some(of) = &facts.sheet else {
+                        return Err(refuse(
+                            format!(
+                                "read sheet opens another sheet of a workbook, and {} is a CSV: it has none.",
+                                said(&source.name)
+                            ),
+                            false,
+                        ));
+                    };
+                    let name = sheet_named(asked, of).map_err(|why| refuse(why, false))?;
+                    let change = ReadChange::Sheet(name.clone());
+                    checked.push(Checked {
+                        line: read_line(&[change.written_as("")]),
+                        words: format!("Open the sheet {}", said(&name)),
+                        json: serde_json::json!({ "read": { "sheet": name } }),
+                        pins: None,
+                    });
+                    sheet = Some(name);
+                    continue;
+                }
+                let (after, named) = match &facts.sheet {
+                    Some(of) => sheet_changes(changes, &before, facts, of),
+                    None => read_changes(changes, &before, facts),
+                }
+                .map_err(|(why, error)| refuse(why, error))?;
                 let written = |write: fn(&ReadChange, &str) -> String| {
                     named
                         .iter()
@@ -1492,6 +1533,7 @@ fn planned(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
         ask,
         opens,
         reads,
+        sheet,
         export,
         steps: checked,
         runs_in: None,
@@ -1669,6 +1711,12 @@ fn read_changes(
                         after.found(&info.name);
                     }
                     ColumnAs::Numbers if varchar => after.read_as_numbers(&info.name),
+                    ColumnAs::Dates => {
+                        return Err((
+                            "as dates is for a workbook's column of mixed cells: a CSV's dates are read by their order (read dates day first).".into(),
+                            false,
+                        ));
+                    }
                     ColumnAs::Numbers => {
                         let holds = match kind {
                             Kind::Time => "dates or times",
@@ -1715,6 +1763,15 @@ fn read_changes(
                 after.first_row = Some(*row);
                 String::new()
             }
+            ReadChange::Header(_) => {
+                return Err((
+                    "header row is a workbook's sheet's: a CSV's first row is read as names or as data (read first row as data).".into(),
+                    false,
+                ));
+            }
+            ReadChange::Sheet(_) => {
+                return Err(("A CSV has no sheets.".into(), false));
+            }
             ReadChange::AsFound => {
                 after = Corrections::default();
                 String::new()
@@ -1728,6 +1785,219 @@ fn read_changes(
     Ok((after, named))
 }
 
+/// The sheet `asked` names among the workbook's: by its name as written,
+/// else whatever its letters' case where one sheet alone reads so. A chart,
+/// a sheet with no cell, and the one open are refused.
+fn sheet_named(asked: &str, of: &SheetFacts) -> Result<String, String> {
+    let exact = of.sheets.iter().find(|sheet| sheet.name == asked);
+    let found = exact.or_else(|| {
+        let mut alike = of
+            .sheets
+            .iter()
+            .filter(|sheet| sheet.name.to_lowercase() == asked.to_lowercase());
+        alike.next().filter(|_| alike.next().is_none())
+    });
+    let Some(sheet) = found else {
+        let read: Vec<String> = of
+            .sheets
+            .iter()
+            .filter(|sheet| sheet.cells)
+            .take(8)
+            .map(|sheet| said(&sheet.name))
+            .collect();
+        return Err(format!(
+            "No sheet named {}. The workbook's sheets: {}.",
+            said(asked),
+            read.join(", ")
+        ));
+    };
+    let shown = said(&sheet.name);
+    if sheet.chart {
+        return Err(format!("{shown} is a chart: it has no cells to read."));
+    }
+    if !sheet.cells {
+        return Err(format!("{shown} has no cell to read."));
+    }
+    if sheet.name == of.name {
+        return Err(format!("{shown} is the sheet open now."));
+    }
+    Ok(sheet.name.clone())
+}
+
+/// `read`'s changes checked against a workbook's open sheet
+/// (`docs/DECISIONS.md`, "Scope", 2026-12-30, "A workbook takes three
+/// corrections…"): a column as text, numbers, dates, or found, and the
+/// header's row. The dates' order, the decimal mark, the delimiter, and the
+/// first row are refused with why.
+fn sheet_changes(
+    changes: &[ReadChange],
+    before: &Corrections,
+    facts: &ReadFacts,
+    of: &SheetFacts,
+) -> Result<(Corrections, Named), (String, bool)> {
+    let mut after = before.clone();
+    let mut named = Vec::with_capacity(changes.len());
+    let mut columns = Vec::new();
+    let anew = changes
+        .iter()
+        .any(|change| matches!(change, ReadChange::Header(_)));
+    for change in changes {
+        let name = match change {
+            ReadChange::Column { column, read } => {
+                if anew {
+                    return Err((
+                        "A new header row makes new columns, so a column is read as text, numbers, or dates in a line after it.".into(),
+                        true,
+                    ));
+                }
+                let index = resolve(column, &facts.sniffed).map_err(|why| (why, true))?;
+                let info = &facts.sniffed[index];
+                let shown = said(&info.name);
+                if columns.contains(&index) {
+                    return Err((
+                        format!("read takes each column once, and {shown} is there twice."),
+                        true,
+                    ));
+                }
+                columns.push(index);
+                let now = after.column(&info.name);
+                let kind = Kind::of(info);
+                let held = of.held.as_ref().and_then(|held| held.get(index));
+                match read {
+                    ColumnAs::Text if now == Some(crate::read::ColumnRead::Text) => {
+                        return Err((format!("{shown} is read as text already."), false));
+                    }
+                    ColumnAs::Text if now.is_none() && info.data_type == "VARCHAR" => {
+                        return Err((format!("{shown} is text already."), false));
+                    }
+                    ColumnAs::Text => after.read_as_text(&info.name),
+                    ColumnAs::Numbers if now == Some(crate::read::ColumnRead::Numbers) => {
+                        return Err((format!("{shown} is read as numbers already."), false));
+                    }
+                    ColumnAs::Numbers if now.is_none() && kind == Kind::Number => {
+                        return Err((format!("{shown} holds numbers already."), false));
+                    }
+                    ColumnAs::Numbers if matches!(held, Some((0, _))) => {
+                        return Err((
+                            format!("{shown} holds no number, so as numbers would empty it."),
+                            false,
+                        ));
+                    }
+                    ColumnAs::Numbers => after.read_as_numbers(&info.name),
+                    ColumnAs::Dates if now == Some(crate::read::ColumnRead::Dates) => {
+                        return Err((format!("{shown} is read as dates already."), false));
+                    }
+                    ColumnAs::Dates
+                        if now.is_none() && matches!(&*info.data_type, "DATE" | "TIMESTAMP") =>
+                    {
+                        return Err((format!("{shown} holds dates already."), false));
+                    }
+                    ColumnAs::Dates if matches!(held, Some((_, 0))) => {
+                        return Err((
+                            format!("{shown} holds no date, so as dates would empty it."),
+                            false,
+                        ));
+                    }
+                    ColumnAs::Dates => after.read_as_dates(&info.name),
+                    ColumnAs::Found => {
+                        if !after.found(&info.name) {
+                            return Err((
+                                format!("{shown} is read as its cells are already."),
+                                false,
+                            ));
+                        }
+                    }
+                }
+                info.name.clone()
+            }
+            ReadChange::Header(row) => {
+                let row = *row;
+                let count = |row: u32| crate::dataset::format_count(row.into());
+                let same = match (before.header, of.header) {
+                    (Some(asked), _) => asked == row,
+                    (None, found) => found.unwrap_or(0) == row,
+                };
+                if same && row == 0 {
+                    return Err(("No row names the columns already.".into(), false));
+                }
+                if same {
+                    return Err((
+                        format!("The columns are named from row {} already.", count(row)),
+                        false,
+                    ));
+                }
+                if let Some(last) = of.last.filter(|last| row > *last) {
+                    return Err((
+                        format!(
+                            "The sheet's last row with a value is {}, so row {} can't name the columns.",
+                            count(last),
+                            count(row)
+                        ),
+                        false,
+                    ));
+                }
+                let listed = of.heads.last().copied().unwrap_or(0);
+                if row > 0 && row <= listed && !of.heads.contains(&row) {
+                    return Err((
+                        format!(
+                            "Row {} holds nothing, so it can't name the columns.",
+                            count(row)
+                        ),
+                        false,
+                    ));
+                }
+                // New columns, under names of their own: none read as the
+                // visitor said of another row's.
+                after = Corrections {
+                    header: Some(row),
+                    ..Corrections::default()
+                };
+                String::new()
+            }
+            ReadChange::Dates(_) => {
+                return Err((
+                    "A workbook stores a date as a date, so there is no order to choose. A column of mixed cells is read as dates by its name: read due as dates.".into(),
+                    false,
+                ));
+            }
+            ReadChange::Numbers(_) => {
+                return Err((
+                    "A workbook stores a number as a number, so it has no decimal mark to choose. Numbers typed as text stay text: save the sheet as a CSV to read them with a mark.".into(),
+                    false,
+                ));
+            }
+            ReadChange::Delimiter(_) => {
+                return Err((
+                    "A workbook has no delimiter: its cells are its own.".into(),
+                    false,
+                ));
+            }
+            ReadChange::FirstRow(_) => {
+                return Err((
+                    "A sheet's columns are named by a row's number: read header row 4, or read header none.".into(),
+                    false,
+                ));
+            }
+            ReadChange::Sheet(_) => {
+                return Err((
+                    "read sheet opens another sheet, so it's written alone: read sheet \"March\"."
+                        .into(),
+                    true,
+                ));
+            }
+            ReadChange::AsFound => {
+                after = Corrections::default();
+                String::new()
+            }
+        };
+        named.push((change.clone(), name));
+    }
+    if after == *before && !facts.stopped {
+        return Err(("The sheet is read that way already.".into(), false));
+    }
+    Ok((after, named))
+}
+
 /// A checked `read` as an agent writes it.
 fn read_json(named: &[(ReadChange, String)]) -> serde_json::Value {
     if matches!(named, [(ReadChange::AsFound, _)]) {
@@ -1737,7 +2007,16 @@ fn read_json(named: &[(ReadChange, String)]) -> serde_json::Value {
     let mut settings = serde_json::Map::new();
     let mut columns = Vec::new();
     for (change, name) in named {
-        let (key, value) = match change {
+        let (key, value): (&str, String) = match change {
+            ReadChange::Header(0) => {
+                settings.insert("header".into(), "none".into());
+                continue;
+            }
+            ReadChange::Header(row) => {
+                settings.insert("header".into(), (*row).into());
+                continue;
+            }
+            ReadChange::Sheet(sheet) => ("sheet", sheet.clone()),
             ReadChange::Column { read, .. } => {
                 columns.push(serde_json::json!({ "column": name, "as": read.word() }));
                 continue;
@@ -4252,13 +4531,316 @@ mod tests {
         if let Some(read) = read {
             catalog.view.set_read(read);
         }
-        catalog.reading = Some(ReadFacts { sniffed, stopped });
+        catalog.reading = Some(ReadFacts {
+            sniffed,
+            stopped,
+            sheet: None,
+        });
         catalog
     }
 
     fn why(text: &str, catalog: &Catalog) -> (String, bool) {
         let refusal = run(text, catalog).unwrap_err();
         (refusal.why, refusal.error)
+    }
+
+    /// A workbook's sheet "Orders", read to its end: `id` whole numbers,
+    /// `due` text for one stray among dates, `note` text alone, `when`
+    /// dates; its header in row 4 of 100, rows 1, 2, and 4 on holding
+    /// something; beside it the sheets March, a hidden one, an empty one,
+    /// and a chart.
+    fn sheet(read: Option<Corrections>, loaded: bool) -> Catalog {
+        let columns = vec![
+            ColumnInfo::new("id", "BIGINT"),
+            ColumnInfo::new("due", "VARCHAR"),
+            ColumnInfo::new("note", "VARCHAR"),
+            ColumnInfo::new("when", "DATE"),
+        ];
+        let listed = |name: &str, hidden: bool, chart: bool, cells: bool| crate::xlsx::Sheet {
+            name: name.into(),
+            hidden,
+            chart,
+            cells,
+        };
+        let mut view = Controller::of_file(
+            SourceView {
+                kind: SourceKind::Xlsx,
+                name: "sales.xlsx".into(),
+                rows: 96,
+                read: None,
+            },
+            &columns,
+        );
+        if let Some(read) = read {
+            view.set_read(read);
+        }
+        let mut catalog = catalog(false);
+        catalog.view = view;
+        catalog.reading = Some(ReadFacts {
+            sniffed: columns,
+            stopped: false,
+            sheet: Some(SheetFacts {
+                name: "Orders".into(),
+                sheets: vec![
+                    listed("Orders", false, false, true),
+                    listed("March", false, false, true),
+                    listed("Rates", true, false, true),
+                    listed("Empty", false, false, false),
+                    listed("By month", false, true, false),
+                    listed("march", false, false, true),
+                    listed("Totals", false, false, true),
+                ],
+                header: Some(4),
+                heads: [1, 2].into_iter().chain(4..=72).collect(),
+                last: loaded.then_some(100),
+                held: loaded.then(|| vec![(96, 0), (0, 95), (0, 0), (0, 96)]),
+            }),
+        });
+        catalog
+    }
+
+    #[test]
+    fn a_sheets_column_is_read_as_text_numbers_dates_or_found() {
+        let plain = sheet(None, true);
+        let plan = run("read DUE as dates, id as text", &plain).unwrap();
+        let mut after = Corrections::default();
+        after.read_as_dates("due");
+        after.read_as_text("id");
+        assert_eq!(plan.reads, Some(after.clone()));
+        assert_eq!(plan.sheet, None);
+        assert_eq!(plan.view.source().read, Some(after.clone()));
+        let step = &plan.steps[0];
+        assert_eq!(step.line, "read due as dates, id as text");
+        assert_eq!(step.words, r#"Read "due" as dates and "id" as text"#);
+        assert_eq!(
+            step.json.to_string(),
+            r#"{"read":{"columns":[{"column":"due","as":"dates"},{"column":"id","as":"text"}]}}"#
+        );
+        // What a column is already, by its cells or by the visitor.
+        for (text, said) in [
+            ("read note as text", r#""note" is text already."#),
+            ("read id as numbers", r#""id" holds numbers already."#),
+            ("read when as dates", r#""when" holds dates already."#),
+            (
+                "read id as found",
+                r#""id" is read as its cells are already."#,
+            ),
+            (
+                "read note as numbers",
+                r#""note" holds no number, so as numbers would empty it."#,
+            ),
+            (
+                "read note as dates",
+                r#""note" holds no date, so as dates would empty it."#,
+            ),
+            (
+                "read id as dates",
+                r#""id" holds no date, so as dates would empty it."#,
+            ),
+            ("read as found", "The sheet is read that way already."),
+        ] {
+            assert_eq!(why(text, &plain), (said.to_owned(), false), "{text}");
+        }
+        let read = sheet(Some(after.clone()), true);
+        for (text, said) in [
+            ("read due as dates", r#""due" is read as dates already."#),
+            ("read id as text", r#""id" is read as text already."#),
+        ] {
+            assert_eq!(why(text, &read), (said.to_owned(), false), "{text}");
+        }
+        let mut as_numbers = Corrections::default();
+        as_numbers.read_as_numbers("due");
+        assert_eq!(
+            why("read due as numbers", &sheet(Some(as_numbers), true)),
+            (r#""due" is read as numbers already."#.into(), false)
+        );
+        // From one reading to another, and back to its cells' own.
+        let plan = run("read id as numbers, due as found", &read).unwrap();
+        let mut numbers = Corrections::default();
+        numbers.read_as_numbers("id");
+        assert_eq!(plan.reads, Some(numbers));
+        assert_eq!(
+            run("read as found", &read).unwrap().reads,
+            Some(Corrections::default())
+        );
+        // Still loading, its cells aren't counted: nothing is refused for
+        // what it may hold.
+        let loading = sheet(None, false);
+        assert!(run("read note as dates", &loading).is_ok());
+        assert_eq!(
+            why("read due as dates, DUE as text", &plain),
+            (
+                r#"read takes each column once, and "due" is there twice."#.into(),
+                true
+            )
+        );
+    }
+
+    #[test]
+    fn a_sheets_header_is_a_row_that_holds_something_or_none() {
+        let plain = sheet(None, true);
+        let plan = run("read header row 5", &plain).unwrap();
+        let after = Corrections {
+            header: Some(5),
+            ..Corrections::default()
+        };
+        assert_eq!(plan.reads, Some(after.clone()));
+        assert!(Corrections::default().opens_anew(&after));
+        // The columns it makes are new: no reading of the old ones stays.
+        let mut read = Corrections::default();
+        read.read_as_dates("due");
+        let corrected = sheet(Some(read), true);
+        assert_eq!(
+            run("read header row 5", &corrected).unwrap().reads,
+            Some(after.clone())
+        );
+        assert_eq!(plan.steps[0].line, "read header row 5");
+        assert_eq!(plan.steps[0].words, "Read row 5 as the columns' names");
+        assert_eq!(plan.steps[0].json.to_string(), r#"{"read":{"header":5}}"#);
+        let none = run("read header none", &plain).unwrap();
+        assert_eq!(none.reads.unwrap().header, Some(0));
+        assert_eq!(
+            none.steps[0].json.to_string(),
+            r#"{"read":{"header":"none"}}"#
+        );
+        for (text, said) in [
+            (
+                "read header row 4",
+                "The columns are named from row 4 already.",
+            ),
+            (
+                "read header row 3",
+                "Row 3 holds nothing, so it can't name the columns.",
+            ),
+            (
+                "read header row 101",
+                "The sheet's last row with a value is 100, so row 101 can't name the columns.",
+            ),
+        ] {
+            assert_eq!(why(text, &plain), (said.to_owned(), false), "{text}");
+        }
+        // The last row may name them, over no rows; one past what the start
+        // read is the read's to refuse.
+        assert!(run("read header row 100", &plain).is_ok());
+        assert!(run("read header row 90", &sheet(None, false)).is_ok());
+        assert!(run("read header row 5000", &sheet(None, false)).is_ok());
+        // The visitor's own row, asked again; and none, where none was found.
+        let asked = sheet(Some(after), true);
+        assert_eq!(
+            why("read header row 5", &asked),
+            ("The columns are named from row 5 already.".into(), false)
+        );
+        assert!(run("read header row 4", &asked).is_ok());
+        assert_eq!(
+            run("read as found", &asked).unwrap().reads,
+            Some(Corrections::default())
+        );
+        let mut headless = sheet(None, true);
+        headless
+            .reading
+            .as_mut()
+            .unwrap()
+            .sheet
+            .as_mut()
+            .unwrap()
+            .header = None;
+        assert_eq!(
+            why("read header none", &headless),
+            ("No row names the columns already.".into(), false)
+        );
+        assert_eq!(
+            why("read header row 5, id as text", &plain),
+            (
+                "A new header row makes new columns, so a column is read as text, numbers, or dates in a line after it.".into(),
+                true
+            )
+        );
+    }
+
+    #[test]
+    fn a_csvs_settings_are_refused_of_a_sheet_with_why_and_a_sheets_of_a_csv() {
+        let plain = sheet(None, true);
+        for (text, starts) in [
+            ("read dates day first", "A workbook stores a date as a date"),
+            (
+                "read numbers decimal comma",
+                "A workbook stores a number as a number",
+            ),
+            (
+                "read numbers as found",
+                "A workbook stores a number as a number",
+            ),
+            ("read delimiter semicolon", "A workbook has no delimiter"),
+            (
+                "read first row as data",
+                "A sheet's columns are named by a row's number",
+            ),
+        ] {
+            let (said, error) = why(text, &plain);
+            assert!(said.starts_with(starts) && !error, "{text}: {said}");
+        }
+        let csv = csv(None, false);
+        for (text, starts) in [
+            ("read zip as dates", "as dates is for a workbook's column"),
+            ("read header row 2", "header row is a workbook's sheet's"),
+            ("read header none", "header row is a workbook's sheet's"),
+            (
+                r#"read sheet "March""#,
+                "read sheet opens another sheet of a workbook",
+            ),
+        ] {
+            let (said, error) = why(text, &csv);
+            assert!(said.starts_with(starts) && !error, "{text}: {said}");
+        }
+    }
+
+    #[test]
+    fn another_sheet_is_named_as_the_workbook_names_it() {
+        let plain = sheet(None, true);
+        let plan = run(r#"read sheet "Rates""#, &plain).unwrap();
+        assert_eq!(plan.sheet.as_deref(), Some("Rates"));
+        assert_eq!(plan.reads, None);
+        assert_eq!(plan.steps[0].line, r#"read sheet "Rates""#);
+        assert_eq!(plan.steps[0].words, r#"Open the sheet "Rates""#);
+        assert_eq!(
+            plan.steps[0].json.to_string(),
+            r#"{"read":{"sheet":"Rates"}}"#
+        );
+        // Whatever its letters' case, where one sheet alone reads so; as
+        // written, where two do.
+        assert_eq!(
+            run("read sheet rates", &plain).unwrap().sheet.as_deref(),
+            Some("Rates")
+        );
+        assert_eq!(
+            run("read sheet march", &plain).unwrap().sheet.as_deref(),
+            Some("march")
+        );
+        assert_eq!(
+            run("read sheet March", &plain).unwrap().sheet.as_deref(),
+            Some("March")
+        );
+        for (text, said) in [
+            (
+                r#"read sheet "Orders""#,
+                r#""Orders" is the sheet open now."#,
+            ),
+            (
+                r#"read sheet "By month""#,
+                r#""By month" is a chart: it has no cells to read."#,
+            ),
+            ("read sheet Empty", r#""Empty" has no cell to read."#),
+            (
+                "read sheet MARCH",
+                r#"No sheet named "MARCH". The workbook's sheets: "Orders", "March", "Rates", "march", "Totals"."#,
+            ),
+            (
+                "read sheet April",
+                r#"No sheet named "April". The workbook's sheets: "Orders", "March", "Rates", "march", "Totals"."#,
+            ),
+        ] {
+            assert_eq!(why(text, &plain), (said.to_owned(), false), "{text}");
+        }
     }
 
     #[test]

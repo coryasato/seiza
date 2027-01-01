@@ -1231,7 +1231,7 @@ export function Toolbar({ state }: { state: FrameState }) {
   const current = useOpen();
   const finding = useFind() !== null;
   // A file closed or replaced: what was open goes with it, find too.
-  const opening = state.log.entries[0]?.id ?? null;
+  const opening = state.log.opening;
   useEffect(() => {
     setOpen(null);
     closeFind('none');

@@ -36,14 +36,14 @@ import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState, useSyn
 import { act, appNow, canvasKeys, getFind, subscribeFind } from './core.ts';
 import { Badge, Icon } from './icons.tsx';
 import { usePhone } from './log.tsx';
-import { type ColumnType, type FrameState, getState, type ReadEditor, type ReadSettings } from './state.ts';
+import { type ColumnType, type FrameState, getState, type ReadEditor, type ReadSettings, type SheetEditor, type SheetSettings } from './state.ts';
 import { QUIET } from './toolbar.tsx';
 
-/** What opens it: a column added to a list, or the dates' field to focus;
- *  `back` where Escape gives focus. */
+/** What opens it: a column added to a list, or a field to focus (a CSV's
+ *  dates, a sheet's header row); `back` where Escape gives focus. */
 export interface ReadAsk {
-  add?: { column: string; as: 'text' | 'numbers' };
-  focus?: 'dates';
+  add?: { column: string; as: 'text' | 'numbers' | 'dates' };
+  focus?: 'dates' | 'header';
 }
 
 interface Open extends ReadAsk {
@@ -222,7 +222,8 @@ const NUMBERS = [
 function startFrom(from: ReadSettings, ask: ReadAsk): ReadSettings {
   const fields = { ...from, asText: [...from.asText], asNumbers: [...from.asNumbers] };
   const add = ask.add;
-  if (add) {
+  // A CSV has no column read as dates: its dates are read by their order.
+  if (add && add.as !== 'dates') {
     // One list a column, as the corrections keep it (`Corrections::found`).
     const [list, other] = add.as === 'text' ? [fields.asText, fields.asNumbers] : [fields.asNumbers, fields.asText];
     other.splice(0, other.length, ...other.filter((name) => name !== add.column));
@@ -328,17 +329,167 @@ function Editor({ editor, ask, big, title, close }: { editor: ReadEditor; ask: R
   );
 }
 
+/** The lists a sheet's column is read from: one list a column. */
+const SHEET_LISTS = [
+  { key: 'asText', as: 'text', label: 'Read as text' },
+  { key: 'asNumbers', as: 'numbers', label: 'Read as numbers' },
+  { key: 'asDates', as: 'dates', label: 'Read as dates' },
+] as const;
+
+/** "Read it differently…" for a workbook's sheet, as Excel 11, 12, and 19
+ *  draw it (`docs/DECISIONS.md`, "Scope", 2026-12-30, "A workbook takes
+ *  three corrections…"): the header's row by the sheet's own number, with
+ *  what that row holds under it, or none; then the columns read as text, as
+ *  numbers, and as dates, each list's hint saying what a column added to it
+ *  would leave empty. Every word is the app's (`file.sheetEditor`,
+ *  `crate/src/xlsx.rs`, `Editor`), and so is the command (`App.sheet_line`).
+ *  **Another header row opens the sheet anew,** so while one is typed the
+ *  columns' fields are the reading's and kept still. */
+function SheetFields({ editor, ask, big, title, close }: { editor: SheetEditor; ask: ReadAsk; big: boolean; title: boolean; close: (byAction: boolean) => void }) {
+  const [from] = useState<SheetSettings>(() => ({ header: editor.header, asText: editor.asText, asNumbers: editor.asNumbers, asDates: editor.asDates }));
+  const [fields, setFields] = useState<SheetSettings>(() => {
+    const fields = { header: from.header, asText: [...from.asText], asNumbers: [...from.asNumbers], asDates: [...from.asDates] };
+    const add = ask.add;
+    if (add) {
+      for (const list of SHEET_LISTS) fields[list.key] = fields[list.key].filter((name) => name !== add.column);
+      const to = SHEET_LISTS.find((list) => list.as === add.as);
+      if (to) fields[to.key].push(add.column);
+    }
+    return fields;
+  });
+  // What is typed in the header's field, while it is no row's number yet.
+  const [typed, setTyped] = useState(() => (from.header > 0 ? String(from.header) : ''));
+  const anew = fields.header !== from.header;
+  const shown = anew ? { ...from, header: fields.header } : fields;
+  const line = appNow()?.sheet_line(JSON.stringify(from), JSON.stringify(shown)) ?? null;
+  const preview = line ? appNow()?.line_preview(line) : undefined;
+  const ready = preview?.kind === 'command';
+  const fault = line && !ready && preview?.text ? { text: preview.text, error: preview.error } : null;
+  const typeOf = (name: string) => editor.columns.find((column) => column.name === name)?.kind ?? 'text';
+  const on = (name: string) => SHEET_LISTS.some((list) => shown[list.key].includes(name));
+  const row = fields.header;
+  const head =
+    row === 0
+      ? editor.noHeader
+      : (editor.heads.find((head) => head.row === row)?.text ?? (row <= editor.listed || (editor.last !== null && row > editor.last) ? editor.headEmpty : editor.headFar));
+  // What each column put on a list since would leave empty.
+  const hint = (key: 'asNumbers' | 'asDates') => {
+    const added = shown[key].filter((name) => !from[key].includes(name));
+    if (added.length === 0) return '';
+    if (editor.loadingHint) return editor.loadingHint;
+    return added.map((name) => editor.columns.find((column) => column.name === name)?.[key === 'asNumbers' ? 'numbersHint' : 'datesHint'] ?? '').join(' ');
+  };
+  const hints = { asText: editor.textHint, asNumbers: hint('asNumbers'), asDates: hint('asDates') };
+  const run = () => {
+    if (!ready || !line) return;
+    act(line);
+    close(true);
+  };
+  const height = big ? 'h-9 text-[13px]' : 'h-[26px] text-[12.5px]';
+  return (
+    <div data-read-editor="sheet" className={`flex flex-col ${big ? 'max-h-[calc(100dvh-80px)]' : 'max-h-[calc(100dvh-64px)]'}`}>
+      <div className={`flex min-h-0 flex-col gap-3.5 overflow-y-auto ${big ? 'px-4 py-3' : 'px-3 pt-3 pb-3'}`}>
+        {title && <Popover.Title className="m-0 text-[13px] font-medium text-foreground">{editor.title}</Popover.Title>}
+        <Field label={editor.headerLabel} hint={head}>
+          <div className="flex items-center gap-2">
+            <input
+              data-read-header
+              type="text"
+              inputMode="numeric"
+              aria-label={editor.headerLabel}
+              disabled={row === 0}
+              value={row === 0 ? '' : typed}
+              onChange={(event) => {
+                const text = event.target.value.replace(/\D/g, '').slice(0, 7);
+                setTyped(text);
+                const number = Number(text);
+                // Nothing typed is the row it opened on, never none.
+                setFields((was) => ({ ...was, header: number > 0 ? number : from.header || 1 }));
+              }}
+              onKeyDown={(event) => event.key === 'Enter' && run()}
+              className={`w-[72px] rounded-md border border-border-strong bg-background px-2.5 text-foreground tabular-nums outline-none focus-visible:border-accent disabled:opacity-50 ${height}`}
+            />
+            <label className={`flex cursor-pointer items-center gap-[7px] px-1.5 text-foreground-muted ${height}`}>
+              <input
+                type="checkbox"
+                data-read-no-header
+                checked={row === 0}
+                onChange={(event) => {
+                  const number = Number(typed);
+                  setFields((was) => ({ ...was, header: event.target.checked ? 0 : number > 0 ? number : from.header || 1 }));
+                  if (!event.target.checked && !(number > 0)) setTyped(String(from.header || 1));
+                }}
+                className="size-3.5 cursor-pointer accent-[var(--accent)]"
+              />
+              No header row
+            </label>
+          </div>
+        </Field>
+        {SHEET_LISTS.map((list) => (
+          <Field key={list.key} label={list.label} hint={anew ? editor.anewColumns : hints[list.key]}>
+            <ColumnList
+              label={list.label}
+              big={big}
+              frozen={anew}
+              names={shown[list.key]}
+              offered={editor.columns.filter((column) => !on(column.name)).map((column) => column.name)}
+              typeOf={typeOf}
+              onAdd={(name) => setFields((was) => ({ ...was, [list.key]: [...was[list.key], name] }))}
+              onRemove={(name) => setFields((was) => ({ ...was, [list.key]: was[list.key].filter((each) => each !== name) }))}
+            />
+          </Field>
+        ))}
+      </div>
+      {fault && (
+        <span role="status" data-read-fault className={`border-t border-border px-3 py-2 text-[11.5px] leading-4 text-pretty ${fault.error ? 'text-error' : 'text-foreground-muted'}`}>
+          {fault.text}
+        </span>
+      )}
+      <span data-read-cost className="border-t border-border px-3 py-2.5 text-[11.5px] leading-4 text-pretty text-foreground-muted">
+        {anew ? editor.anew : editor.cost}
+      </span>
+      <div className="flex flex-col gap-2 border-t border-border bg-background py-2 pr-2 pl-3">
+        <div className="flex items-center justify-between gap-2">
+          <span data-line className="min-w-0 font-mono text-[11.5px] leading-4 [overflow-wrap:anywhere] text-foreground-muted">
+            {line ?? ''}
+          </span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button type="button" onClick={() => close(false)} className={`${QUIET} ${big ? 'h-9' : ''}`}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              data-read-run
+              aria-disabled={!ready}
+              onClick={run}
+              className={`cursor-pointer rounded-md bg-accent-fill px-3 text-[12.5px] font-semibold text-accent-on aria-disabled:cursor-default aria-disabled:opacity-50 ${big ? 'h-9' : 'h-[26px]'}`}
+            >
+              Read again
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /** Where focus goes as it opens: the dates' choice in effect (or their
- *  first) where the dates' field was asked for, else the first control. */
+ *  first) where the dates' field was asked for, a sheet's header row where
+ *  that was, else the first control. */
 function firstFocus(current: Open): HTMLElement | boolean {
+  if (current.focus === 'header') return document.querySelector<HTMLElement>('[data-read-popup] [data-read-header]') ?? true;
   if (current.focus !== 'dates') return true;
   const dates = document.querySelector<HTMLElement>('[data-read-popup] [role="radiogroup"][aria-label="Dates"]');
   return dates?.querySelector<HTMLElement>('[aria-checked="true"]') ?? dates?.querySelector<HTMLElement>('[role="radio"]') ?? true;
 }
 
+/** The editor's fields, a CSV's or a sheet's: `big` at a phone, `title` where
+ *  the popup has no heading of its own. */
+type Body = (big: boolean, title: boolean, close: (byAction: boolean) => void) => ReactNode;
+
 /** At a wide page: a popover under the file's name (Read 2). Keeps
  *  drawing as its closing plays, then clears the store. */
-function Wide({ current, editor }: { current: Open; editor: ReadEditor }) {
+function Wide({ current, body }: { current: Open; body: Body }) {
   const [shownNow, setShown] = useState(true);
   const acted = useRef(false);
   const close = (byAction: boolean) => {
@@ -356,7 +507,7 @@ function Wide({ current, editor }: { current: Open; editor: ReadEditor }) {
             finalFocus={() => backFocus(current, acted.current)}
             className="w-[420px] max-w-[calc(100vw-16px)] overflow-hidden rounded-[10px] border border-border-strong bg-surface shadow-[0_16px_40px_var(--shadow)] outline-none select-none"
           >
-            <Editor editor={editor} ask={current} big={false} title close={close} />
+            {body(false, true, close)}
           </Popover.Popup>
         </Popover.Positioner>
       </Popover.Portal>
@@ -366,7 +517,7 @@ function Wide({ current, editor }: { current: Open; editor: ReadEditor }) {
 
 /** At a phone: a sheet from the bottom over a scrim, headed "Read it
  *  differently" with its Close (Read 8). */
-function Sheet({ current, editor }: { current: Open; editor: ReadEditor }) {
+function Sheet({ current, body }: { current: Open; body: Body }) {
   const [shownNow, setShown] = useState(true);
   const acted = useRef(false);
   const close = (byAction: boolean) => {
@@ -395,7 +546,7 @@ function Sheet({ current, editor }: { current: Open; editor: ReadEditor }) {
                   <Icon name="x" size={14} />
                 </button>
               </div>
-              <Editor editor={editor} ask={current} big title={false} close={close} />
+              {body(true, false, close)}
             </Drawer.Content>
           </Drawer.Popup>
         </Drawer.Viewport>
@@ -409,12 +560,15 @@ function Sheet({ current, editor }: { current: Open; editor: ReadEditor }) {
 export function ReadEditorView({ state }: { state: FrameState }) {
   const phone = usePhone();
   const current = useSyncExternalStore(subscribe, getOpen, () => null);
-  const opening = state.log.entries[0]?.id ?? null;
+  const opening = state.log.opening;
   useEffect(() => setOpen(null), [opening]);
   useEffect(() => subscribeFind(() => getFind() && getOpen() && setOpen(null)), []);
   const editor = state.file?.editor;
-  if (!current || !editor) return null;
-  return phone ? <Sheet key={current.seq} current={current} editor={editor} /> : <Wide key={current.seq} current={current} editor={editor} />;
+  const sheet = state.file?.sheetEditor;
+  if (!current || (!editor && !sheet)) return null;
+  const body: Body = (big, title, close) =>
+    sheet ? <SheetFields editor={sheet} ask={current} big={big} title={title} close={close} /> : editor ? <Editor editor={editor} ask={current} big={big} title={title} close={close} /> : null;
+  return phone ? <Sheet key={current.seq} current={current} body={body} /> : <Wide key={current.seq} current={current} body={body} />;
 }
 
 /** What a screen reader hears of a read again (`docs/DECISIONS.md`,

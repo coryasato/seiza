@@ -52,7 +52,7 @@ pub const VERBS: &[(&str, &str)] = &[
     ("clear", "Clear filters or the sort"),
     ("group", "Group the rows by columns"),
     ("rows", "Open a group's rows"),
-    ("read", "Read a CSV differently"),
+    ("read", "Read a CSV or a sheet differently"),
     ("export", "Save the view as a file"),
     ("sql", "The view as SQL, to copy"),
     ("undo", "Go back one step"),
@@ -147,6 +147,12 @@ pub enum ReadChange {
     Numbers(Option<Numbers>),
     Delimiter(Delimiter),
     FirstRow(FirstRow),
+    /// A sheet's row, from 1, that names its columns; 0 for none
+    /// (`header row 4`, `header none`).
+    Header(u32),
+    /// Another sheet of the open workbook, by its name: a choice, not a
+    /// correction, written alone (`sheet "March"`).
+    Sheet(String),
     AsFound,
 }
 
@@ -155,17 +161,20 @@ pub enum ReadChange {
 pub enum ColumnAs {
     Text,
     Numbers,
-    /// The sniffer's own type.
+    /// A sheet's column alone: a CSV's dates are read by their order.
+    Dates,
+    /// The sniffer's own type, or the cells' own kinds.
     Found,
 }
 
 impl ColumnAs {
-    pub const ALL: [Self; 3] = [Self::Text, Self::Numbers, Self::Found];
+    pub const ALL: [Self; 4] = [Self::Text, Self::Numbers, Self::Dates, Self::Found];
 
     pub fn word(self) -> &'static str {
         match self {
             Self::Text => "text",
             Self::Numbers => "numbers",
+            Self::Dates => "dates",
             Self::Found => "found",
         }
     }
@@ -179,7 +188,15 @@ impl ColumnAs {
 
 /// The words that open one of `read`'s settings: a column named one is
 /// written in quotes inside `read`.
-pub(crate) const READ_WORDS: &[&str] = &["dates", "numbers", "delimiter", "first", "as"];
+pub(crate) const READ_WORDS: &[&str] = &[
+    "dates",
+    "numbers",
+    "delimiter",
+    "first",
+    "as",
+    "header",
+    "sheet",
+];
 
 /// A column's name as `read` writes it: in quotes where [`quote`] writes
 /// them, or where it reads as one of `read`'s own words.
@@ -204,6 +221,9 @@ impl ReadChange {
             Self::Numbers(None) => "numbers as found".into(),
             Self::Delimiter(delimiter) => format!("delimiter {}", delimiter.word()),
             Self::FirstRow(row) => format!("first row as {}", row.word()),
+            Self::Header(0) => "header none".into(),
+            Self::Header(row) => format!("header row {row}"),
+            Self::Sheet(sheet) => format!("sheet {}", quoted(sheet)),
             Self::AsFound => "as found".into(),
         }
     }
@@ -227,6 +247,12 @@ impl ReadChange {
             Self::Delimiter(delimiter) => format!("fields split at each {}", delimiter.word()),
             Self::FirstRow(FirstRow::Names) => "the first row as the columns' names".into(),
             Self::FirstRow(FirstRow::Data) => "the first row as data".into(),
+            Self::Header(0) => "no row as the columns' names".into(),
+            Self::Header(row) => format!(
+                "row {} as the columns' names",
+                crate::dataset::format_count((*row).into())
+            ),
+            Self::Sheet(sheet) => format!("the sheet {}", said(sheet)),
             Self::AsFound => "everything as Tycho found it".into(),
         }
     }
@@ -898,6 +924,54 @@ pub fn read_editor_line(
         }
         for name in from.as_text.iter().chain(&from.as_numbers) {
             if !on(name) {
+                changes.push(column(name, ColumnAs::Found));
+            }
+        }
+    }
+    if changes.is_empty() {
+        return None;
+    }
+    let written: Vec<String> = changes
+        .iter()
+        .map(|change| change.written_as(change.name()))
+        .collect();
+    Some(read_line(&written))
+}
+
+/// The command a sheet's "Read it differently…" makes (Excel 11 and 12):
+/// what changed from `from`, how the sheet is read as the editor opened, to
+/// `to`, its fields now. Another header's row is written alone, since it
+/// makes new columns (the page keeps the columns' fields still under it);
+/// else each column put on a list, then each taken off every one (`as
+/// found`). None where nothing changed.
+pub fn sheet_editor_line(
+    from: &crate::xlsx::Settings,
+    to: &crate::xlsx::Settings,
+) -> Option<String> {
+    let mut changes: Vec<ReadChange> = Vec::new();
+    if to.header != from.header {
+        changes.push(ReadChange::Header(to.header));
+    } else {
+        let column = |name: &String, read| ReadChange::Column {
+            column: Name::bare(name.clone()),
+            read,
+        };
+        let lists = |of: &crate::xlsx::Settings| {
+            [
+                (ColumnAs::Text, of.as_text.clone()),
+                (ColumnAs::Numbers, of.as_numbers.clone()),
+                (ColumnAs::Dates, of.as_dates.clone()),
+            ]
+        };
+        let (was, now) = (lists(from), lists(to));
+        for ((read, names), (_, had)) in now.iter().zip(&was) {
+            for name in names.iter().filter(|name| !had.contains(name)) {
+                changes.push(column(name, *read));
+            }
+        }
+        let on = |name: &String| now.iter().any(|(_, names)| names.contains(name));
+        for (_, had) in &was {
+            for name in had.iter().filter(|name| !on(name)) {
                 changes.push(column(name, ColumnAs::Found));
             }
         }
@@ -1936,7 +2010,7 @@ fn rows_step(rest: &[Token]) -> Result<Step, String> {
 }
 
 /// What `read` takes, said where a part of it doesn't read.
-const READ_TAKES: &str = "read takes a column as text, as numbers, or as found, or a setting (dates, numbers, delimiter, first row), several between commas: read order_id as text, dates day first.";
+const READ_TAKES: &str = "read takes a column as text, as numbers, or as found, or a setting (dates, numbers, delimiter, first row), several between commas: read order_id as text, dates day first. Of a workbook's sheet: a column as text, numbers, dates, or found, header row 4 or header none, or sheet and another's name.";
 
 /// `read`'s changes, one or more between commas.
 fn read_step(rest: &[Token]) -> Result<Step, String> {
@@ -1961,6 +2035,8 @@ fn read_step(rest: &[Token]) -> Result<Step, String> {
                     ReadChange::Numbers(_) => "numbers",
                     ReadChange::Delimiter(_) => "delimiter",
                     ReadChange::FirstRow(_) => "first row",
+                    ReadChange::Header(_) => "header",
+                    ReadChange::Sheet(_) => "sheet",
                     ReadChange::AsFound => "as found",
                 }
             ));
@@ -1979,6 +2055,15 @@ fn read_alone(changes: &[ReadChange]) -> Result<(), String> {
     if changes.len() > 1 && changes.contains(&ReadChange::AsFound) {
         return Err(
             "read as found drops every correction, so it's written alone: read as found.".into(),
+        );
+    }
+    if changes.len() > 1
+        && changes
+            .iter()
+            .any(|change| matches!(change, ReadChange::Sheet(_)))
+    {
+        return Err(
+            "read sheet opens another sheet, so it's written alone: read sheet \"March\".".into(),
         );
     }
     Ok(())
@@ -2022,6 +2107,33 @@ fn read_change(words: &[(String, bool)]) -> Result<ReadChange, String> {
     }
     match bare.as_slice() {
         [Some("as"), Some("found")] => Ok(ReadChange::AsFound),
+        [Some("header"), rest @ ..] => match rest {
+            [Some("none")] => Ok(ReadChange::Header(0)),
+            [Some("row"), Some(row)]
+                if let Some(row) = row.parse::<u32>().ok().filter(|row| *row > 0) =>
+            {
+                Ok(ReadChange::Header(row))
+            }
+            _ => Err(
+                "read header takes the sheet's row that names the columns, or none: read header row 4, read header none."
+                    .into(),
+            ),
+        },
+        [Some("sheet"), ..] => match &words[1..] {
+            [] => Err("read sheet takes a sheet's name: read sheet \"March\".".into()),
+            [(name, _)] => Ok(ReadChange::Sheet(name.clone())),
+            names if names.iter().all(|(_, quoted)| !quoted) => Ok(ReadChange::Sheet(
+                names
+                    .iter()
+                    .map(|(text, _)| text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )),
+            _ => Err(
+                "read sheet takes one name; a name with a space goes in double quotes: read sheet \"Q1 sales\"."
+                    .into(),
+            ),
+        },
         [Some("dates"), rest @ ..] => match rest {
             [Some(order), Some("first")] if let Some(order) = DateOrder::read(order) => {
                 Ok(ReadChange::Dates(order))
@@ -2567,7 +2679,7 @@ fn json_step(
             None => Err("jump needs a \"row\".".into()),
         },
         Some("read") => {
-            const FORM: &str = r#"{"read": {"columns": [{"column": "order_id", "as": "text"}], "dates": "day first"}}, or {"read": "as found"}"#;
+            const FORM: &str = r#"{"read": {"columns": [{"column": "order_id", "as": "text"}], "dates": "day first"}}, {"read": {"header": 4}}, {"read": {"sheet": "March"}}, or {"read": "as found"}"#;
             if let Value::String(all) = parts {
                 return if all.eq_ignore_ascii_case("as found") {
                     Ok(Ok(Step::Read(vec![ReadChange::AsFound])))
@@ -2599,7 +2711,7 @@ fn json_step(
                         };
                         let Some((name, read)) = read else {
                             return Err(format!(
-                                "read's \"columns\" each name a \"column\" and what it's read \"as\": \"text\", \"numbers\", or \"found\": {FORM}."
+                                "read's \"columns\" each name a \"column\" and what it's read \"as\": \"text\", \"numbers\", \"dates\" (a workbook's), or \"found\": {FORM}."
                             ));
                         };
                         changes.push(ReadChange::Column {
@@ -2648,9 +2760,37 @@ fn json_step(
                     FirstRow::read(&row).ok_or("read's \"first_row\" is \"names\" or \"data\".")?,
                 ));
             }
+            match fields.get("header") {
+                None | Some(Value::Null) => {}
+                Some(Value::String(none)) if none.trim().eq_ignore_ascii_case("none") => {
+                    changes.push(ReadChange::Header(0));
+                }
+                Some(Value::Number(row))
+                    if let Some(row) = row
+                        .as_u64()
+                        .and_then(|row| u32::try_from(row).ok())
+                        .filter(|row| *row > 0) =>
+                {
+                    changes.push(ReadChange::Header(row));
+                }
+                Some(_) => {
+                    return Err(
+                        "read's \"header\" is the sheet's row that names the columns, from 1, or \"none\"."
+                            .into(),
+                    );
+                }
+            }
+            match fields.get("sheet") {
+                None | Some(Value::Null) => {}
+                Some(Value::String(sheet)) if !sheet.is_empty() => {
+                    changes.push(ReadChange::Sheet(sheet.clone()));
+                }
+                Some(_) => return Err("read's \"sheet\" is a sheet's name.".into()),
+            }
             if changes.is_empty() {
                 return Err(format!("read takes its changes: {FORM}."));
             }
+            read_alone(&changes)?;
             Ok(Ok(Step::Read(changes)))
         }
         Some("export") => match parts {
@@ -4533,11 +4673,161 @@ mod tests {
         assert_eq!(quote("read"), "\"read\"");
     }
 
+    /// A workbook's sheet: its header's row, a column as dates, and another
+    /// sheet, typed and as JSON, each written back as it reads.
+    #[test]
+    fn a_sheets_header_its_dates_and_another_sheet() {
+        assert_eq!(
+            typed("read header row 4"),
+            read(vec![ReadChange::Header(4)])
+        );
+        assert_eq!(typed("read header none"), read(vec![ReadChange::Header(0)]));
+        assert_eq!(
+            typed("read due as dates, zip as text"),
+            read(vec![
+                column("due", ColumnAs::Dates),
+                column("zip", ColumnAs::Text)
+            ])
+        );
+        for (text, sheet) in [
+            (r#"read sheet "March""#, "March"),
+            ("read sheet March", "March"),
+            ("read sheet Q1 sales", "Q1 sales"),
+            (r#"read sheet "By, month""#, "By, month"),
+            (r#"read sheet "as""#, "as"),
+        ] {
+            assert_eq!(typed(text), read(vec![ReadChange::Sheet(sheet.into())]));
+            assert_eq!(
+                typed(text).written(),
+                format!("read sheet \"{sheet}\""),
+                "{text}"
+            );
+        }
+        assert_eq!(typed("read header row 4").written(), "read header row 4");
+        assert_eq!(typed("READ Header None").written(), "read header none");
+        assert_eq!(typed("read due as dates").words(), r#"Read "due" as dates"#);
+        assert_eq!(
+            typed("read header row 1200").words(),
+            "Read row 1,200 as the columns' names"
+        );
+        assert_eq!(
+            typed("read header none").words(),
+            "Read no row as the columns' names"
+        );
+        // A column named as one of their words goes in quotes.
+        assert_eq!(
+            typed(r#"read "header" as text, "sheet" as dates"#).written(),
+            r#"read "header" as text, "sheet" as dates"#
+        );
+        for text in [
+            "read header",
+            "read header row",
+            "read header row 0",
+            "read header row four",
+            "read header row -1",
+            "read header 4",
+            "read header row 4 5",
+        ] {
+            assert!(
+                error(text).starts_with("read header takes the sheet's row"),
+                "{text}"
+            );
+        }
+        assert!(error("read sheet").starts_with("read sheet takes a sheet's name"));
+        assert!(error(r#"read sheet "a" b"#).starts_with("read sheet takes one name"));
+        assert!(
+            error(r#"read sheet "March", due as dates"#)
+                .starts_with("read sheet opens another sheet")
+        );
+        assert!(error("read header row 2, header none").contains("header is there twice"));
+        // As JSON.
+        let json = |text: &str| match parse(text) {
+            Parsed::Action { steps, .. } => steps[0].clone(),
+            other => panic!("{text} read as {other:?}"),
+        };
+        assert_eq!(
+            json(r#"{"read": {"header": 4}}"#),
+            read(vec![ReadChange::Header(4)])
+        );
+        assert_eq!(
+            json(r#"{"read": {"header": "None"}}"#),
+            read(vec![ReadChange::Header(0)])
+        );
+        assert_eq!(
+            json(r#"{"read": {"sheet": "March"}}"#),
+            read(vec![ReadChange::Sheet("March".into())])
+        );
+        assert_eq!(
+            json(r#"{"read": {"columns": [{"column": "due", "as": "dates"}]}}"#),
+            read(vec![column("due", ColumnAs::Dates)])
+        );
+        for text in [
+            r#"{"read": {"header": 0}}"#,
+            r#"{"read": {"header": 1.5}}"#,
+            r#"{"read": {"header": "4"}}"#,
+            r#"{"read": {"header": -2}}"#,
+            r#"{"read": {"header": 4294967296}}"#,
+        ] {
+            assert!(
+                error(text).starts_with("read's \"header\" is the sheet's row"),
+                "{text}"
+            );
+        }
+        assert!(error(r#"{"read": {"sheet": ""}}"#).starts_with("read's \"sheet\""));
+        assert!(error(r#"{"read": {"sheet": 3}}"#).starts_with("read's \"sheet\""));
+        assert!(
+            error(r#"{"read": {"sheet": "March", "header": 2}}"#)
+                .starts_with("read sheet opens another sheet")
+        );
+    }
+
+    /// The sheet's editor writes another header's row alone, else each
+    /// column put on a list, then each taken off every one.
+    #[test]
+    fn the_sheets_editors_line_is_what_changed() {
+        use crate::xlsx::Settings;
+        let from = Settings {
+            header: 4,
+            as_text: vec!["zip".into()],
+            as_numbers: vec!["amount".into()],
+            as_dates: Vec::new(),
+        };
+        assert_eq!(sheet_editor_line(&from, &from), None);
+        let mut to = from.clone();
+        to.as_dates.push("due".into());
+        to.as_text.clear();
+        to.as_numbers = vec!["zip".into()];
+        assert_eq!(
+            sheet_editor_line(&from, &to).as_deref(),
+            Some("read zip as numbers, due as dates, amount as found")
+        );
+        // Another header's row names no column beside it, and none is 0.
+        to.header = 5;
+        assert_eq!(
+            sheet_editor_line(&from, &to).as_deref(),
+            Some("read header row 5")
+        );
+        to.header = 0;
+        assert_eq!(
+            sheet_editor_line(&from, &to).as_deref(),
+            Some("read header none")
+        );
+        // A name that reads as one of read's words goes in quotes, and the
+        // line reads back.
+        let named = Settings {
+            as_dates: vec!["header".into(), "ship date".into()],
+            ..from.clone()
+        };
+        let line = sheet_editor_line(&from, &named).unwrap();
+        assert_eq!(line, r#"read "header" as dates, "ship date" as dates"#);
+        assert!(matches!(parse(&line), Parsed::Action { .. }));
+    }
+
     #[test]
     fn read_faults() {
         assert!(error("read").starts_with("read takes a column as text"));
         assert!(error("read order_id").starts_with("read takes a column as text"));
-        assert!(error("read order_id as dates").starts_with("read takes a column as text"));
+        assert!(error("read order_id as money").starts_with("read takes a column as text"));
         assert!(error("read ,").starts_with("read takes a column as text"));
         assert!(error("read dates").starts_with("read dates takes day first"));
         assert!(error("read dates day").starts_with("read dates takes day first"));
@@ -4605,7 +4895,7 @@ mod tests {
                 "read's \"columns\" is a list",
             ),
             (
-                r#"{"read": {"columns": [{"column": "a", "as": "dates"}]}}"#,
+                r#"{"read": {"columns": [{"column": "a", "as": "money"}]}}"#,
                 "read's \"columns\" each name",
             ),
             (

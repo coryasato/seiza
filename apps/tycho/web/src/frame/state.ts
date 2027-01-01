@@ -36,6 +36,52 @@ export interface FileState {
   /** What "Read it differently…" draws (`crate/src/read.rs`, `Editor`);
    *  null for any other file. */
   editor: ReadEditor | null;
+  /** A workbook's sheets, where it has several with cells: the control
+   *  beside its name, and its list (`crate/src/frame.rs`, `SheetView`). */
+  sheet: SheetView | null;
+  /** What "Read it differently…" draws for a workbook's sheet
+   *  (`crate/src/xlsx.rs`, `Editor`); null for any other file. */
+  sheetEditor: SheetEditor | null;
+}
+
+/** The open workbook's sheets, in its order. */
+export interface SheetView {
+  name: string;
+  /** "1 of 4". */
+  place: string;
+  sheets: { name: string; note: string; open: boolean; pressable: boolean; command: string }[];
+  foot: string;
+}
+
+/** A sheet's editor's fields, sent back to `App.sheet_line`: the header's
+ *  row (0: none) and the columns read as text, numbers, or dates. */
+export interface SheetSettings {
+  header: number;
+  asText: string[];
+  asNumbers: string[];
+  asDates: string[];
+}
+
+/** What a sheet's "Read it differently…" draws: how it is read now, and
+ *  every word. */
+export interface SheetEditor extends SheetSettings {
+  title: string;
+  headerLabel: string;
+  /** What each of the sheet's first rows holds, said whole. */
+  heads: { row: number; text: string }[];
+  /** The last row `heads` reaches: one before it with none holds nothing. */
+  listed: number;
+  /** The sheet's last row with a value, once it's read to its end. */
+  last: number | null;
+  headEmpty: string;
+  headFar: string;
+  noHeader: string;
+  columns: { name: string; kind: ColumnType; numbersHint: string; datesHint: string }[];
+  textHint: string;
+  loadingHint: string;
+  anewColumns: string;
+  cost: string;
+  anew: string;
 }
 
 /** A file from a URL: its host, its address without its query, what's
@@ -160,8 +206,9 @@ export interface ReadSaid {
   text: string;
   button: string;
   /** What the button opens the editor with: the column added to "Read as
-   *  numbers", or the dates' field. */
-  action: 'numbers' | 'dates';
+   *  numbers", or the dates' field; a sheet's, the column added to "Read
+   *  as dates" or its header's row. None for a line with no button. */
+  action: 'numbers' | 'dates' | 'as-dates' | 'header' | '';
 }
 
 /** Where a log entry came from (`crate/src/log.rs`, `Origin`). */
@@ -763,13 +810,19 @@ export interface FrameState {
     link: boolean;
     /** The kept views' live region says it (`keptNews`): drawn with no
      *  role, so it isn't heard twice. */
+    /** A sheet's rows above its header: its button opens the sheet's
+     *  editor at the header's row. */
+    read: boolean;
     quiet: boolean;
   } | null;
   /** The perf panel is open (on the canvas, under the first screen). */
   panel: boolean;
   /** The open file's log; empty with none open. `current` is the entry
    *  whose state is shown; `undo`, what its Undo takes back, in words. */
-  log: { entries: LogEntry[]; current: number | null; undo: string | null };
+  /** `opening`: the entry that opened what is shown, the file's or a
+   *  workbook's sheet's: a new one is another table, and what was open over
+   *  the one before (find's bar, an editor, a menu) closes. */
+  log: { entries: LogEntry[]; opening: number | null; current: number | null; undo: string | null };
   /** The command bar's last answer. */
   answer: Answer | null;
   /** The table's active cell; null with nothing selected, or a range of
@@ -1013,6 +1066,9 @@ export interface TrustView {
   /** "Files from your device no longer need the network.", from the
    *  moment it's true. */
   offline: string | null;
+  /** Until XLSX support is in: that it isn't, and its press' words where
+   *  it has one ("Load it (195 KiB)", "Try again"). */
+  xlsx: { state: 'none' | 'loading' | 'failed'; text: string; button: string | null } | null;
   /** The first screen's foot from the same moment. */
   foot: string | null;
   remoteNote: string | null;
@@ -1287,7 +1343,7 @@ export const INITIAL: FrameState = {
   message: null,
   notice: null,
   panel: false,
-  log: { entries: [], current: null, undo: null },
+  log: { entries: [], opening: null, current: null, undo: null },
   answer: null,
   active: null,
   rows: null,
@@ -1324,6 +1380,7 @@ export const INITIAL: FrameState = {
     kept: [],
     keptAll: { label: '', button: '', ask: '', note: '', yes: '', no: '' },
     offline: null,
+    xlsx: null,
     foot: null,
     remoteNote: null,
     webkit: null,

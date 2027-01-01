@@ -2,7 +2,8 @@
 // read by Tycho's reader of `.xlsx` natively, its rows made tables by the
 // crate's own statements and read by its own page, held to its cells by hand
 // (`xlsx-table.ts`, over `xlsx-expected.ts`): the row that names its columns,
-// each column's name and type, and every cell. Each is read twice, whole in
+// each column's name and type, every cell, and what its opening says that
+// isn't as the workbook shows it. Each is read twice, whole in
 // one piece and in small ones, so a column that changes in a later chunk is
 // read back too. And the reader's text of a number, against DuckDB's own.
 //
@@ -16,14 +17,14 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DuckDBInstance } from '@duckdb/node-api';
-import { EXPECTED } from './xlsx-expected.ts';
+import { EXPECTED, saidOf } from './xlsx-expected.ts';
 import { same, tableOf } from './xlsx-table.ts';
 
 const work = mkdtempSync(join(tmpdir(), 'tycho-xlsx-'));
 process.on('exit', () => rmSync(work, { recursive: true, force: true }));
 mkdirSync(join(work, 'tycho'), { recursive: true });
 
-type Case = { case: string; refused?: string; size: number; header: number | null; chunks: number; statements: string[]; columns: [string, string][]; page: string };
+type Case = { case: string; refused?: string; size: number; header: number | null; said: string[]; chunks: number; statements: string[]; columns: [string, string][]; page: string };
 const lines = execFileSync('cargo', ['test', '-q', '-p', 'tycho', 'print_xlsx_checks', '--', '--ignored', '--nocapture'], {
   encoding: 'utf8',
   env: { ...process.env, TYCHO_XLSX_DIR: join(import.meta.dirname, 'fixtures-src/xlsx'), TYCHO_XLSX_WORK: work },
@@ -71,6 +72,8 @@ for (const read of cases) {
   // A column found late is last, wherever the sheet has it.
   const order = read.columns.map(([column]) => want.columns.findIndex((of) => of.name === column));
   check(name, read.header === want.header, `its header is row ${read.header}, for ${want.header}`);
+  // Everything not shown as the workbook has it is said, and nothing else.
+  check(name, JSON.stringify(read.said) === JSON.stringify(saidOf(read.case)), `it says ${JSON.stringify(read.said)}, for ${JSON.stringify(saidOf(read.case))}`);
   const names = [...read.columns.map(([column]) => column)].sort().join();
   if (names !== [...want.columns.map((column) => column.name)].sort().join()) {
     check(name, false, `its columns are ${JSON.stringify(read.columns)}, for ${JSON.stringify(want.columns)}`);

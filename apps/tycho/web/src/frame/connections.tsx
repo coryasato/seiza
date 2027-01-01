@@ -27,7 +27,7 @@
  */
 
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { readStoredAgain } from '../trust.ts';
+import { loadXlsxSupport, readStoredAgain } from '../trust.ts';
 import { exportCalls, getConnectionsAsks, keptForget, keptForgetAll, subscribeConnections, takeConnectionsAsk } from './core.ts';
 import { Icon } from './icons.tsx';
 import type { FrameState, TrustRow, TrustView } from './state.ts';
@@ -284,6 +284,24 @@ export function Connections({ trust, shown }: { trust: TrustView; shown: boolean
         <p data-trust-offline className="m-0 flex items-start gap-1.5 text-xs leading-[17px] text-foreground">
           <Icon name="check" size={13} className="mt-0.5 shrink-0 text-ok" />
           <span>{trust.offline}</span>
+        </p>
+      )}
+      {/* XLSX support, fetched apart, until it is in (Excel 21): the
+          message and its press together. */}
+      {trust.xlsx && (
+        <p role="status" data-trust-xlsx={trust.xlsx.state} className="m-0 flex items-start gap-1.5 text-xs leading-[17px] text-foreground-muted">
+          <Icon name="download" size={13} className="mt-0.5 shrink-0 text-foreground-subtle" />
+          <span>
+            {trust.xlsx.text}
+            {trust.xlsx.button && (
+              <>
+                {' '}
+                <button type="button" data-trust-xlsx-load onClick={loadXlsxSupport} className="cursor-pointer whitespace-nowrap text-accent outline-none hover:underline focus-visible:underline">
+                  {trust.xlsx.button}
+                </button>
+              </>
+            )}
+          </span>
         </p>
       )}
       {trust.remoteNote && <p className="m-0 text-[11.5px] leading-4 text-pretty text-foreground-muted">{trust.remoteNote}</p>}

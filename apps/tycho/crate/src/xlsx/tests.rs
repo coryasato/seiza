@@ -35,10 +35,11 @@ fn told(said: impl IntoIterator<Item = Heard<Vec<u8>>>) -> Told {
 }
 
 fn starts(names: &[&str]) -> Heard<Vec<u8>> {
-    Heard::Start {
+    Heard::Start(Start {
         header: Some(1),
         names: names.iter().map(|name| (*name).to_owned()).collect(),
-    }
+        ..Start::default()
+    })
 }
 
 /// A piece of `rows` lines whose columns held `kinds`, `found` in it, `share`
@@ -57,31 +58,42 @@ fn piece(rows: usize, kinds: &[&str], found: &[&str], share: f64) -> Heard<Vec<u
 
 /// What `tycho-xlsx` really says of a workbook of the fixtures.
 fn module(name: &str, size: usize) -> Vec<Heard<Vec<u8>>> {
+    module_as(name, size, &Corrections::default())
+}
+
+/// The same, read as the visitor said.
+fn module_as(name: &str, size: usize, read: &Corrections) -> Vec<Heard<Vec<u8>>> {
     let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../data/fixtures-src/xlsx");
     let bytes = std::fs::read(format!("{folder}/{name}")).unwrap();
     let mut book = tycho_xlsx::Book::open(bytes).unwrap();
     let sheets = book.sheets();
     let sheet = sheets[tycho_xlsx::first(&sheets).unwrap()].name.clone();
     let mut said = Vec::new();
-    let ended = book.read(&sheet, size, |heard| {
-        said.push(match heard {
-            tycho_xlsx::Said::Start(start) => Heard::Start {
-                header: start.header,
-                names: start.names.clone(),
-            },
-            tycho_xlsx::Said::Piece(piece) => Heard::Piece(Piece {
-                part: piece.csv.as_bytes().to_vec(),
-                bytes: piece.csv.len() as u64,
-                kinds: piece.kinds.iter().map(|kinds| Kinds::of(kinds)).collect(),
-                found: piece.found.to_vec(),
-                longest: piece.longest as u64,
-                share: piece.share,
-            }),
-        });
+    let (header, columns) = asked(read);
+    let how = tycho_xlsx::How {
+        header: match header {
+            ..0 => tycho_xlsx::Header::Found,
+            0 => tycho_xlsx::Header::None,
+            row => tycho_xlsx::Header::Row(row as u32),
+        },
+        columns: columns
+            .into_iter()
+            .map(|(name, word)| {
+                let read = match word {
+                    "text" => tycho_xlsx::As::Text,
+                    "numbers" => tycho_xlsx::As::Numbers,
+                    _ => tycho_xlsx::As::Dates,
+                };
+                (name.to_owned(), read)
+            })
+            .collect(),
+    };
+    let ended = book.read_as(&sheet, size, &how, |heard| {
+        said.push(heard_of(heard, |piece| piece.csv.as_bytes().to_vec()));
     });
     said.push(match ended {
         Ok(()) => Heard::Done,
-        Err(_) => Heard::Failed(Refused::Damaged),
+        Err(why) => Heard::Failed(Refused::parse(why).unwrap()),
     });
     said
 }
@@ -116,7 +128,15 @@ fn load(fake: &Fake, told: &Told) -> Loaded {
         chart: false,
         cells: true,
     }];
-    let (reader, first) = now(start(&host, 1, "a.xlsx", "Orders", sheets)).unwrap();
+    let (reader, first) = now(start(
+        &host,
+        1,
+        "a.xlsx",
+        "Orders",
+        sheets,
+        &Corrections::default(),
+    ))
+    .unwrap();
     let mut ingest = Ingest::new(host, reader, 1, first);
     let mut chunks = Chunks::new(ingest.own_names());
     let mut made = Vec::new();
@@ -472,7 +492,14 @@ fn a_sheet_that_ends_early_keeps_its_rows() {
 fn start_of(told: &Told) -> Result<(Reader, First), EngineError> {
     let fake = duckdb();
     let host = Rows::new(&*fake, told);
-    now(start(&host, 1, "a.xlsx", "Orders", Vec::new()))
+    now(start(
+        &host,
+        1,
+        "a.xlsx",
+        "Orders",
+        Vec::new(),
+        &Corrections::default(),
+    ))
 }
 
 /// Before its first row, that's the workbook's refusal.
@@ -599,7 +626,15 @@ fn a_load_given_up_leaves_nothing_registered() {
     let told = sheet_of(&["id"], &[&["i"], &["i"], &["i"]]);
     {
         let host = Rows::new(&*fake, &told);
-        let (reader, first) = now(start(&host, 1, "a.xlsx", "Orders", Vec::new())).unwrap();
+        let (reader, first) = now(start(
+            &host,
+            1,
+            "a.xlsx",
+            "Orders",
+            Vec::new(),
+            &Corrections::default(),
+        ))
+        .unwrap();
         let mut ingest = Ingest::new(host, reader, 1, first);
         fake.stopped.set(true);
         let asked = told.asked.get();
@@ -719,4 +754,559 @@ fn every_refusal_has_its_word_and_its_words() {
     ] {
         assert_eq!(why.words("a.xls"), words);
     }
+}
+
+/// The reading of the workbook `name`'s first sheet, read as `read` says,
+/// as the load ends with it.
+fn reading_as(name: &str, read: &Corrections) -> Reading {
+    let fake = duckdb();
+    let told = told(module_as(name, tycho_xlsx::PIECE, read));
+    let host = Rows::new(&*fake, &told);
+    let sheets = vec![Sheet {
+        name: "Sheet1".into(),
+        hidden: false,
+        chart: false,
+        cells: true,
+    }];
+    let (reader, first) = now(start(&host, 1, name, "Sheet1", sheets, read)).unwrap();
+    let mut ingest = Ingest::new(host, reader, 1, first);
+    while let Some(next) = now(ingest.next()) {
+        next.unwrap();
+    }
+    ingest.reader().reading()
+}
+
+fn reading(name: &str) -> Reading {
+    reading_as(name, &Corrections::default())
+}
+
+/// A reading's lines, each as the log draws it: the column, the words, and
+/// the button where it has one.
+fn lines(reading: &Reading) -> Vec<String> {
+    let line = |said: &Said| {
+        let gap = if said.column.is_empty() || said.text.starts_with(':') {
+            ""
+        } else {
+            " "
+        };
+        let button = match said.button {
+            "" => String::new(),
+            button => format!(" [{button} → {}]", said.action),
+        };
+        format!("{}{gap}{}{button}", said.column, said.text)
+    };
+    reading.said().iter().map(line).collect()
+}
+
+fn facts(reading: &Reading) -> Vec<(String, String)> {
+    let facts = reading.facts(None);
+    assert_eq!(
+        facts.foot,
+        "Each cell's kind is the workbook's own. Each column's type is in the column list."
+    );
+    facts
+        .rows
+        .into_iter()
+        .map(|fact| (fact.label, fact.value))
+        .collect()
+}
+
+fn pairs(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    pairs
+        .iter()
+        .map(|(label, value)| ((*label).to_owned(), (*value).to_owned()))
+        .collect()
+}
+
+#[test]
+fn a_plain_sheet_says_nothing_of_how_it_was_read() {
+    let plain = reading("text-only.xlsx");
+    assert_eq!(lines(&plain), [] as [&str; 0]);
+    assert_eq!(plain.notice(), None);
+    assert_eq!(
+        facts(&plain),
+        pairs(&[("Sheet", "Sheet1, the only one"), ("Header row", "1")])
+    );
+    assert_eq!(plain.opened_said(), "Opened the sheet \"Sheet1\"");
+}
+
+#[test]
+fn the_rows_above_the_header_are_said_with_the_way_to_another() {
+    let title = reading("title.xlsx");
+    let said = "Columns are named from the sheet's row 4. 2 rows above it aren't shown, the first \"Regional sales report\".";
+    assert_eq!(
+        lines(&title),
+        [format!("{said} [Read it differently… → header]")]
+    );
+    assert_eq!(title.notice(), Some(Noticed::Above(said.into())));
+    assert_eq!(
+        facts(&title),
+        pairs(&[
+            ("Sheet", "Sheet1, the only one"),
+            ("Header row", "4 · 2 rows above it not shown"),
+        ])
+    );
+    // One row above it is quoted whole; the visitor's row says whose it is.
+    let asked = Corrections {
+        header: Some(2),
+        ..Corrections::default()
+    };
+    let second = reading_as("title.xlsx", &asked);
+    assert_eq!(
+        lines(&second)[0],
+        "Columns are named from the sheet's row 2. 1 row above it isn't shown: \"Regional sales report\". [Read it differently… → header]"
+    );
+    assert_eq!(
+        facts(&second)[1],
+        (
+            "Header row".into(),
+            "2 · 1 row above it not shown · by you".into()
+        )
+    );
+    assert!(
+        lines(&second)
+            .iter()
+            .any(|line| line == "1 blank row is left out.")
+    );
+}
+
+#[test]
+fn a_sheet_with_no_row_of_names_says_so_unless_the_visitor_chose_it() {
+    let found = reading("no-header.xlsx");
+    assert_eq!(
+        lines(&found),
+        [
+            "No row names the columns, so every row is shown as data, its columns column0 on. [Read it differently… → header]"
+        ]
+    );
+    assert_eq!(found.notice(), None);
+    assert_eq!(facts(&found)[1], ("Header row".into(), "None".into()));
+    let asked = Corrections {
+        header: Some(0),
+        ..Corrections::default()
+    };
+    let none = reading_as("text-only.xlsx", &asked);
+    assert_eq!(lines(&none), [] as [&str; 0]);
+    assert_eq!(
+        facts(&none)[1],
+        ("Header row".into(), "None · by you".into())
+    );
+    assert_eq!(none.columns[0].name, "column0");
+}
+
+#[test]
+fn a_column_of_mixed_cells_names_the_cell_that_did_it() {
+    let mixed = reading("mixed.xlsx");
+    assert_eq!(
+        lines(&mixed),
+        [
+            "amount is text: 1 of its 2,000 cells isn't a number (\"n/a\", cell A1501). [Read it as numbers… → numbers]",
+            "due is text: 1 of its 2,000 cells isn't a date (\"TBD\", cell B1502). [Read it as dates… → as-dates]",
+        ]
+    );
+    // `note` is text with two strays of other kinds, and `seen` dates and
+    // date-times: neither is text for a stray.
+    assert_eq!(
+        facts(&mixed)[2..],
+        pairs(&[("Text, not all of one kind", "amount, due")])
+    );
+    assert_eq!(mixed.notice(), None);
+}
+
+#[test]
+fn a_column_read_as_the_visitor_said_says_what_it_emptied() {
+    let mut asked = Corrections::default();
+    asked.read_as_numbers("amount");
+    asked.read_as_dates("due");
+    asked.read_as_text("seen");
+    let read = reading_as("mixed.xlsx", &asked);
+    assert_eq!(lines(&read), [] as [&str; 0]);
+    assert_eq!(types(&read), ["DOUBLE", "DATE", "VARCHAR", "VARCHAR"]);
+    assert_eq!(
+        facts(&read)[2..],
+        pairs(&[
+            ("Read as text by you", "seen"),
+            ("Read as numbers by you", "amount · 1 cell empty (\"n/a\")"),
+            ("Read as dates by you", "due · 1 cell empty (\"TBD\")"),
+        ])
+    );
+    assert_eq!(
+        read.emptied("note", ColumnRead::Dates),
+        Some((
+            1_999,
+            "\"note 2\", \"note 3\", \"note 4\", and 1,996 more".into()
+        ))
+    );
+    assert_eq!(read.held("note", ColumnRead::Dates), Some(1));
+    assert_eq!(read.held("note", ColumnRead::Numbers), Some(1));
+    assert_eq!(read.emptied("nothing", ColumnRead::Dates), None);
+}
+
+#[test]
+fn zeros_errors_and_what_the_workbook_hides_and_merges() {
+    let types = reading("types.xlsx");
+    assert_eq!(
+        lines(&types),
+        ["zip_number is text: its numbers are shown with zeros in front (00501)."]
+    );
+    assert_eq!(
+        facts(&types)[2..],
+        pairs(&[("Text, shown with zeros in front", "zip_number")])
+    );
+    let errors = reading("errors.xlsx");
+    // The first column is text, where an error is its text.
+    assert_eq!(
+        lines(&errors),
+        ["amount: 1 cell holds an error (#N/A), read as empty."]
+    );
+    assert_eq!(
+        facts(&errors)[2..],
+        pairs(&[("Errors, read as empty", "amount: 1")])
+    );
+    let hidden = reading("hidden.xlsx");
+    assert_eq!(
+        lines(&hidden),
+        [
+            "2 rows hidden in the workbook are shown.",
+            "cost is hidden in the workbook, and shown.",
+        ]
+    );
+    assert_eq!(
+        facts(&hidden)[2..],
+        pairs(&[("Hidden in the workbook, shown", "2 rows, cost")])
+    );
+    let merged = reading("merged.xlsx");
+    // The header's rule takes the upper of its two rows, so the lower is a
+    // row of text in two columns of numbers: said, where it can be mended.
+    assert_eq!(
+        lines(&merged),
+        [
+            "region has 1 merged block: only its first cell holds its value.",
+            "sales is text: 1 of its 5 cells isn't a number (\"units\", cell B2). [Read it as numbers… → numbers]",
+            "column2 is text: 1 of its 5 cells isn't a number (\"amount\", cell C2). [Read it as numbers… → numbers]",
+        ]
+    );
+    assert_eq!(
+        facts(&merged)[2..],
+        pairs(&[
+            ("Text, not all of one kind", "sales, column2"),
+            ("Merged, first cell only", "region: 1 block"),
+        ])
+    );
+    let blank = reading("blank-row.xlsx");
+    assert_eq!(lines(&blank), ["4 blank rows are left out."]);
+    assert_eq!(facts(&blank)[2..], pairs(&[("Blank rows left out", "4")]));
+}
+
+#[test]
+fn a_column_of_formulas_with_no_result_is_the_notices() {
+    let none = reading("no-result.xlsx");
+    let said = "is empty: its 5 formulas were saved with no result. Open the workbook in a spreadsheet app, save it, then drop it here again.";
+    assert_eq!(
+        lines(&none),
+        [
+            format!("sum {said}"),
+            "some: 1 formula was saved with no result, read as empty.".to_owned(),
+        ]
+    );
+    assert_eq!(
+        none.notice(),
+        Some(Noticed::Unsaved(format!("\"sum\" {said}")))
+    );
+    assert_eq!(
+        facts(&none)[2..],
+        pairs(&[(
+            "No saved result, read as empty",
+            "sum: 5 formulas, some: 1 formula"
+        )])
+    );
+}
+
+#[test]
+fn a_workbook_under_another_name_and_a_hidden_sheet_alone_are_said() {
+    let mut named = reading("types.xlsx");
+    named.file = "orders.CSV".into();
+    assert_eq!(
+        lines(&named)[1],
+        "\"orders.CSV\" holds a workbook, whatever its name says, and is read as XLSX."
+    );
+    named.file = "Orders.XLSM".into();
+    assert_eq!(lines(&named).len(), 1);
+    let sheet = |name: &str, hidden: bool, cells: bool| Sheet {
+        name: name.into(),
+        hidden,
+        chart: false,
+        cells,
+    };
+    named.sheets = vec![sheet("Cover", false, false), sheet("Sheet1", true, true)];
+    assert_eq!(
+        lines(&named)[1],
+        "This sheet is hidden in the workbook: no other has a cell to read."
+    );
+    // Chosen beside a visible one, it is the visitor's own choice.
+    named.sheets[0].cells = true;
+    assert_eq!(lines(&named).len(), 1);
+    assert_eq!(named.sheet_said(), "Sheet1, 2 of 2");
+    assert_eq!(named.opened_said(), "Opened the sheet \"Sheet1\", 2 of 2");
+}
+
+/// Nothing of the whole is said of a sheet not read to its end: its facts
+/// are the sheet and the header's row, and where it stopped.
+#[test]
+fn a_sheet_read_in_part_says_what_its_start_knows() {
+    let fake = duckdb();
+    let mut said = module("mixed.xlsx", 4_096);
+    said.truncate(3);
+    said.push(Heard::Failed(Refused::Damaged));
+    let told = told(said);
+    let loaded = load(&fake, &told);
+    assert_eq!(loaded.reading.totals, None);
+    assert_eq!(lines(&loaded.reading), [] as [&str; 0]);
+    assert_eq!(
+        loaded.reading.facts(Some(120)).rows.last().unwrap().value,
+        "The first 120 rows · stopped"
+    );
+    assert_eq!(loaded.reading.emptied("due", ColumnRead::Dates), None);
+}
+
+#[test]
+fn the_editor_says_what_each_row_holds_and_what_a_reading_empties() {
+    let mixed = reading("mixed.xlsx");
+    let editor = mixed.editor(3, Some(140));
+    assert_eq!(editor.title, "Read the sheet \"Sheet1\" with");
+    assert_eq!(
+        (editor.header, editor.listed, editor.last),
+        (1, 70, Some(2001))
+    );
+    assert_eq!(editor.heads[0].text, "Row 1 holds: amount, due, note, seen");
+    assert_eq!(editor.heads[1].row, 2);
+    assert_eq!(
+        editor.cost,
+        "Reads the sheet again, about 0.1 s. Your 3 views stay."
+    );
+    assert_eq!(
+        editor.anew,
+        "Reads the sheet anew, about 0.1 s. This sheet's 3 views close; other sheets keep theirs."
+    );
+    assert_eq!(editor.loading_hint, "");
+    let column = |name: &str| {
+        editor
+            .columns
+            .iter()
+            .find(|column| column.name == name)
+            .unwrap()
+    };
+    assert_eq!(
+        column("due").dates_hint,
+        "1 of the 2,000 cells of \"due\" isn't a date and will be empty: \"TBD\"."
+    );
+    assert_eq!(column("due").numbers_hint, "\"due\" holds no numbers.");
+    assert_eq!(
+        column("seen").dates_hint,
+        "Every cell of \"seen\" is a date."
+    );
+    assert_eq!(
+        column("note").numbers_hint,
+        "1,999 of the 2,000 cells of \"note\" aren't numbers and will be empty: \"note 2\", \"note 3\", \"note 4\", and 1,996 more."
+    );
+    // One view, and a read that took seconds.
+    let slow = mixed.editor(1, Some(7_400));
+    assert_eq!(slow.cost, "Reads the sheet again, about 7 s.");
+    assert_eq!(slow.anew, "Reads the sheet anew, about 7 s.");
+    assert_eq!(
+        mixed.editor(1, Some(960)).cost,
+        "Reads the sheet again, about 1 s."
+    );
+    assert_eq!(
+        mixed.editor(1, Some(949)).cost,
+        "Reads the sheet again, about 0.9 s."
+    );
+    assert_eq!(
+        mixed.editor(1, Some(3)).cost,
+        "Reads the sheet again, about 0.1 s."
+    );
+    assert_eq!(mixed.editor(0, None).cost, "Reads the sheet again.");
+    // Still loading: the counts aren't known.
+    let mut loading = mixed.clone();
+    loading.totals = None;
+    let editor = loading.editor(1, None);
+    assert_eq!((editor.last, &*editor.columns[1].dates_hint), (None, ""));
+    assert!(!editor.loading_hint.is_empty());
+    // No header: none is its row.
+    assert_eq!(reading("no-header.xlsx").editor(1, None).header, 0);
+}
+
+#[test]
+fn how_a_sheet_is_asked_of_the_module() {
+    assert_eq!(asked(&Corrections::default()), (-1, Vec::new()));
+    let mut read = Corrections {
+        header: Some(0),
+        ..Corrections::default()
+    };
+    read.read_as_dates("due");
+    read.read_as_text("id");
+    read.read_as_numbers("zip");
+    assert_eq!(
+        asked(&read),
+        (
+            0,
+            vec![("id", "text"), ("zip", "numbers"), ("due", "dates")]
+        )
+    );
+    read.header = Some(12);
+    assert_eq!(asked(&read).0, 12);
+}
+
+#[test]
+fn a_header_row_that_names_nothing_is_refused_in_its_words() {
+    let read = Corrections {
+        header: Some(3),
+        ..Corrections::default()
+    };
+    let fake = duckdb();
+    let told = told(module_as("title.xlsx", tycho_xlsx::PIECE, &read));
+    let host = Rows::new(&*fake, &told);
+    let started = now(start(&host, 1, "title.xlsx", "Sheet1", Vec::new(), &read));
+    let failed = started.map(drop).unwrap_err();
+    assert_eq!(
+        failed.to_string(),
+        "title.xlsx: row 3 of the sheet \"Sheet1\" holds nothing, so it can't name the columns."
+    );
+    assert!(fake.sent.borrow().is_empty());
+}
+
+fn totals_of(kinds: &[(char, u32)]) -> ColumnTotals {
+    let samples = kinds.iter().flat_map(|(kind, cells)| {
+        (0..(*cells).min(3)).map(move |at| Sample {
+            kind: *kind,
+            text: format!("{kind}{at}"),
+            cell: format!("A{}", at + 2),
+        })
+    });
+    ColumnTotals {
+        kinds: kinds.to_vec(),
+        samples: samples.collect(),
+        ..ColumnTotals::default()
+    }
+}
+
+/// A column is mostly one kind where more than half its cells are and some
+/// aren't; one with a number shown with zeros is text for that alone.
+#[test]
+fn what_a_column_mostly_is_and_how_many_cells_arent() {
+    let mostly = |kinds: &[(char, u32)]| totals_of(kinds).mostly();
+    assert_eq!(mostly(&[('i', 5), ('t', 2)]), Some((Mostly::Numbers, 2)));
+    assert_eq!(
+        mostly(&[('d', 3), ('s', 2), ('t', 1), ('e', 9)]),
+        Some((Mostly::Dates, 1))
+    );
+    assert_eq!(mostly(&[('h', 2), ('t', 1)]), Some((Mostly::Times, 1)));
+    // Half isn't most, and a column all of one kind has no stray.
+    assert_eq!(mostly(&[('i', 2), ('t', 2)]), None);
+    assert_eq!(mostly(&[('i', 3)]), None);
+    assert_eq!(mostly(&[('i', 3), ('e', 2)]), None);
+    assert_eq!(mostly(&[('i', 5), ('z', 1)]), None);
+    assert_eq!(mostly(&[]), None);
+}
+
+/// Several strays are each quoted with their cells; past a few, counted.
+#[test]
+fn strays_are_quoted_with_their_cells_a_few_of_them() {
+    let column = totals_of(&[('i', 9), ('t', 2), ('b', 3)]);
+    let numbers = ColumnRead::Numbers;
+    assert_eq!(
+        quoted(column.strays(numbers), 5, true),
+        "\"t0\", cell A2; \"t1\", cell A3; \"b0\", cell A2, and 2 more"
+    );
+    assert_eq!(
+        quoted(column.strays(numbers), 5, false),
+        "\"t0\", \"t1\", \"b0\", and 2 more"
+    );
+    let two = totals_of(&[('i', 9), ('t', 2)]);
+    assert_eq!(
+        quoted(two.strays(numbers), 2, true),
+        "\"t0\", cell A2; \"t1\", cell A3"
+    );
+    // The same text twice is quoted once.
+    let mut same = two.clone();
+    same.samples[4].text = "t0".into();
+    assert_eq!(quoted(same.strays(numbers), 2, false), "\"t0\"");
+}
+
+/// A column the visitor reads as text says nothing of what it mostly is,
+/// and one that is only empty isn't taken for formulas with no result.
+#[test]
+fn what_the_visitor_chose_and_an_empty_column_are_not_said() {
+    let mut asked = Corrections::default();
+    asked.read_as_text("amount");
+    let read = reading_as("mixed.xlsx", &asked);
+    assert_eq!(
+        lines(&read),
+        [
+            "due is text: 1 of its 2,000 cells isn't a date (\"TBD\", cell B1502). [Read it as dates… → as-dates]"
+        ]
+    );
+    assert_eq!(
+        facts(&read)[2..],
+        pairs(&[
+            ("Read as text by you", "amount"),
+            ("Text, not all of one kind", "due"),
+        ])
+    );
+    assert_eq!(read.infos().len(), read.columns.len());
+    assert_eq!(read.infos()[1].data_type, "VARCHAR");
+    // A column with a name and nothing under it.
+    let mut empty = reading("types.xlsx");
+    let totals = empty.totals.as_mut().unwrap();
+    totals.columns[1] = ColumnTotals::default();
+    assert!(lines(&empty).iter().all(|line| !line.contains("is empty")));
+    assert_eq!(empty.notice(), None);
+}
+
+/// A read again says what each column read as numbers or as dates since
+/// left empty, and the facts count several.
+#[test]
+fn a_read_again_says_what_it_emptied() {
+    let mut asked = Corrections::default();
+    asked.read_as_numbers("amount");
+    asked.read_as_dates("due");
+    asked.read_as_dates("seen");
+    asked.read_as_dates("note");
+    let read = reading_as("mixed.xlsx", &asked);
+    assert_eq!(
+        read.emptied_said(&Corrections::default()),
+        [
+            "\"amount\" as numbers: 1 cell isn't one (\"n/a\") and is empty.",
+            "\"due\" as dates: 1 cell isn't one (\"TBD\") and is empty.",
+            "\"seen\" as dates: every cell is one.",
+            "\"note\" as dates: 1,999 cells aren't (\"note 2\", \"note 3\", \"note 4\", and 1,996 more) and are empty.",
+        ]
+    );
+    // Only what this read changed.
+    let mut before = Corrections::default();
+    before.read_as_numbers("amount");
+    before.read_as_numbers("due");
+    assert_eq!(read.emptied_said(&before).len(), 3);
+    assert_eq!(read.emptied_said(&asked), [] as [&str; 0]);
+    assert_eq!(
+        facts(&read)[3].1,
+        "due · 1 cell empty (\"TBD\"), seen, note · 1,999 cells empty (\"note 2\", \"note 3\", \"note 4\", and 1,996 more)"
+    );
+}
+
+#[test]
+fn several_hidden_columns_are_named_a_few_of_them() {
+    let mut hidden = reading("hidden.xlsx");
+    let totals = hidden.totals.as_mut().unwrap();
+    totals.hidden_columns = vec!["a".into(), "b".into()];
+    assert_eq!(
+        lines(&hidden)[1],
+        "2 columns hidden in the workbook are shown: a, b."
+    );
+    let totals = hidden.totals.as_mut().unwrap();
+    totals.hidden_columns = (0..5).map(|n| format!("c{n}")).collect();
+    assert_eq!(
+        lines(&hidden)[1],
+        "5 columns hidden in the workbook are shown: c0, c1, c2, and 2 more."
+    );
 }

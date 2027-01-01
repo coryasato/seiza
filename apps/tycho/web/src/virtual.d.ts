@@ -9,3 +9,9 @@ declare module 'virtual:tycho-sample' {
   const sample: { title: string; rows: number; bytes: number };
   export default sample;
 }
+
+declare module 'virtual:tycho-xlsx' {
+  /** How large Tycho's reader of `.xlsx` is as it is served, in bytes (`vite.config.ts`); 0 where it isn't built. */
+  const xlsx: { bytes: number };
+  export default xlsx;
+}

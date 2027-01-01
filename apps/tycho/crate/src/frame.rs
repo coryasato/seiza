@@ -869,6 +869,39 @@ pub struct FileView {
     /// What "Read it differently…" draws (`crate::read::Reading::editor`);
     /// none for any other file.
     pub editor: Option<crate::read::Editor>,
+    /// A workbook's sheets, where it has several with cells: the control
+    /// beside its name, and its list (Excel 7, 17, and 18).
+    pub sheet: Option<SheetView>,
+    /// What "Read it differently…" draws for a workbook's sheet
+    /// (`crate::xlsx::Reading::editor`); none for any other file.
+    #[serde(rename = "sheetEditor")]
+    pub sheet_editor: Option<crate::xlsx::Editor>,
+}
+
+/// The open workbook's sheets, as the control beside the file's name draws
+/// them.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SheetView {
+    /// The sheet open.
+    pub name: String,
+    /// "1 of 4": its place among the sheets with cells.
+    pub place: String,
+    pub sheets: Vec<SheetItem>,
+    /// Under the list.
+    pub foot: String,
+}
+
+/// A sheet in the list, in the workbook's order.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SheetItem {
+    pub name: String,
+    /// "hidden in the workbook", "a chart", "3 views".
+    pub note: String,
+    pub open: bool,
+    /// A chart, or a sheet with no cell, isn't.
+    pub pressable: bool,
+    /// What its press runs: `read sheet "March"`.
+    pub command: String,
 }
 
 /// A file from a URL as the page shows it: its host, its address without
@@ -1116,6 +1149,9 @@ pub struct NoticeView {
     /// A view's link offered over the open file: its button ("Open the
     /// view") is `App.link_take()`, its × `App.link_dismiss()`.
     pub link: bool,
+    /// A sheet's rows above its header, passed over: its button ("Read it
+    /// differently…") opens the sheet's editor at the header's row.
+    pub read: bool,
     /// The kept views' live region says it (`kept_news`): the notice
     /// takes no role of its own, so it isn't heard twice.
     pub quiet: bool,
@@ -1767,6 +1803,18 @@ mod web {
         let from: crate::read::Settings = serde_json::from_str(&from).ok()?;
         let to: crate::read::Settings = serde_json::from_str(&to).ok()?;
         crate::command::read_editor_line(&from, &to)
+    }
+
+    /// A sheet's "Read it differently…"'s command
+    /// (`crate::command::sheet_editor_line`): what changed from `from`, how
+    /// the sheet is read now, to `to`, the editor's fields, each the JSON of
+    /// a `crate::xlsx::Settings`; null where nothing changed or either
+    /// doesn't read. At once, and pure.
+    #[wasm_bindgen]
+    pub fn sheet_line(from: String, to: String) -> Option<String> {
+        let from: crate::xlsx::Settings = serde_json::from_str(&from).ok()?;
+        let to: crate::xlsx::Settings = serde_json::from_str(&to).ok()?;
+        crate::command::sheet_editor_line(&from, &to)
     }
 
     /// The group editor's duplicates form's command

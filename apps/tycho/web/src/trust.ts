@@ -33,6 +33,7 @@
 
 import type { WorkerReport } from './engine/watch.ts';
 import { OPENS_NOTE } from './frame/address.ts';
+import xlsxFacts from 'virtual:tycho-xlsx';
 import { exportKept, type Kept, onExportsChanged } from './frame/export.ts';
 import { subscribe } from './frame/state.ts';
 
@@ -68,6 +69,12 @@ export interface PageCounts {
   /** The page's connection policy as Tycho's build writes it, for its
    *  state; null until React's chunk hands it in. */
   rule: string | null;
+  /** What reads XLSX files, fetched apart at the first workbook or at the
+   *  section's press: whether it is in. */
+  xlsx: 'none' | 'loading' | 'failed' | 'in';
+  /** Its size as it is served, the build's own figure; 0 where the build
+   *  didn't say. */
+  xlsxBytes: number;
 }
 
 const fetched = new Map<string, { size: number; worker: boolean }>();
@@ -97,6 +104,30 @@ export function hostOf(address: string): string | null {
   } catch {
     return null;
   }
+}
+
+/** XLSX support, as the section says it (`crate/src/trust.rs`,
+ *  `Support`). */
+let xlsx: PageCounts['xlsx'] = 'none';
+let loadXlsx: (() => Promise<unknown>) | null = null;
+
+/** What reads XLSX files is being fetched, is in, or couldn't be: told by
+ *  whoever fetches it (`xlsx/book.ts`, and `main.ts` for its chunk). Once
+ *  in, it stays in. */
+export function reportXlsx(state: PageCounts['xlsx']): void {
+  if (xlsx === state || xlsx === 'in') return;
+  xlsx = state;
+  changed();
+}
+
+/** How the section's press fetches it (`main.ts`). */
+export function setXlsxLoader(load: () => Promise<unknown>): void {
+  loadXlsx = load;
+}
+
+/** The section's press: "Load it", or "Try again". */
+export function loadXlsxSupport(): void {
+  loadXlsx?.().catch(() => undefined);
 }
 
 function refused(address: string, directive: string): void {
@@ -178,6 +209,8 @@ function flush(): void {
     webkit: isWebKit(),
     workerRefused,
     rule,
+    xlsx,
+    xlsxBytes: xlsxFacts.bytes,
   };
   send?.(JSON.stringify(counts));
 }

@@ -190,9 +190,11 @@ impl Numbers {
     }
 }
 
-/// The visitor's corrections to how a CSV is read: the view state's
-/// `source.read`, never the sniffer's answer. One with none is written as
-/// nothing.
+/// The visitor's corrections to how a CSV or a workbook's sheet is read: the
+/// view state's `source.read`, never the sniffer's answer or the cells' own
+/// kinds. One with none is written as nothing. A sheet takes a column's three
+/// and the header's row; the rest are a CSV's (`docs/DECISIONS.md`, "Scope",
+/// 2026-12-30, "A workbook takes three corrections…").
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Corrections {
@@ -207,9 +209,16 @@ pub struct Corrections {
     /// Columns read as text, by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub as_text: Vec<String>,
-    /// Columns the sniffer kept as text, read as numbers.
+    /// Columns the sniffer kept as text, read as numbers; a sheet's, its
+    /// cells that aren't numbers left empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub as_numbers: Vec<String>,
+    /// A sheet's columns read as dates, its cells that aren't left empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub as_dates: Vec<String>,
+    /// The sheet's row, from 1, that names its columns; 0 where none does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<u32>,
 }
 
 impl Corrections {
@@ -225,7 +234,9 @@ impl Corrections {
     /// Whether going from `self` to `other` makes new columns, so the file
     /// opens anew: another delimiter, or the first row read otherwise.
     pub fn opens_anew(&self, other: &Self) -> bool {
-        self.delimiter != other.delimiter || self.first_row != other.first_row
+        self.delimiter != other.delimiter
+            || self.first_row != other.first_row
+            || self.header != other.header
     }
 
     /// `name` is read as text.
@@ -240,12 +251,30 @@ impl Corrections {
         self.as_numbers.push(name.to_owned());
     }
 
+    /// `name`, a sheet's column, is read as dates.
+    pub fn read_as_dates(&mut self, name: &str) {
+        self.found(name);
+        self.as_dates.push(name.to_owned());
+    }
+
+    /// What the column `name` is read as by the visitor.
+    pub fn column(&self, name: &str) -> Option<ColumnRead> {
+        let has = |names: &[String]| names.iter().any(|column| column == name);
+        match () {
+            () if has(&self.as_text) => Some(ColumnRead::Text),
+            () if has(&self.as_numbers) => Some(ColumnRead::Numbers),
+            () if has(&self.as_dates) => Some(ColumnRead::Dates),
+            () => None,
+        }
+    }
+
     /// `name` is read as the sniffer found it. Whether it was corrected.
     pub fn found(&mut self, name: &str) -> bool {
-        let before = self.as_text.len() + self.as_numbers.len();
+        let corrected = self.column(name).is_some();
         self.as_text.retain(|column| column != name);
         self.as_numbers.retain(|column| column != name);
-        before != self.as_text.len() + self.as_numbers.len()
+        self.as_dates.retain(|column| column != name);
+        corrected
     }
 
     /// These, with what one read changed (from `before` to `after`) as
@@ -265,23 +294,19 @@ impl Corrections {
         if before.numbers != after.numbers {
             back.numbers = before.numbers;
         }
-        let read =
-            |of: &Self, name: &String| (of.as_text.contains(name), of.as_numbers.contains(name));
-        let named = before
-            .as_text
-            .iter()
-            .chain(&before.as_numbers)
-            .chain(&after.as_text)
-            .chain(&after.as_numbers);
-        for name in named {
-            let was = read(before, name);
-            if was == read(after, name) || was == read(&back, name) {
+        if before.header != after.header {
+            back.header = before.header;
+        }
+        for name in before.columns().chain(after.columns()) {
+            let was = before.column(name);
+            if was == after.column(name) || was == back.column(name) {
                 continue;
             }
             match was {
-                (true, _) => back.read_as_text(name),
-                (_, true) => back.read_as_numbers(name),
-                _ => {
+                Some(ColumnRead::Text) => back.read_as_text(name),
+                Some(ColumnRead::Numbers) => back.read_as_numbers(name),
+                Some(ColumnRead::Dates) => back.read_as_dates(name),
+                None => {
                     back.found(name);
                 }
             }
@@ -296,7 +321,7 @@ impl Corrections {
     pub fn carried(&self, columns: &[ColumnInfo]) -> (Self, Vec<String>) {
         let mut kept = self.clone();
         let mut gone = Vec::new();
-        for names in [&mut kept.as_text, &mut kept.as_numbers] {
+        for names in [&mut kept.as_text, &mut kept.as_numbers, &mut kept.as_dates] {
             names.retain(|name| {
                 let there = columns.iter().any(|column| column.name == *name);
                 if !there {
@@ -328,10 +353,27 @@ impl Corrections {
         {
             said.push(format!("{} as numbers", crate::command::said(name)));
         }
-        for name in before.as_text.iter().chain(&before.as_numbers) {
-            if !self.as_text.contains(name) && !self.as_numbers.contains(name) {
+        for name in self
+            .as_dates
+            .iter()
+            .filter(|name| !before.as_dates.contains(name))
+        {
+            said.push(format!("{} as dates", crate::command::said(name)));
+        }
+        for name in before.columns() {
+            if self.column(name).is_none() {
                 said.push(format!("{} as found", crate::command::said(name)));
             }
+        }
+        if self.header != before.header {
+            said.push(match self.header {
+                Some(0) => "no header row".into(),
+                Some(row) => format!(
+                    "the header in row {}",
+                    crate::dataset::format_count(row.into())
+                ),
+                None => "the header row as found".into(),
+            });
         }
         if self.delimiter != before.delimiter {
             said.push(match self.delimiter {
@@ -392,6 +434,24 @@ impl Corrections {
     pub fn sniff_sql(&self, file: &str, formats: Option<&Formats>) -> String {
         csv::sniff_sql(file, &self.sniff_options(formats))
     }
+}
+
+impl Corrections {
+    /// Every column read as the visitor said, each once.
+    pub fn columns(&self) -> impl Iterator<Item = &String> {
+        self.as_text
+            .iter()
+            .chain(&self.as_numbers)
+            .chain(&self.as_dates)
+    }
+}
+
+/// What the visitor reads a column as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColumnRead {
+    Text,
+    Numbers,
+    Dates,
 }
 
 /// A date's and a timestamp's format, as `strptime` writes them.
@@ -3297,6 +3357,48 @@ mod tests {
             ..none.clone()
         };
         assert_eq!(comma.set_back(&none, &comma), none);
+    }
+
+    /// A sheet's own: the header's row, and a column as dates.
+    #[test]
+    fn a_sheets_header_and_dates_are_said_and_set_back() {
+        let none = Corrections::default();
+        let mut dated = Corrections {
+            header: Some(5),
+            ..Corrections::default()
+        };
+        dated.read_as_dates("due");
+        assert_eq!(
+            dated.said_since(&none),
+            r#""due" as dates, the header in row 5"#
+        );
+        let headless = Corrections {
+            header: Some(0),
+            ..Corrections::default()
+        };
+        assert_eq!(headless.said_since(&none), "no header row");
+        assert_eq!(
+            none.said_since(&dated),
+            r#""due" as found, the header row as found"#
+        );
+        assert_eq!(dated.said_since(&dated), "");
+        // `undo` of the read that set them gives back the row as found.
+        assert_eq!(dated.set_back(&none, &dated), none);
+        let row = Corrections {
+            header: Some(5),
+            ..Corrections::default()
+        };
+        assert_eq!(dated.set_back(&row, &dated), row);
+        assert_eq!(dated.column("due"), Some(ColumnRead::Dates));
+        assert!(dated.found("due") && !dated.found("due"));
+        // A column a later read already set back is left where it is.
+        let mut before = Corrections::default();
+        before.read_as_text("a");
+        before.read_as_text("b");
+        let mut after = Corrections::default();
+        after.read_as_text("b");
+        after.read_as_dates("a");
+        assert_eq!(before.set_back(&before, &after), before);
     }
 
     #[test]

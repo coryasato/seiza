@@ -66,10 +66,21 @@ pub struct Sheet {
     pub cells: bool,
 }
 
+/// The file, held once: `calamine` reads it, and the scan of a sheet's XML
+/// for what its cells don't say ([`crate::scan`]).
+#[derive(Clone)]
+pub(crate) struct Shared(Rc<Vec<u8>>);
+
+impl AsRef<[u8]> for Shared {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
 /// The workbook's bytes, with how far into them the last read was: a sheet's
 /// progress ([`Book::share`]).
 pub struct Bytes {
-    inner: Cursor<Vec<u8>>,
+    inner: Cursor<Shared>,
     at: Rc<Cell<u64>>,
 }
 
@@ -92,6 +103,7 @@ pub struct Book {
     at: Rc<Cell<u64>>,
     /// Where each part's bytes lie in the file.
     parts: Vec<std::ops::Range<u64>>,
+    pub(crate) bytes: Shared,
 }
 
 const ZIP: &[u8] = b"PK";
@@ -170,9 +182,9 @@ impl Book {
             return Err(Refused::NotOne);
         };
         let at = Rc::new(Cell::new(0));
-        let inner = Cursor::new(bytes);
+        let bytes = Shared(Rc::new(bytes));
         let reader = Bytes {
-            inner,
+            inner: Cursor::new(bytes.clone()),
             at: at.clone(),
         };
         let book = Xlsx::new(reader).map_err(|error| match error {
@@ -180,7 +192,12 @@ impl Book {
             _ if ole => Refused::Old,
             _ => Refused::Damaged,
         })?;
-        Ok(Self { book, at, parts })
+        Ok(Self {
+            book,
+            at,
+            parts,
+            bytes,
+        })
     }
 
     /// The sheets in the workbook's order, each looked into as far as its

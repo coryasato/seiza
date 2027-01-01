@@ -644,6 +644,10 @@ impl Workbench {
             return Err("No file is open.".into());
         };
         views.room().map_err(|why| why.to_string())?;
+        // The ceiling is the workbook's: every sheet's views count.
+        if views.list().len() + self.sheets.set_aside() >= crate::views::MOST {
+            return Err(crate::views::FULL.into());
+        }
         let engine = cx.global::<seiza_duckdb::Engine>().clone();
         // Every group's rows keep a condition: an index, whatever is asked.
         let conditioned = matches!(making.view.of(), Some(crate::view::Of::AllRows { .. }));

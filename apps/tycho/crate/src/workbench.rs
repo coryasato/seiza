@@ -43,6 +43,8 @@ mod remoting;
 #[cfg(target_family = "wasm")]
 mod rowing;
 #[cfg(target_family = "wasm")]
+mod sheets;
+#[cfg(target_family = "wasm")]
 mod summing;
 #[cfg(target_family = "wasm")]
 mod tasks;
@@ -375,6 +377,17 @@ enum LoadReading {
 }
 
 impl LoadReading {
+    /// What the visitor said of how the file is read: a CSV's corrections,
+    /// or a sheet's.
+    #[cfg(target_family = "wasm")]
+    fn corrections(&self) -> crate::read::Corrections {
+        match self {
+            Self::Csv { reading, .. } => reading.corrections.clone(),
+            Self::Sheet { reading } => reading.read.clone(),
+            Self::Lines { .. } => Default::default(),
+        }
+    }
+
     /// A CSV's reading; none for a JSON Lines file.
     fn csv(&self) -> Option<(&crate::read::Reading, &crate::read::Opening)> {
         match self {
@@ -624,10 +637,35 @@ impl Loading {
 /// What `read` is checked against of a CSV's reading; none for a JSON
 /// Lines file, which `read` refuses by its kind.
 fn read_facts(load: &CsvLoad) -> Option<crate::command::plan::ReadFacts> {
-    let (reading, _) = load.reading.csv()?;
-    Some(crate::command::plan::ReadFacts {
-        sniffed: reading.sniffed.clone(),
-        stopped: matches!(load.state, IngestState::Stopped(_)),
+    use crate::command::plan::{ReadFacts, SheetFacts};
+    use crate::read::ColumnRead;
+
+    let stopped = matches!(load.state, IngestState::Stopped(_));
+    let (sniffed, sheet) = match &load.reading {
+        LoadReading::Csv { reading, .. } => (reading.sniffed.clone(), None),
+        LoadReading::Sheet { reading } => {
+            let held = |name: &String| {
+                Some((
+                    reading.held(name, ColumnRead::Numbers)?,
+                    reading.held(name, ColumnRead::Dates)?,
+                ))
+            };
+            let sheet = SheetFacts {
+                name: reading.sheet.clone(),
+                sheets: reading.sheets.clone(),
+                header: reading.header,
+                heads: reading.heads.iter().map(|(row, _)| *row).collect(),
+                last: reading.totals.as_ref().map(|totals| totals.last),
+                held: reading.columns.iter().map(|c| held(&c.name)).collect(),
+            };
+            (reading.infos(), Some(sheet))
+        }
+        LoadReading::Lines { .. } => return None,
+    };
+    Some(ReadFacts {
+        sniffed,
+        stopped,
+        sheet,
     })
 }
 
@@ -980,6 +1018,8 @@ impl Notice {
             },
             button: if self.about == About::ReadStopped {
                 Some(crate::read::READ_WHOLE.into())
+            } else if self.about == About::Header {
+                Some(crate::xlsx::READ_DIFFERENTLY.into())
             } else if self.about == About::StopExport {
                 Some(STOP_EXPORT.into())
             } else if let Some(fetch) = &self.fetch {
@@ -1006,6 +1046,7 @@ impl Notice {
             forget: matches!(self.about, About::Kept(_)),
             held: self.about == About::Held(true),
             link: matches!(self.about, About::Link(_)),
+            read: self.about == About::Header,
             quiet: self.quiet,
         }
     }
@@ -1067,6 +1108,9 @@ enum About {
     /// A read of the file again the visitor stopped, with "Read the whole
     /// file": cleared by that press, or the next read.
     ReadStopped,
+    /// A sheet's rows above its header, passed over, with "Read it
+    /// differently…" (Excel 6): cleared by the next notice.
+    Header,
     /// A step that would stop an export, asked first ("Stop it"): cleared
     /// by its answer (`Workbench::export_stop_answer`).
     StopExport,
@@ -1195,6 +1239,10 @@ pub struct Workbench {
     /// file's kept state, and the page's settings (`keeping`).
     #[cfg(target_family = "wasm")]
     keeping: keeping::Keeping,
+    /// The open workbook's other sheets: the views each was left with
+    /// (`sheets`).
+    #[cfg(target_family = "wasm")]
+    sheets: sheets::Sheets,
     /// A view's link: one followed, waiting for its file or offered over
     /// the open one, and the view in front's as last written (`linking`).
     #[cfg(target_family = "wasm")]
@@ -1445,6 +1493,8 @@ impl Workbench {
             #[cfg(target_family = "wasm")]
             keeping: Default::default(),
             #[cfg(target_family = "wasm")]
+            sheets: Default::default(),
+            #[cfg(target_family = "wasm")]
             linking: Default::default(),
             #[cfg(target_family = "wasm")]
             footings: Default::default(),
@@ -1664,8 +1714,16 @@ impl Workbench {
         {
             self.spread_ask = None;
         }
-        self.log.clear();
-        self.answer = None;
+        // Another sheet of the same workbook: its log goes on, and the
+        // bar's answer is of the step that asked for it.
+        #[cfg(target_family = "wasm")]
+        let within = self.sheets.within();
+        #[cfg(not(target_family = "wasm"))]
+        let within = false;
+        if !within {
+            self.log.clear();
+            self.answer = None;
+        }
         self.drawn.clear();
         self.active = None;
         self.find.set_term(None);
@@ -1847,6 +1905,9 @@ impl Workbench {
         // One notice for all that's said as it ends, how it ended first.
         if ended {
             self.say_end();
+            // What a sheet's whole came to: its entry's lines, and a column
+            // of formulas saved with no result.
+            self.sheet_says(true, true);
         }
         if let Some(late) = late_said {
             self.say_beside(Notice::new(late.into(), false, About::File).ending());
@@ -3543,6 +3604,28 @@ impl Workbench {
                         widened.chain(end)
                     })
                     .collect(),
+                #[cfg(target_family = "wasm")]
+                sheet: self.sheet_view(),
+                #[cfg(not(target_family = "wasm"))]
+                sheet: None,
+                sheet_editor: csv.as_ref().and_then(|load| match &load.reading {
+                    LoadReading::Sheet { reading } => {
+                        let views = self.views().map_or(1, |views| views.list().len());
+                        let took = load
+                            .finished_at
+                            .map(|finished| (finished - load.started_at).max(0.0) as u32);
+                        let mut editor = reading.editor(views, took);
+                        for column in &mut editor.columns {
+                            if let Some(info) =
+                                summary.columns.iter().find(|info| info.name == column.name)
+                            {
+                                column.kind = crate::table::type_name(info);
+                            }
+                        }
+                        Some(editor)
+                    }
+                    _ => None,
+                }),
                 // A JSON Lines file's reading is never corrected.
                 editor: csv.as_ref().and_then(|load| load.reading.csv()).map(
                     |(reading, opening)| {
@@ -4459,6 +4542,14 @@ impl Workbench {
         // A `read` runs on its own: the file is read again with the whole
         // reading after it, its step logged once the file's bytes are
         // checked (`Workbench::read_file_again`).
+        // `read sheet`: another sheet of the workbook, in this one's place.
+        if let Some(sheet) = plan.sheet.take() {
+            let Some(step) = plan.steps.pop() else {
+                return;
+            };
+            let step = (Some(step.line), step.words, origin, at);
+            return self.switch_sheet(sheet, step, cx);
+        }
         if let Some(corrections) = plan.reads.take() {
             let Some(step) = plan.steps.pop() else {
                 return;

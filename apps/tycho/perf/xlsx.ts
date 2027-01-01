@@ -41,6 +41,24 @@
 //    last, with the tab's memory before and at its most (macOS), and every row
 //    held to native DuckDB's digest of what the workbook was made from.
 //
+// 9. `said`: what a sheet's opening says that isn't as the workbook shows it,
+//    in its entry's lines and the facts, and the one thing in its notice: the
+//    rows above a header (its press opens the editor at the header's row), a
+//    column of mixed cells with the cell that did it, zeros, errors, what the
+//    workbook hides and merges, blank rows, formulas saved with no result, and
+//    a workbook under a CSV's name.
+// 10. `corrects`: a sheet's corrections through its editor and the bar: a
+//    column as dates, as numbers, as text, and as found, the strays counted
+//    and quoted before the press and their cells empty after; `undo`; the
+//    header's row and none, the views it closes; what a workbook refuses with
+//    why; the corrections held across DuckDB's stop.
+// 11. `sheets`: another sheet by the control beside the file's name and by
+//    `read sheet`: the list in the workbook's order, a hidden one marked, a
+//    chart not pressable; each sheet's views back as it was left; the log
+//    going on, and `undo` stopping at the switch.
+// 12. `stopped` (the full sheet): a correction's read stopped by the visitor,
+//    its rows kept, and "Read the whole file" after it.
+//
 // Against the preview by default (`just tycho preview`).
 // Usage: node apps/tycho/perf/xlsx.ts [url] [--only cases,…] [--browsers chromium,…] [--files 10,…]
 
@@ -161,7 +179,8 @@ const probe = (page: Page) => page.evaluate(() => (globalThis as G).__tychoWorkb
 /** Waits for the probe to be as `test` says, a predicate over it as text
  *  made a function here: the page's policy refuses one evaluated there. */
 const waitProbe = (page: Page, test: string, timeout = LONG) => page.waitForFunction(new Function(`const w = globalThis.__tychoWorkbench; return w ? (${test}) : false;`) as () => boolean, undefined, { timeout, polling: 50 });
-const noticeOf = async (page: Page) => (await page.locator('[data-notice-text]').innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
+// Read at once: a locator's own read waits half a minute for a notice that isn't there.
+const noticeOf = async (page: Page) => (await page.evaluate(() => (document.querySelector('[data-notice-text]') as HTMLElement | null)?.innerText ?? '')).replace(/\s+/g, ' ').trim();
 async function until<T>(read: () => Promise<T>, ok: (value: T) => boolean, page: Page, timeout = STEP): Promise<T> {
   for (const end = Date.now() + timeout; ; ) {
     const value = await read();
@@ -273,7 +292,8 @@ async function cases(page: Page, check: Check): Promise<void> {
     if (['title.xlsx', 'no-header.xlsx', 'sheets.xlsx'].includes(name)) {
       const read = await facts(page);
       const sheet = name === 'sheets.xlsx' ? 'Summary, 1 of 5' : 'Sheet1, the only one';
-      check(`${name}: its facts`, read.Sheet === sheet && read['Header row'] === (want.header === null ? 'None' : `${want.header}`), JSON.stringify(read));
+      const header = name === 'title.xlsx' ? '4 · 2 rows above it not shown' : want.header === null ? 'None' : `${want.header}`;
+      check(`${name}: its facts`, read.Sheet === sheet && read['Header row'] === header, JSON.stringify(read));
     }
   }
   check('every cell drawn as written by hand', cells > 0, `${cells} cells of ${Object.keys(EXPECTED).length - REFUSED.length} workbooks`);
@@ -529,10 +549,255 @@ async function fullSheets(page: Page, check: Check, browser: string): Promise<vo
   }
 }
 
-const SCENARIOS: Record<string, (page: Page, check: Check, browser: string) => Promise<void>> = { cases, refusals, lies, unfetched, held, linked, load, stops, full: fullSheets };
+/** The lines of the log's entry that opened the sheet shown, each as drawn. */
+const said = (page: Page) => page.evaluate(() => [...document.querySelectorAll('[data-said]')].map((line) => line.querySelector('span')!.textContent!.replace(/\s+/g, ' ').trim() + (line.querySelector('button') ? ` [${line.querySelector('button')!.textContent}]` : '')));
+const typesOf = (page: Page) => page.evaluate(() => Object.fromEntries(((globalThis as G).__tychoView?.columns ?? []).map((column) => [column.name, column.type])));
+const editorOf = (page: Page) =>
+  page.evaluate(() => {
+    const at = document.querySelector('[data-read-popup]');
+    const text = (selector: string) => at?.querySelector(selector)?.textContent?.replace(/\s+/g, ' ').trim() ?? null;
+    return { open: !!at, line: text('[data-line]'), cost: text('[data-read-cost]'), fault: text('[data-read-fault]'), all: at?.textContent?.replace(/\s+/g, ' ') ?? '', ready: at?.querySelector('[data-read-run]')?.getAttribute('aria-disabled') === 'false' };
+  });
+/** Runs `line` and waits for the read it starts to end; `opens`, for the
+ *  sheet it opens in the shown one's place to be shown, and for the bar's
+ *  answer to that. */
+async function reads(page: Page, line: string, opens = false): Promise<string> {
+  const shown = await page.evaluate(() => performance.getEntriesByName('tycho:file-shown').length);
+  let answer = await answerTo(page, line, LONG);
+  if (opens) {
+    await page.waitForFunction((shown) => performance.getEntriesByName('tycho:file-shown').length > shown, shown, { timeout: LONG });
+    answer = await until(() => page.evaluate(() => document.querySelector('[data-last-answer] [data-reply] > span')?.textContent ?? ''), (text) => /^Opened the sheet/.test(text), page);
+  }
+  await until(() => probe(page), (w) => w.recovery === 'running' && w.ingest !== 'loading', page, LONG);
+  await settled(page);
+  return answer;
+}
+
+async function saidOf(page: Page, check: Check): Promise<void> {
+  await open(page, join(CASES, 'title.xlsx'));
+  const above = "Columns are named from the sheet's row 4. 2 rows above it aren't shown, the first \"Regional sales report\".";
+  let lines = await until(() => said(page), (lines) => lines.length > 0, page);
+  check('title.xlsx: the rows above the header, in the entry', lines.length === 1 && lines[0] === `${above} [Read it differently…]`, JSON.stringify(lines));
+  const notice = await until(() => noticeOf(page), (text) => text.length > 0, page);
+  check('title.xlsx: and in the notice', notice === above, notice);
+  const reply = await page.evaluate(() => document.querySelector('[data-command]')?.closest('li')?.textContent ?? '');
+  check('its entry says which sheet opened', /Opened the sheet "Sheet1" · 4 rows · 3 columns/.test(reply.replace(/\s+/g, ' ')), reply.replace(/\s+/g, ' ').slice(0, 200));
+  await page.click('[data-notice-button]');
+  await page.waitForSelector('[data-read-popup] [data-read-header]', { timeout: STEP });
+  const focused = await until(() => page.evaluate(() => document.activeElement?.hasAttribute('data-read-header') ?? false), Boolean, page);
+  const editor = await editorOf(page);
+  check("the notice's press opens the editor at the header's row", focused && /Row 4 holds: region, account, amount/.test(editor.all), editor.all.slice(0, 240));
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('[data-read-popup]', { state: 'detached', timeout: STEP });
+
+  const wants: [string, string[], Record<string, string>, RegExp | null][] = [
+    ['mixed.xlsx', ['amount is text: 1 of its 2,000 cells isn\'t a number ("n/a", cell A1501). [Read it as numbers…]', 'due is text: 1 of its 2,000 cells isn\'t a date ("TBD", cell B1502). [Read it as dates…]'], { 'Text, not all of one kind': 'amount, due' }, null],
+    ['types.xlsx', ['zip_number is text: its numbers are shown with zeros in front (00501).'], { 'Text, shown with zeros in front': 'zip_number' }, null],
+    ['errors.xlsx', ['amount: 1 cell holds an error (#N/A), read as empty.'], { 'Errors, read as empty': 'amount: 1' }, null],
+    ['hidden.xlsx', ['2 rows hidden in the workbook are shown.', 'cost is hidden in the workbook, and shown.'], { 'Hidden in the workbook, shown': '2 rows, cost' }, null],
+    ['blank-row.xlsx', ['4 blank rows are left out.'], { 'Blank rows left out': '4' }, null],
+    [
+      'no-result.xlsx',
+      ['sum is empty: its 5 formulas were saved with no result. Open the workbook in a spreadsheet app, save it, then drop it here again.', 'some: 1 formula was saved with no result, read as empty.'],
+      { 'No saved result, read as empty': 'sum: 5 formulas, some: 1 formula' },
+      /^"sum" is empty: its 5 formulas were saved with no result\. Open the workbook in a spreadsheet app, save it, then drop it here again\.$/,
+    ],
+    ['text-only.xlsx', [], {}, null],
+  ];
+  for (const [name, want, fact, noticed] of wants) {
+    await open(page, join(CASES, name));
+    lines = await until(() => said(page), (lines) => lines.length === want.length, page);
+    check(`${name}: its entry's lines`, JSON.stringify(lines) === JSON.stringify(want), JSON.stringify(lines));
+    const read = await facts(page);
+    const facted = Object.entries(fact).every(([label, value]) => read[label] === value) && Object.keys(read).length === 2 + Object.keys(fact).length;
+    check(`${name}: its facts`, facted, JSON.stringify(read));
+    const notice = await until(() => noticeOf(page), (text) => (noticed ? noticed.test(text) : text === ''), page, 2_000);
+    check(`${name}: its notice`, noticed ? noticed.test(notice) : notice === '', notice || 'none');
+  }
+  copyFileSync(join(CASES, 'types.xlsx'), join(scratch, 'orders.csv'));
+  await open(page, join(scratch, 'orders.csv'));
+  lines = await until(() => said(page), (lines) => lines.length === 2, page);
+  check("a workbook under a CSV's name is said", lines[1] === '"orders.csv" holds a workbook, whatever its name says, and is read as XLSX.', JSON.stringify(lines));
+  await nothingHeld(page, check, 'after what is said');
+}
+
+async function corrects(page: Page, check: Check): Promise<void> {
+  await open(page, join(CASES, 'mixed.xlsx'));
+  // The opening's line opens the editor with the column on "Read as dates".
+  await page.click('[data-said] [data-read="as-dates"]');
+  await page.waitForSelector('[data-read-popup]', { timeout: STEP });
+  let editor = await until(() => editorOf(page), (editor) => editor.ready, page);
+  check('the editor counts and quotes the strays before the press', editor.line === 'read due as dates' && /1 of the 2,000 cells of "due" isn't a date and will be empty: "TBD"\./.test(editor.all) && /^Reads the sheet again, about [\d.]+ s\.$/.test(editor.cost ?? ''), `${editor.line} · ${editor.cost} · ${editor.all.slice(0, 300)}`);
+  await page.click('[data-read-run]');
+  await until(() => typesOf(page), (types) => types.due === 'DATE', page, LONG);
+  await settled(page);
+  let row = await rowAt(page, 1500);
+  let types = await typesOf(page);
+  check('due as dates: a column of dates, its stray empty', types.due === 'DATE' && row.due === 'NULL' && (await rowAt(page, 0)).due === '2025-12-11', `${types.due}, row 1,501 ${row.due}`);
+  let read = await facts(page);
+  check('the facts say whose reading it is, and what it emptied', read['Read as dates by you'] === 'due · 1 cell empty ("TBD")' && read['Text, not all of one kind'] === 'amount', JSON.stringify(read));
+  let lines = await said(page);
+  check("the opening's lines are of the reading now", lines.length === 1 && lines[0]!.startsWith('amount is text'), JSON.stringify(lines));
+  const entry = await page.evaluate(() => [...document.querySelectorAll('[data-read-line]')].map((line) => line.textContent));
+  check("the read's entry says what it emptied", entry.some((line) => line === '"due" as dates: 1 cell isn\'t one ("TBD") and is empty.'), JSON.stringify(entry));
+  // From the bar: numbers, text, found; and what is refused, with why.
+  await reads(page, 'read amount as numbers');
+  row = await rowAt(page, 1499);
+  types = await typesOf(page);
+  check('amount as numbers: its stray empty', types.amount === 'DOUBLE' && row.amount === 'NULL', `${types.amount}, row 1,500 ${row.amount}`);
+  await reads(page, 'read amount as text, due as found');
+  row = await rowAt(page, 1499);
+  types = await typesOf(page);
+  check('amount as text, due as found: every value as written', types.amount === 'VARCHAR' && types.due === 'VARCHAR' && row.amount === 'n/a' && (await rowAt(page, 1500)).due === 'TBD', JSON.stringify(types));
+  for (const [line, why] of [
+    ['read dates day first', /^A workbook stores a date as a date/],
+    ['read numbers decimal comma', /^A workbook stores a number as a number/],
+    ['read delimiter semicolon', /^A workbook has no delimiter/],
+    ['read amount as dates', /^"amount" holds no date/],
+    ['read seen as dates', /^"seen" holds dates already/],
+    ['read header row 5000', /^The sheet's last row with a value is 2,001/],
+  ] as const) {
+    const answer = await answerTo(page, line, STEP);
+    check(`${line}: refused with why`, why.test(answer), answer);
+  }
+  // `undo` of a read sets back what it changed.
+  await reads(page, 'undo');
+  types = await typesOf(page);
+  check('undo brings the reading before back', types.amount === 'DOUBLE' && types.due === 'DATE', JSON.stringify(types));
+  // The corrections hold across DuckDB's stop.
+  await page.evaluate(() => (globalThis as G).__tychoStopEngine!());
+  await waitProbe(page, "w.recovery !== 'running'", STEP).catch(() => undefined);
+  await waitProbe(page, "w.state === 'open' && w.recovery === 'running' && w.rows === 2000");
+  await settled(page);
+  types = await typesOf(page);
+  row = await rowAt(page, 1500);
+  check("DuckDB stopped: the same sheet back, read as the visitor said", types.amount === 'DOUBLE' && types.due === 'DATE' && row.due === 'NULL', `${JSON.stringify(types)}, ${row.due}`);
+
+  // The header's row: another, none, and one that names nothing.
+  await open(page, join(CASES, 'title.xlsx'));
+  await answerTo(page, 'group region', LONG);
+  await page.click('#file-menu');
+  await page.click('[data-read-open]');
+  await page.waitForSelector('[data-read-popup] [data-read-header]', { timeout: STEP });
+  await page.fill('[data-read-header]', '3');
+  editor = await until(() => editorOf(page), (editor) => editor.fault !== null, page);
+  check('a row that holds nothing is refused before the press', /^Row 3 holds nothing/.test(editor.fault ?? '') && !editor.ready && /That row holds nothing/.test(editor.all), `${editor.fault} · ${editor.all.slice(0, 200)}`);
+  await page.fill('[data-read-header]', '5');
+  editor = await until(() => editorOf(page), (editor) => editor.ready, page);
+  check('another header row: what it holds, and what closes', editor.line === 'read header row 5' && /Row 5 holds: North, Ada Finch, 120\.5/.test(editor.all) && /^Reads the sheet anew, about [\d.]+ s\. This sheet's 2 views close; other sheets keep theirs\.$/.test(editor.cost ?? '') && /After the new header row is read/.test(editor.all), `${editor.line} · ${editor.cost}`);
+  await page.click('[data-read-run]');
+  await until(() => typesOf(page), (types) => 'North' in types, page, LONG);
+  await settled(page);
+  let w = await probe(page);
+  read = await facts(page);
+  check('read under row 5: its columns, its rows, and whose row it is', w.rows === 3 && read['Header row'] === '5 · 3 rows above it not shown · by you', `${w.rows} rows, ${JSON.stringify(read)}`);
+  const views = await page.evaluate(() => [...document.querySelectorAll('[data-view-name]')].map((name) => name.textContent));
+  check("a new header row closes the sheet's views", views.length === 1, JSON.stringify(views));
+  await reads(page, 'read header none', true);
+  w = await probe(page);
+  types = await typesOf(page);
+  check('with no header every row is data', w.rows === 7 && 'column0' in types, `${w.rows} rows, ${Object.keys(types).join(', ')}`);
+  const none = await answerTo(page, 'undo', STEP);
+  check("undo doesn't cross a new header row", /Nothing to undo on this sheet/.test(none), none);
+  await reads(page, 'read as found', true);
+  w = await probe(page);
+  check('as found: the row the rule finds again', w.rows === 4 && 'region' in (await typesOf(page)), `${w.rows} rows`);
+  // A row past what the start read, that holds nothing: refused once it is
+  // read, under its command and in the notice, the sheet shown as it was.
+  const gap = write('gap.xlsx', workbook([{ name: 'Sheet1', rows: [['id', 'name'], ...Array.from({ length: 120 }, (_, at) => (at === 88 ? null : [at + 1, `n${at + 1}`]))] }]));
+  await open(page, gap);
+  const before = (await probe(page)).rows;
+  await page.evaluate((line) => void (globalThis as { __tychoCommand?: (text: string) => number }).__tychoCommand!(line), 'read header row 90');
+  const refusal = 'gap.xlsx: row 90 of the sheet "Sheet1" holds nothing, so it can\'t name the columns.';
+  const answered = await until(() => page.evaluate(() => document.querySelector('[data-last-answer] [data-reply] > span')?.textContent ?? ''), (text) => text === refusal, page);
+  const noticed = await until(() => noticeOf(page), (text) => text === refusal, page);
+  w = await probe(page);
+  check('a header row that turns out empty is refused under its command, the sheet as it was', answered === refusal && noticed === refusal && w.rows === before && w.state === 'open', `${answered} · ${noticed} · ${w.rows} rows`);
+  await nothingHeld(page, check, 'after the corrections');
+}
+
+async function sheets(page: Page, check: Check): Promise<void> {
+  await open(page, join(CASES, 'sheets.xlsx'));
+  const control = page.locator('[data-sheet-control]:visible');
+  check('the sheet is beside the file\'s name', (await control.innerText()).trim() === 'Summary', await control.innerText());
+  await control.click();
+  await page.waitForSelector('[data-sheets]', { timeout: STEP });
+  const listed = await page.evaluate(() => [...document.querySelectorAll('[data-sheets] [data-sheet]')].map((row) => `${row.getAttribute('data-sheet')}|${row.querySelector('span:last-child')?.textContent ?? ''}|${row.getAttribute('aria-checked')}|${row.hasAttribute('data-disabled') || (row as HTMLButtonElement).disabled === true}`));
+  check("the list: the workbook's order, a hidden one marked, one with no cell not pressable", JSON.stringify(listed) === JSON.stringify(['Summary||true|false', "Q1 & Q2's||false|false", '売上||false|false', 'Lookup|hidden in the workbook|false|false', 'Config|hidden in the workbook|false|false', 'Notes|no cells|false|true']), JSON.stringify(listed));
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('[data-sheets]', { state: 'detached', timeout: STEP });
+  // Views on this sheet, then another sheet by a press.
+  const before = await page.evaluate(() => (globalThis as G).__tychoWorkbench!.rows);
+  await answerTo(page, 'group what', LONG);
+  await settled(page);
+  const shown = await page.evaluate(() => performance.getEntriesByName('tycho:file-shown').length);
+  await control.click();
+  await page.click(`[data-sheets] [data-sheet="Q1 & Q2's"]`);
+  await page.waitForFunction((shown) => performance.getEntriesByName('tycho:file-shown').length > shown, shown, { timeout: LONG });
+  await waitProbe(page, "w.state === 'open' && w.ingest !== 'loading'");
+  await until(() => control.innerText(), (text) => text.trim() === "Q1 & Q2's", page);
+  await settled(page);
+  let row = await rowAt(page, 0);
+  check('another sheet by a press: its rows', row.what === 'two quarters', JSON.stringify(row));
+  let read = await facts(page);
+  check('its facts say which', read.Sheet === "Q1 & Q2's, 2 of 5", JSON.stringify(read));
+  await control.click();
+  await page.waitForSelector('[data-sheets]', { timeout: STEP });
+  const counted = await page.evaluate(() => document.querySelector('[data-sheets] [data-sheet="Summary"] span:last-child')?.textContent ?? '');
+  check("the sheet left has its views counted", counted === '2 views', counted);
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('[data-sheets]', { state: 'detached', timeout: STEP });
+  const stops = await answerTo(page, 'undo', STEP);
+  check('undo stops at the switch, and says so', /Nothing to undo on this sheet/.test(stops), stops);
+  // By the bar, a hidden one; then back, its views as they were left.
+  let answer = await reads(page, 'read sheet Lookup', true);
+  row = await rowAt(page, 0);
+  check('read sheet: a hidden one opens by its name', row.what === 'hidden' && answer === 'Opened the sheet "Lookup", 4 of 5.', `${answer} · ${JSON.stringify(row)}`);
+  for (const [line, why] of [
+    ['read sheet Notes', /^"Notes" has no cell to read\.$/],
+    ['read sheet Lookup', /^"Lookup" is the sheet open now\.$/],
+    ['read sheet April', /^No sheet named "April"\. The workbook's sheets: "Summary", "Q1 & Q2's", "売上", "Lookup", "Config"\.$/],
+  ] as const) {
+    answer = await answerTo(page, line, STEP);
+    check(`${line}: refused`, why.test(answer), answer);
+  }
+  await reads(page, 'read sheet "Summary"', true);
+  const names = await until(() => page.evaluate(() => [...document.querySelectorAll('[data-view-name]')].map((name) => name.textContent)), (names) => names.length >= 2, page, 5_000);
+  const front = await page.evaluate(() => (globalThis as G).__tychoView?.columns.map((column) => column.name) ?? []);
+  check('back on the first sheet: its views as it was left, the grouping in front', names.length === 2 && front.includes('count') && before !== null, `views ${JSON.stringify(names)}, in front ${front.join(', ')}`);
+  const log = await page.evaluate(() => [...document.querySelectorAll('[data-command]')].map((line) => line.textContent));
+  check('the log goes on across the switches', log.some((line) => line === 'read sheet "Lookup"') && log.some((line) => /^open /.test(line ?? '')), JSON.stringify(log.slice(0, 12)));
+  // One sheet with cells: nothing beside the name.
+  await open(page, join(CASES, 'chart-sheet.xlsx'));
+  check('a workbook of one sheet with cells has no control', (await page.locator('[data-sheet-control]:visible').count()) === 0, 'drawn');
+  await nothingHeld(page, check, 'after the sheets');
+}
+
+async function stopped(page: Page, check: Check): Promise<void> {
+  await open(page, full('10'));
+  const rows = (await probe(page)).rows!;
+  await page.evaluate(() => void ((globalThis as G).__checkSlow = 150));
+  const names = await page.evaluate(() => (globalThis as G).__tychoView!.columns.map((column) => column.name));
+  await page.evaluate((line) => void (globalThis as { __tychoCommand?: (text: string) => number }).__tychoCommand!(line), `read ${JSON.stringify(names[0])} as text`);
+  await waitProbe(page, "w.recovery !== 'running'", STEP);
+  await page.waitForSelector('[data-action="stop-read"], [data-stop-read]', { timeout: STEP }).catch(() => undefined);
+  const stop = page.locator('[data-action="stop-read"], [data-stop-read]').first();
+  await stop.click();
+  const w = await until(() => probe(page), (w) => w.recovery === 'running' && w.ingest !== 'loading', page, LONG);
+  const notice = await noticeOf(page);
+  check('Stop keeps the rows read, read the new way', w.rows! > 0 && w.rows! < rows && /Stopped/.test(notice), `${w.rows} of ${rows} rows · ${notice}`);
+  await page.evaluate(() => void ((globalThis as G).__checkSlow = 0));
+  await page.click('[data-notice-button]');
+  const whole = await until(() => probe(page), (w) => w.recovery === 'running' && w.ingest !== 'loading' && w.rows === rows, page, LONG);
+  check('"Read the whole file" reads the rest', whole.rows === rows, `${whole.rows} rows`);
+  await settled(page);
+  await nothingHeld(page, check, 'after the stopped read');
+}
+
+const SCENARIOS: Record<string, (page: Page, check: Check, browser: string) => Promise<void>> = { cases, refusals, lies, unfetched, held, linked, load, stops, said: saidOf, corrects, sheets, stopped, full: fullSheets };
 const TYPES: Record<string, BrowserType> = { chromium, firefox, webkit };
 for (const name of only ?? []) if (!SCENARIOS[name]) throw new Error(`--only takes ${Object.keys(SCENARIOS).join(', ')}`);
-if ((!only || only.some((name) => ['load', 'stops'].includes(name))) && !existsSync(full('10'))) throw new Error(`${full('10')} is missing: just tycho xlsx-full-files 10`);
+if ((!only || only.some((name) => ['load', 'stops', 'stopped'].includes(name))) && !existsSync(full('10'))) throw new Error(`${full('10')} is missing: just tycho xlsx-full-files 10`);
 let failures = 0;
 for (const name of browsers) {
   const browser = await TYPES[name]!.launch();

@@ -103,20 +103,9 @@ fn read(bytes: Vec<u8>, size: usize) -> Result<(String, Said), Refused> {
     let sheet = sheets[first].name.clone();
     let mut said = VecDeque::new();
     let ended = book.read(&sheet, size, |heard| {
-        said.push_back(match heard {
-            tycho_xlsx::Said::Start(start) => Heard::Start {
-                header: start.header,
-                names: start.names.clone(),
-            },
-            tycho_xlsx::Said::Piece(piece) => Heard::Piece(Piece {
-                part: (piece.csv.as_bytes().to_vec(), piece.rows.into()),
-                bytes: piece.csv.len() as u64,
-                kinds: piece.kinds.iter().map(|kinds| Kinds::of(kinds)).collect(),
-                found: piece.found.to_vec(),
-                longest: piece.longest as u64,
-                share: piece.share,
-            }),
-        });
+        said.push_back(heard_of(heard, |piece| {
+            (piece.csv.as_bytes().to_vec(), piece.rows.into())
+        }));
     });
     said.push_back(match ended {
         Ok(()) => Heard::Done,
@@ -157,7 +146,15 @@ fn print_xlsx_checks() {
                 rows: Cell::default(),
             };
             let host = Rows::new(&kept, said);
-            let (reader, first) = now(start(&host, open, name, &sheet, Vec::new())).unwrap();
+            let (reader, first) = now(start(
+                &host,
+                open,
+                name,
+                &sheet,
+                Vec::new(),
+                &Corrections::default(),
+            ))
+            .unwrap();
             let mut ingest = Ingest::new(host, reader, open, first);
             let mut chunks = Chunks::new(ingest.own_names());
             while let Some(chunk) = now(ingest.next()) {
@@ -165,6 +162,19 @@ fn print_xlsx_checks() {
             }
             chunks.finish();
             let reading = ingest.reader().reading();
+            // What the opening says that isn't as the workbook shows it, a
+            // line each as the log draws it.
+            let said: Vec<String> = reading
+                .said()
+                .iter()
+                .map(|said| {
+                    let gap = match () {
+                        () if said.column.is_empty() || said.text.starts_with(':') => "",
+                        () => " ",
+                    };
+                    format!("{}{gap}{}", said.column, said.text)
+                })
+                .collect();
             let columns: Vec<_> = reading
                 .columns
                 .iter()
@@ -177,6 +187,7 @@ fn print_xlsx_checks() {
                     "size": size,
                     "sheet": sheet,
                     "header": reading.header,
+                    "said": said,
                     "chunks": chunks.len(),
                     "statements": *kept.sent.borrow(),
                     "columns": columns,

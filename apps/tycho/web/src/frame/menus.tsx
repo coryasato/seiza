@@ -491,7 +491,7 @@ export function Menus({ state }: { state: FrameState }) {
   // A file closed or replaced: its menu goes with it. A file's opening is
   // its log's first entry, whose number counts across files, so another
   // file's is another number even under the same name.
-  const opening = state.log.entries[0]?.id ?? null;
+  const opening = state.log.opening;
   useEffect(() => setOpen(null), [opening]);
   grouped = state.tools.grouped !== null;
   const column = state.file && current ? state.columns.find((column) => column.index === current.index) : undefined;

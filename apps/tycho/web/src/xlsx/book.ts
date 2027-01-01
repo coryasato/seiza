@@ -9,6 +9,9 @@
  *   fetch in the worker wouldn't be in the page's timeline, so the Connections
  *   section couldn't count it. A fetch that failed is forgotten, and made again
  *   at the next workbook.
+ * - **Whether it is in is told as it changes** (`trust.ts`, `reportXlsx`):
+ *   the Connections section says XLSX support isn't loaded until it is, with
+ *   the press that fetches it ahead (`fetchReader`).
  * - **Nothing here says why in words:** a workbook that isn't opened rejects
  *   with one word of `crate/src/xlsx.rs`' `Refused` as its message.
  */
@@ -16,6 +19,7 @@
 // Built by `just tycho wasm`: the module's glue, put in the worker as text.
 import glue from '../../pkg/xlsx/tycho_xlsx.js?raw';
 import wasmUrl from '../../pkg/xlsx/tycho_xlsx_bg.wasm?url';
+import { reportXlsx } from '../trust.ts';
 import { XLSX_WORKER_POLICY } from './names.ts';
 import { WORKER } from './worker.ts';
 
@@ -29,18 +33,36 @@ export interface Sheet {
 
 /** What the module says as a sheet is read, and the worker of its end. */
 export type Said =
-  | { header: number | null; names: string[] }
+  | { header: number | null; names: string[]; above: number; firstAbove: string; heads: [number, string][] }
+  | { end: Totals }
   | { csv: Uint8Array; rows: number; kinds: string[]; found: string[]; longest: number; share: number }
   | { done: true }
   | { failed: string };
+
+/** What a sheet read to its end came to (`apps/tycho/xlsx/src/sheet.rs`, `Totals`). */
+export interface Totals {
+  last: number;
+  blank: number;
+  columns: { kinds: [string, number][]; samples: [string, string, string][]; merged: number; uncomputed: number }[];
+  scanned: boolean;
+  hiddenRows: number;
+  hiddenColumns: string[];
+}
+
+/** How the visitor reads a sheet: the row that names its columns (from 1), 0
+ *  for none, -1 for the one found; and columns read as text, numbers, or dates. */
+export interface How {
+  header: number;
+  columns: [string, 'text' | 'numbers' | 'dates'][];
+}
 
 /** A workbook open in its worker, as Rust holds it. */
 export interface Book {
   sheets: Sheet[];
   /** The sheet it opens at, by its place. */
   first: number;
-  /** Reads `sheet`, `heard` told what it is, each piece, then its end. */
-  read(sheet: string, heard: (said: Said) => void): void;
+  /** Reads `sheet` as `how` says, `heard` told what it is, each piece, then its end. */
+  read(sheet: string, how: How, heard: (said: Said) => void): void;
   /** `bytes` handed over are DuckDB's now. */
   took(bytes: number): void;
   /** The load has nothing left to go on: a piece more, whatever is out. */
@@ -54,17 +76,27 @@ let module: Promise<WebAssembly.Module> | null = null;
 /** The module, fetched and compiled at the first call that needs it. */
 function reader(): Promise<WebAssembly.Module> {
   if (!module) {
+    reportXlsx('loading');
     const fetched = fetch(wasmUrl).then((answer) => {
       if (!answer.ok) throw new Error(`${answer.status}`);
       return WebAssembly.compileStreaming(answer);
     });
-    fetched.catch(() => {
-      if (module === fetched) module = null;
-    });
+    // The Connections section says which (`trust.ts`).
+    fetched.then(
+      () => reportXlsx('in'),
+      () => {
+        if (module === fetched) module = null;
+        reportXlsx('failed');
+      },
+    );
     module = fetched;
   }
   return module;
 }
+
+/** Fetches the module ahead of a workbook: the Connections section's press
+ *  ("Load it"). */
+export const fetchReader = (): Promise<unknown> => reader();
 
 interface TrustedTypes {
   createPolicy(name: string, rules: { createScriptURL(input: string): string }): { createScriptURL(input: string): unknown };
@@ -146,9 +178,9 @@ export async function openWorkbook(file: File, signal?: AbortSignal): Promise<Bo
       resolve({
         sheets: data.sheets,
         first: data.first,
-        read(sheet, told) {
+        read(sheet, how, told) {
           heard = told;
-          worker.postMessage({ read: sheet });
+          worker.postMessage({ read: sheet, header: how.header, columns: how.columns });
         },
         took(bytes) {
           if (!room) return;

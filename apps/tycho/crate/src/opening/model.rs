@@ -82,6 +82,8 @@ enum Do {
     CloseFile,
     /// The open CSV read anew under another delimiter.
     Anew,
+    /// Another sheet of the workbook shown asked for.
+    Sheet,
     /// An export starts being written.
     Export,
     /// "Stop it?" answered, or the export ended by itself.
@@ -107,6 +109,7 @@ impl Do {
             Do::Cancel => "cancel",
             Do::CloseFile => "close",
             Do::Anew => "anew",
+            Do::Sheet => "sheet",
             Do::Export => "export",
             Do::ExportEnds(_) => "export_ends",
             Do::EngineStops(_) => "down",
@@ -175,6 +178,8 @@ struct Tally {
     held: u64,
     lost: u64,
     anew: u64,
+    sheets: u64,
+    sheets_shown: u64,
     asked_export: u64,
     turned_down: u64,
     footers_asked: u64,
@@ -380,6 +385,16 @@ impl Model {
                     self.anew(what, true);
                 }
             }
+            Do::Sheet => {
+                let shown = self
+                    .file
+                    .as_ref()
+                    .filter(|file| matches!(file.what.read, ReadAs::Sheet(..)))
+                    .map(|file| file.what.clone());
+                if let Some(what) = shown.filter(|_| self.ready) {
+                    self.sheet(what);
+                }
+            }
             Do::Export => {
                 self.exporting |= self.ready && self.file.is_some();
             }
@@ -387,6 +402,12 @@ impl Model {
                 self.exporting = false;
                 match self.question.take().filter(|_| yes) {
                     Some(Again::File { .. }) => self.choose(true),
+                    Some(Again::Sheet { what, .. }) => {
+                        // Asked again only of the workbook still shown.
+                        if self.ready && self.file.is_some() {
+                            self.sheet(*what);
+                        }
+                    }
                     Some(Again::Address {
                         address, through, ..
                     }) => self.address(address, through),
@@ -430,6 +451,20 @@ impl Model {
             at: self.now,
             through,
         });
+    }
+
+    /// Another sheet of `what`'s workbook, or the same one read otherwise.
+    fn sheet(&mut self, mut what: What) {
+        self.tally.sheets += 1;
+        let corrections = Corrections {
+            header: Some((self.tally.sheets % 3) as u32),
+            ..Corrections::default()
+        };
+        what.read = ReadAs::Sheet("March".into(), corrections);
+        let place = self.place();
+        let (open, effects) = self.machine.sheet(what, self.now);
+        self.give(open, None, false);
+        self.carry(place, effects);
     }
 
     fn anew(&mut self, what: What, corrected: bool) {
@@ -774,6 +809,8 @@ impl Model {
             Effect::Show(file) => {
                 self.end(file.open);
                 self.tally.shown += 1;
+                let asked = matches!(&file.what.read, ReadAs::Sheet(sheet, _) if sheet == "March");
+                self.tally.sheets_shown += u64::from(asked);
                 self.tally.shown_addresses += u64::from(matches!(file.what.source, Source::Url(_)));
                 // A choice is never replaced by an older one.
                 if file.open <= u64::from(u32::MAX) {
@@ -807,7 +844,7 @@ impl Model {
             Effect::AskExport(again) => {
                 assert!(self.exporting, "a question with no export");
                 self.tally.asked_export += 1;
-                if let Again::File { open, .. } = &again {
+                if let Again::File { open, .. } | Again::Sheet { open, .. } = &again {
                     self.end(*open);
                 }
                 self.question = Some(again);
@@ -1030,9 +1067,11 @@ impl Rng {
             13..23 => Do::Address(self.below(u64::from(ADDRESSES)) as u8, self.below(4) as u8),
             23..30 => Do::Press,
             30..32 => Do::AskGone(self.below(3) != 0),
-            32..66 => Do::Answer(self.below(3) as usize, self.below(8) as u8),
+            32..64 => Do::Answer(self.below(3) as usize, self.below(8) as u8),
+            64..66 => Do::Sheet,
             66..71 => Do::Footer(self.below(4) != 0),
-            71..79 => Do::Wait(self.below(40) as u8),
+            71..77 => Do::Wait(self.below(40) as u8),
+            77..79 => Do::Sheet,
             79..81 => Do::Cancel,
             81..82 => Do::CloseFile,
             82..84 => Do::Anew,
@@ -1184,6 +1223,8 @@ impl Tally {
         self.held += other.held;
         self.lost += other.lost;
         self.anew += other.anew;
+        self.sheets += other.sheets;
+        self.sheets_shown += other.sheets_shown;
         self.asked_export += other.asked_export;
         self.turned_down += other.turned_down;
         self.footers_asked += other.footers_asked;
@@ -1204,6 +1245,8 @@ impl Tally {
             && self.held > count
             && self.lost > count / 4
             && self.anew > count / 20
+            && self.sheets > count / 100
+            && self.sheets_shown > count / 1000
             && self.asked_export > count / 8
             && self.turned_down > count / 12
             && self.footers_asked > count / 10

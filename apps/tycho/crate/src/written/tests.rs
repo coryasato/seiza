@@ -1536,6 +1536,10 @@ fn corrections_name_a_column_one_way_once() {
         r#"{"as_text":["mass"],"as_numbers":["mass"]}"#,
         r#"{"as_numbers":["mass","mass"]}"#,
         r#"{"as_text":["id","mass","id"]}"#,
+        // A sheet's column read as dates is one reading too.
+        r#"{"as_dates":["mass"],"as_numbers":["mass"]}"#,
+        r#"{"as_dates":["due","due"]}"#,
+        r#"{"as_text":["due"],"as_dates":["due"]}"#,
     ] {
         assert_eq!(unreadable(&with(twice)), Why::Corrections, "{twice}");
     }

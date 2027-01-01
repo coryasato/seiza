@@ -8,7 +8,7 @@
 import type { App } from './core.ts';
 import type { PageCounts } from '../trust.ts';
 import type { Room } from './export.ts';
-import type { CellRows, Completion, Footing, FrameState, GroupWords, NestedLevel, NestedShown, NestedStep, NestedText, NestedValue, NestedValues, Origin, PeriodWords, ReadSettings, RowValues, SettingsView, SpreadLine, TablePress, TaskFacts, ViewFacts } from './state.ts';
+import type { CellRows, Completion, Footing, FrameState, GroupWords, NestedLevel, NestedShown, NestedStep, NestedText, NestedValue, NestedValues, Origin, PeriodWords, ReadSettings, RowValues, SettingsView, SheetSettings, SpreadLine, TablePress, TaskFacts, ViewFacts } from './state.ts';
 
 export const frame = {
   "engine": {
@@ -78,6 +78,58 @@ export const frame = {
       "cost": "Reads the whole file again.",
       "anewDelimiter": "A new delimiter reads every column again.",
       "anewFirstRow": "The first row read as data renames the columns."
+    },
+    "sheet": {
+      "name": "Orders",
+      "place": "1 of 4",
+      "sheets": [
+        {
+          "name": "Returns",
+          "note": "3 views",
+          "open": true,
+          "pressable": true,
+          "command": "read sheet \"Returns\""
+        }
+      ],
+      "foot": "One sheet is open at a time."
+    },
+    "sheetEditor": {
+      "title": "Read the sheet \"Orders\" with",
+      "header": 4,
+      "headerLabel": "Header row, by the sheet's row number",
+      "heads": [
+        {
+          "row": 4,
+          "text": "Row 4 holds: order_id, region"
+        }
+      ],
+      "listed": 70,
+      "last": 2000,
+      "headEmpty": "That row holds nothing.",
+      "headFar": "Read when you press.",
+      "noHeader": "Every row is data.",
+      "asText": [
+        "zip"
+      ],
+      "asNumbers": [
+        "amount"
+      ],
+      "asDates": [
+        "due"
+      ],
+      "columns": [
+        {
+          "name": "due",
+          "kind": "text",
+          "numbersHint": "\"due\" holds no numbers.",
+          "datesHint": "1 of the 1,996 cells of \"due\" isn't a date."
+        }
+      ],
+      "textHint": "Text keeps every value as written.",
+      "loadingHint": "Known once the sheet is read.",
+      "anewColumns": "After the new header row is read",
+      "cost": "Reads the sheet again.",
+      "anew": "Reads the sheet anew."
     }
   },
   "busy": "url",
@@ -132,6 +184,7 @@ export const frame = {
     "forget": true,
     "held": true,
     "link": true,
+    "read": true,
     "quiet": true
   },
   "panel": true,
@@ -172,6 +225,7 @@ export const frame = {
         "saveAgain": "Kept for this session."
       }
     ],
+    "opening": 1,
     "current": 1,
     "undo": "Undo: Read mag as text. The file is read again."
   },
@@ -724,7 +778,12 @@ export const frame = {
       "yes": "Forget",
       "no": "Keep"
     },
-    "offline": "Files from your device no longer need the network.",
+    "offline": "CSV, JSONL, and Parquet files no longer need the network.",
+    "xlsx": {
+      "state": "failed",
+      "text": "XLSX support couldn't be loaded.",
+      "button": "Try again"
+    },
     "foot": "A file from this device stays in this tab, and no longer needs the network",
     "remoteNote": "A file from this device, opened here, is still read by Tycho's engine alone, but your browser no longer holds this page to tycho.seiza.io.",
     "webkit": "This browser (Safari's engine, as every browser on iPhone and iPad) may not report a connection refused inside DuckDB's worker, so those may not be counted here. Each is refused all the same.",
@@ -824,6 +883,19 @@ export const press = {
     "height": 40.0
   }
 } satisfies TablePress;
+
+export const sheetSettings = {
+  "header": 4,
+  "asText": [
+    "zip"
+  ],
+  "asNumbers": [
+    "amount"
+  ],
+  "asDates": [
+    "due"
+  ]
+} satisfies SheetSettings;
 
 export const footing = {
   "left": 48.0,
@@ -1124,7 +1196,9 @@ export const counts = {
   "duckdbIn": false,
   "webkit": true,
   "workerRefused": false,
-  "rule": "default-src 'none'; connect-src 'self'"
+  "rule": "default-src 'none'; connect-src 'self'",
+  "xlsx": "failed",
+  "xlsxBytes": 199680.0
 } satisfies PageCounts;
 
 export const room = {
@@ -1169,6 +1243,7 @@ export const linkCopy = [
 
 export const variants = {
   delimiter: ["comma","semicolon","tab","pipe"] satisfies NonNullable<ReadSettings['delimiter']>[],
+  support: ["none","loading","failed","in"] satisfies PageCounts['xlsx'][],
   firstRow: ["names","data"] satisfies ReadSettings['firstRow'][],
   dates: ["day first","month first","year first"] satisfies NonNullable<ReadSettings['dates']>[],
   numbers: ["decimal point","decimal comma"] satisfies NonNullable<ReadSettings['numbers']>[],

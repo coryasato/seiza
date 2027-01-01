@@ -16,7 +16,8 @@
  * it held: an `undo`, a dropped file), runs a remote file's step asked
  * before it fetches ("Read 318 MB"; its × stops it), or asks a remote
  * file's host that stopped answering again at once ("Try now"), or opens
- * the Engine tab on the ask that restarts DuckDB ("Restart DuckDB"). While an
+ * the Engine tab on the ask that restarts DuckDB ("Restart DuckDB"), or opens
+ * a sheet's editor at its header's row ("Read it differently…"). While an
  * address opened over the file is asked of its host, its × gives it up.
  */
 
@@ -24,6 +25,7 @@ import { useState } from 'react';
 import { cancelOpen, dismissLink, exportCalls, fetchAnswer, forgetUnopened, openEngine, openRestart, showHeld, takeLink, tryNow } from './core.ts';
 import { usePressable } from './hold.ts';
 import { Icon } from './icons.tsx';
+import { openReadEditor } from './read.tsx';
 import type { FrameState } from './state.ts';
 
 /** The button of the question before a step that would stop an export
@@ -87,6 +89,8 @@ export function Notice({ state }: { state: FrameState }) {
                         ? showHeld
                         : notice.link
                           ? takeLink
+                          : notice.read
+                            ? (event) => openReadEditor({ focus: 'header' }, event.currentTarget)
                           : notice.button === STOP_IT
                     ? () => exportCalls.stopAnswer(true)
                     : notice.restart

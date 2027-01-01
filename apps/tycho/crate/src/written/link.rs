@@ -317,6 +317,9 @@ pub fn not_read(link: &Corrections, file: &Corrections) -> Option<String> {
         first_row: link.first_row.or(file.first_row),
         dates: link.dates.or(file.dates),
         numbers: link.numbers.or(file.numbers),
+        // A sheet's: a link has none yet.
+        as_dates: file.as_dates.clone(),
+        header: file.header,
     };
     Some(format!(
         "The link's view reads {}. This file stays as it's read now.",

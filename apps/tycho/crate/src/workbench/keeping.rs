@@ -442,7 +442,9 @@ impl Workbench {
         };
         // The store takes one sheet's views for the whole file's, and would
         // lose another's: a workbook's aren't kept until it learns of sheets.
+        // What the sheet shown was left with in this tab comes back.
         if kind == SourceKind::Xlsx {
+            self.sheet_ready(window, cx);
             return;
         }
         let Some((_, all)) = self.view_parts(ALL_ROWS) else {
@@ -485,7 +487,7 @@ impl Workbench {
                 kept.tab = Tab::back(&self.keeping.tab, &entry, at);
                 kept.stored = read_key(&kept.key).ok().flatten().map(|text| text.len());
                 self.keeping.file = Some(kept);
-                self.bring_back(&entry, window, cx);
+                self.bring_back(&entry, true, window, cx);
                 self.keeping.due = true;
                 self.keep_soon(cx);
                 return;
@@ -500,7 +502,13 @@ impl Workbench {
     /// `entry`'s views made over the open file: each checked against its
     /// columns, made parked, its start in the log; the one in front shown;
     /// one the file doesn't fit kept unopened, and said.
-    fn bring_back(&mut self, entry: &Entry, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn bring_back(
+        &mut self,
+        entry: &Entry,
+        say: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some((source, file)) = self.file_parts(cx) else {
             return;
         };
@@ -581,7 +589,8 @@ impl Workbench {
         {
             self.switch_view(front, window, cx);
         }
-        if brought > 0 {
+        // A sheet's own views, back as its workbook left them, are no news.
+        if brought > 0 && say {
             self.kept_say(format!("{}.", keep::brought_back(brought)));
             self.log.note(
                 None,
@@ -757,6 +766,14 @@ impl Workbench {
             (None, None) => return,
         };
         self.opening_notice(notice);
+    }
+
+    /// A sheet of the workbook that was shown is shown: what it was left
+    /// with waits for its rows, as a kept file's views do.
+    pub(super) fn sheet_coming(&mut self) {
+        self.keeping.file = None;
+        self.keeping.fresh = false;
+        self.keeping.pending = true;
     }
 
     /// A pivot brought back whose values were just read: what was written

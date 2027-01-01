@@ -220,6 +220,12 @@ pub struct Entry {
     /// An export's lines under its reply: the values its file has written
     /// as text (`crate::export::Said::lines`).
     pub wrote: Vec<String>,
+    /// What leads its reply: a sheet's opening says which sheet before its
+    /// rows ("Opened the sheet Orders, 1 of 4"). Empty for any other.
+    lead: String,
+    /// Which of a workbook's sheets it was taken on, by how many were
+    /// opened before it ([`Log::sheet`]): 0 for any other file's.
+    sheet: u32,
 }
 
 /// A `read` step: the corrections before and after it, for `undo` to set
@@ -307,6 +313,10 @@ pub struct LogView {
     #[serde(skip)]
     pub revision: u64,
     pub entries: Rc<Vec<EntryView>>,
+    /// The entry that opened what is shown: the file's, or the sheet's of a
+    /// workbook. A new one is another table: what the page had open over the
+    /// one before (find's bar, an editor) closes.
+    pub opening: Option<u32>,
     pub current: Option<u32>,
     /// What the current entry's Undo takes back, and what it costs, in
     /// words ([`Log::undo_words`]); none where there is nothing to undo.
@@ -370,6 +380,11 @@ pub struct Log {
     /// The corrections the open CSV is read with, or being read with
     /// ([`Log::set_reading`]).
     reading: crate::read::Corrections,
+    /// How many sheets of the open workbook were opened after its first
+    /// ([`Log::open_sheet`]). An entry of an earlier one is a record: every
+    /// sheet's views are numbered from "All rows" again, so it has no way
+    /// back, and nothing said of a view since is its.
+    sheet: u32,
 }
 
 impl Log {
@@ -380,6 +395,7 @@ impl Log {
         self.currents.clear();
         self.closed.clear();
         self.showing = ALL_ROWS;
+        self.sheet = 0;
         self.push(
             Some(format!("open {}", quote(name))),
             format!("Opened {}", crate::command::said(name)),
@@ -388,6 +404,61 @@ impl Log {
             at,
             Some(view.view()),
         );
+    }
+
+    /// Another sheet of the open workbook is shown, or the same one read
+    /// anew under another header's row: the log goes on (`docs/DECISIONS.md`,
+    /// "Scope", 2026-12-30, "Each sheet remembers its views…"), with the
+    /// step that asked for it (`command`, `words`), its reply led by which
+    /// sheet opened (`lead`), `view` its "All rows". Every entry before it is
+    /// a record from here: no way back, and `undo` stops at this one. Its id.
+    pub fn open_sheet(
+        &mut self,
+        command: Option<String>,
+        words: String,
+        lead: String,
+        view: &Controller,
+        origin: Origin,
+        at: f64,
+    ) -> u32 {
+        self.sheet += 1;
+        self.currents.clear();
+        self.closed.clear();
+        self.showing = ALL_ROWS;
+        let id = self.next_id;
+        self.push(
+            command,
+            words,
+            Reply::of(view),
+            origin,
+            at,
+            Some(view.view()),
+        );
+        if let Some(pushed) = self.entries.last_mut() {
+            pushed.lead = lead;
+        }
+        self.changed();
+        id
+    }
+
+    /// The opening's reply is led by `lead`: which sheet of a workbook
+    /// opened.
+    pub fn lead_opening(&mut self, lead: String) {
+        if let Some(opening) = self.entries.first_mut() {
+            opening.lead = lead;
+            self.changed();
+        }
+    }
+
+    /// Whether `undo` has nothing to take back only because the sheet shown
+    /// was opened by a switch: the shown view's current entry is that
+    /// sheet's opening.
+    pub fn at_sheet_opening(&self) -> bool {
+        self.sheet > 0
+            && self.current_index().is_some_and(|index| {
+                let current = &self.entries[index];
+                current.from.is_none() && current.came_from.is_none()
+            })
     }
 
     /// The open file is read with `reading` from here: an entry of another
@@ -405,7 +476,8 @@ impl Log {
     /// first chunk's.
     pub fn set_rows(&mut self, rows: u64) {
         let mut changed = false;
-        for entry in &mut self.entries {
+        let sheet = self.sheet;
+        for entry in self.entries.iter_mut().filter(|entry| entry.sheet == sheet) {
             if let Reply::Rows {
                 rows: counted,
                 of: None,
@@ -431,6 +503,7 @@ impl Log {
             self.currents.clear();
             self.closed.clear();
             self.showing = ALL_ROWS;
+            self.sheet = 0;
             self.changed();
         }
     }
@@ -607,10 +680,11 @@ impl Log {
         };
         let rearranged = arranged(landed) != arranged(spread);
         let mut changed = false;
+        let sheet = self.sheet;
         for entry in self
             .entries
             .iter_mut()
-            .filter(|entry| entry.view_id == view)
+            .filter(|entry| entry.view_id == view && entry.sheet == sheet)
         {
             let Some(state) = &mut entry.view else {
                 continue;
@@ -763,6 +837,8 @@ impl Log {
             said: Vec::new(),
             read: None,
             wrote: Vec::new(),
+            lead: String::new(),
+            sheet: self.sheet,
         });
         self.set_current(id, index);
         self.next_id += 1;
@@ -833,6 +909,8 @@ impl Log {
             said: Vec::new(),
             read: None,
             wrote: Vec::new(),
+            lead: String::new(),
+            sheet: self.sheet,
         });
         self.next_id += 1;
         self.changed();
@@ -893,7 +971,10 @@ impl Log {
 
     /// What the file's opening says of how it was read: its entry's lines.
     pub fn opening_says(&mut self, said: Vec<crate::read::Said>) {
-        if let Some(opening) = self.entries.first_mut()
+        // A workbook's sheet's: the first entry taken on it.
+        let sheet = self.sheet;
+        let opening = self.entries.iter_mut().find(|entry| entry.sheet == sheet);
+        if let Some(opening) = opening
             && opening.said != said
         {
             opening.said = said;
@@ -1071,7 +1152,7 @@ impl Log {
 
     fn target(&self, index: usize) -> Option<Target> {
         let entry = &self.entries[index];
-        if self.closed.contains(&entry.view_id) {
+        if self.closed.contains(&entry.view_id) || entry.sheet != self.sheet {
             return None;
         }
         Some(Target {
@@ -1281,6 +1362,10 @@ impl Log {
             .borrow_mut()
             .get_or_insert_with(|| LogView {
                 revision,
+                opening: entries
+                    .iter()
+                    .find(|entry| entry.sheet == self.sheet)
+                    .map(|entry| entry.id),
                 entries: Rc::new(
                     entries
                         .iter()
@@ -1289,7 +1374,10 @@ impl Log {
                             id: entry.id,
                             command: entry.command.clone(),
                             words: entry.words.clone(),
-                            reply: entry.reply.text(),
+                            reply: match &*entry.lead {
+                                "" => entry.reply.text(),
+                                lead => format!("{lead} · {}", entry.reply.text()),
+                            },
                             reply_kind: match entry.reply {
                                 Reply::Rows { .. } | Reply::Counting => "rows",
                                 Reply::Answer(_) | Reply::Found(_) => "answer",
@@ -1302,10 +1390,25 @@ impl Log {
                             },
                             origin: entry.origin,
                             at: entry.at,
-                            back: entry.view.is_some() && !closed.contains(&entry.view_id),
+                            back: entry.view.is_some()
+                                && entry.sheet == self.sheet
+                                && !closed.contains(&entry.view_id),
                             rereads: entry.view.as_ref().is_some_and(|view| self.rereads(view)),
                             view: entry.view_id,
-                            said: entry.said.clone(),
+                            // A line of another sheet's opening is a
+                            // record: its press would act on this one.
+                            said: match entry.sheet == self.sheet {
+                                true => entry.said.clone(),
+                                false => entry
+                                    .said
+                                    .iter()
+                                    .map(|said| crate::read::Said {
+                                        button: "",
+                                        action: "",
+                                        ..said.clone()
+                                    })
+                                    .collect(),
+                            },
                             read: entry
                                 .read
                                 .as_ref()
@@ -1675,6 +1778,123 @@ mod tests {
             log.entries()[0].command.as_deref(),
             Some("open \"other file.parquet\"")
         );
+    }
+
+    /// A workbook's log goes on as another sheet opens: what came before is
+    /// a record, with no way back and none of the new sheet's rows, and
+    /// `undo` stops at the sheet's own opening.
+    #[test]
+    fn a_sheet_opened_goes_on_with_the_log_and_ends_what_came_before() {
+        let mut log = Log::default();
+        log.open("b.xlsx", &file(), Origin::Drop, 1.0);
+        log.lead_opening("Opened the sheet \"Orders\", 1 of 2".into());
+        let pinned = arranged(&[1, 0, 2, 3], 1);
+        log.step(
+            Some("pin mag".into()),
+            "Pin mag".into(),
+            Reply::of(&pinned),
+            Origin::Typed,
+            2.0,
+            pinned.view(),
+        );
+        assert!(log.undo().is_some() && !log.at_sheet_opening());
+        let first = log.entries()[0].id;
+        let before = log.view().entries[0].reply.clone();
+        assert!(
+            before.starts_with("Opened the sheet \"Orders\", 1 of 2 · "),
+            "{before}"
+        );
+        // The first sheet's line has its press while it is the one shown.
+        let pressed = vec![crate::read::Said {
+            column: "amount".into(),
+            text: "is text.".into(),
+            button: "Read it as numbers…",
+            action: "numbers",
+        }];
+        log.opening_says(pressed.clone());
+        assert_eq!(log.view().entries[0].said, pressed);
+        assert_eq!(log.view().opening, Some(first));
+        let id = log.open_sheet(
+            Some("read sheet \"March\"".into()),
+            "Open the sheet \"March\"".into(),
+            "Opened the sheet \"March\", 2 of 2".into(),
+            &file(),
+            Origin::Typed,
+            3.0,
+        );
+        let view = log.view();
+        assert_eq!(view.entries.len(), 3);
+        assert_eq!(view.entries[2].id, id);
+        assert_eq!(
+            view.entries[2].command.as_deref(),
+            Some("read sheet \"March\"")
+        );
+        assert!(
+            view.entries[2]
+                .reply
+                .starts_with("Opened the sheet \"March\", 2 of 2 · ")
+        );
+        let back: Vec<bool> = view.entries.iter().map(|entry| entry.back).collect();
+        assert_eq!(back, [false, false, true]);
+        assert_eq!(log.back_target(first), None);
+        assert_eq!(log.undo(), None);
+        assert!(log.at_sheet_opening());
+        // What the sheet's opening says, and its rows as they are read, are
+        // its own entry's.
+        let said = vec![crate::read::Said {
+            column: String::new(),
+            text: "4 blank rows are left out.".into(),
+            button: "",
+            action: "",
+        }];
+        log.opening_says(said.clone());
+        log.set_rows(99);
+        let view = log.view();
+        // The earlier sheet's line is a record: its words, and no press.
+        let record = &view.entries[0].said[0];
+        assert_eq!(
+            (&*record.column, &*record.text, record.button, record.action),
+            ("amount", "is text.", "", "")
+        );
+        assert_eq!(view.entries[2].said, said);
+        assert_eq!(view.entries[0].reply, before);
+        assert!(
+            view.entries[2].reply.contains("99 rows"),
+            "{}",
+            view.entries[2].reply
+        );
+        assert_eq!(view.opening, Some(id));
+        // A step on it is taken back to its opening, and no further.
+        log.step(
+            Some("pin mag".into()),
+            "Pin mag".into(),
+            Reply::of(&pinned),
+            Origin::Typed,
+            4.0,
+            pinned.view(),
+        );
+        assert!(!log.at_sheet_opening());
+        let Some(Undo::To(target)) = log.undo() else {
+            panic!("a step to take back");
+        };
+        log.go(&target);
+        assert_eq!(log.undo(), None);
+        assert!(log.at_sheet_opening());
+        // No file, no log, and no sheet's.
+        log.clear();
+        assert!(log.view().entries.is_empty() && log.view().opening.is_none());
+        log.note(
+            None,
+            "x".into(),
+            Reply::Error("no".into()),
+            Origin::Typed,
+            4.5,
+        );
+        assert_eq!(log.view().opening, Some(log.entries()[0].id));
+        // Another file starts it over.
+        log.open("c.csv", &file(), Origin::Drop, 5.0);
+        assert!(!log.at_sheet_opening());
+        assert!(log.view().entries[0].back);
     }
 
     #[test]

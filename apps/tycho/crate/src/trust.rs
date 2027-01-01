@@ -48,6 +48,23 @@ pub struct Counts {
     /// The page's connection policy, as Tycho's build writes it for the
     /// page's state; none until React's chunk hands it in.
     pub rule: Option<String>,
+    /// What reads and writes XLSX files, fetched apart: whether it is in.
+    pub xlsx: Support,
+    /// Its size as the build made it, compressed as it is served; 0 where
+    /// the build didn't say.
+    pub xlsx_bytes: f64,
+}
+
+/// Whether a part of Tycho fetched apart is in (`web/src/trust.ts`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Support {
+    /// Never asked for.
+    #[default]
+    None,
+    Loading,
+    Failed,
+    In,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -145,6 +162,59 @@ pub fn sent_remote(host: Option<&str>) -> String {
 
 /// From the moment the page has loaded and while DuckDB is up.
 pub const OFFLINE: &str = "Files from your device no longer need the network.";
+/// The same until XLSX support is in (Excel 21 on the design canvas;
+/// `docs/DECISIONS.md`, "Scope", 2026-12-30, "Until XLSX support is
+/// loaded…"): a workbook dropped then needs it fetched.
+pub const OFFLINE_BUT_XLSX: &str = "CSV, JSONL, and Parquet files no longer need the network.";
+
+/// The line on XLSX support until it is in, with its press where it has
+/// one: "support", not "extension", which a visitor may take for a
+/// browser's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct XlsxLine {
+    /// `none`, `loading`, or `failed`.
+    pub state: &'static str,
+    pub text: &'static str,
+    /// "Load it (195 KiB)", "Try again": `App`'s page loads it.
+    pub button: Option<String>,
+}
+
+/// The offline line while `support` is what it is.
+fn offline_line(support: Support) -> &'static str {
+    match support {
+        Support::In => OFFLINE,
+        _ => OFFLINE_BUT_XLSX,
+    }
+}
+
+/// The line on XLSX support, of `bytes` as the build made it; none once it
+/// is in.
+pub fn xlsx_line(support: Support, bytes: f64) -> Option<XlsxLine> {
+    let line = |state, text, button: Option<String>| XlsxLine {
+        state,
+        text,
+        button,
+    };
+    let kib = (bytes / 1024.0).round();
+    match support {
+        Support::In => None,
+        Support::None => Some(line(
+            "none",
+            "XLSX support isn't loaded yet.",
+            Some(if kib >= 1.0 {
+                format!("Load it ({} KiB)", format_count(kib as u64))
+            } else {
+                "Load it".into()
+            }),
+        )),
+        Support::Loading => Some(line("loading", "Loading XLSX support…", None)),
+        Support::Failed => Some(line(
+            "failed",
+            "XLSX support couldn't be loaded.",
+            Some("Try again".into()),
+        )),
+    }
+}
 
 /// The first screen's foot once [`OFFLINE`] holds (Trust 10, and the foot's option):
 /// the strict page's and the remote one's.
@@ -329,6 +399,9 @@ pub struct TrustView {
     pub kept_all: KeptAll,
     /// The offline line, from the moment it's true.
     pub offline: Option<&'static str>,
+    /// Until XLSX support is in: that it isn't, and the press that loads
+    /// it.
+    pub xlsx: Option<XlsxLine>,
     /// The first screen's foot, from the same moment.
     pub foot: Option<&'static str>,
     /// What a file from the device gives up on the remote page.
@@ -369,8 +442,8 @@ pub struct Trust {
     counts: Counts,
     /// Every site the live region has named.
     said: std::collections::BTreeSet<String>,
-    /// The offline line was said and still holds.
-    offline_said: bool,
+    /// The offline line as it was said, while it still holds.
+    offline_said: Option<&'static str>,
     news: Option<News>,
     next: u32,
 }
@@ -437,11 +510,16 @@ impl Trust {
     }
 
     /// Before each frame: the offline line said once as it becomes true,
-    /// and again each time it does after DuckDB was down.
+    /// again each time it does after DuckDB was down, and as it comes to
+    /// hold for XLSX files too.
     pub fn settle(&mut self, engine_ready: bool) {
-        let offline = self.offline(engine_ready);
-        if offline && !self.offline_said {
-            self.say(OFFLINE.into());
+        let offline = self
+            .offline(engine_ready)
+            .then(|| offline_line(self.counts.xlsx));
+        if let Some(line) = offline
+            && self.offline_said != offline
+        {
+            self.say(line.into());
         }
         self.offline_said = offline;
     }
@@ -510,7 +588,8 @@ pub fn written(counts: &Counts, cx: Context, news: Option<News>) -> TrustView {
         },
         kept: kept(counts, cx.remote, &cx.stored),
         kept_all: KEPT_ALL,
-        offline: offline.then_some(OFFLINE),
+        offline: offline.then(|| offline_line(counts.xlsx)),
+        xlsx: xlsx_line(counts.xlsx, counts.xlsx_bytes),
         foot: offline.then_some(if cx.remote { FOOT_REMOTE } else { FOOT }),
         remote_note: cx.remote.then(|| remote_note(host)),
         webkit: (counts.webkit && !counts.worker_refused).then_some(WEBKIT),

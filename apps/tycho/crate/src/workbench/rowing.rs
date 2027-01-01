@@ -1013,6 +1013,14 @@ impl Workbench {
                 false,
                 cx,
             ),
+            None if self.log.at_sheet_opening() => self.say(
+                "nothing",
+                "Nothing to undo on this sheet: undo doesn't cross the switch to it. read sheet opens another."
+                    .into(),
+                Vec::new(),
+                false,
+                cx,
+            ),
             None => self.say("nothing", "Nothing to undo.".into(), Vec::new(), false, cx),
         }
     }

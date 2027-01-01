@@ -324,10 +324,19 @@ impl Recovering {
         }
     }
 
+    /// What the open file was opened as, and its handle, where the page has
+    /// one: what another sheet of it is opened from.
+    pub(super) fn kept_file(&self) -> Option<(What, web_sys::File)> {
+        let kept = self.kept.as_ref()?;
+        Some((kept.what.clone(), kept.file.clone()?))
+    }
+
     /// The corrections the kept CSV is read with.
     pub(super) fn corrections(&self) -> Corrections {
         match self.kept.as_ref().map(|kept| &kept.what.read) {
-            Some(opening::ReadAs::Csv(corrections)) => corrections.clone(),
+            Some(opening::ReadAs::Csv(corrections) | opening::ReadAs::Sheet(_, corrections)) => {
+                corrections.clone()
+            }
             _ => Corrections::default(),
         }
     }
@@ -403,7 +412,8 @@ impl Workbench {
     pub(super) fn kept_reads(&mut self, corrections: Corrections) {
         self.log.set_reading(corrections.clone());
         if let Some(kept) = &mut self.recovering.kept
-            && let opening::ReadAs::Csv(kept) = &mut kept.what.read
+            && let opening::ReadAs::Csv(kept) | opening::ReadAs::Sheet(_, kept) =
+                &mut kept.what.read
         {
             *kept = corrections;
         }
@@ -483,7 +493,15 @@ impl Workbench {
             self.kept_fresh();
             None
         };
+        // Another sheet of the workbook shown opens: this one's views are
+        // written down before they go, and its log goes on.
+        let within = self
+            .opening
+            .job()
+            .is_some_and(|job| self.sheet_was_asked(job.open()));
+        self.leave_sheet(within);
         self.close_current(cx);
+        self.sheet_left();
         self.context_columns = noted;
         self.recovering.kept = None;
         self.recovering.closed = None;
@@ -1287,8 +1305,8 @@ impl Workbench {
                     let read = read_again(&this, engine, file, open, read, shown, cx).await;
                     let _ = this.update(cx, |this, cx| this.csv_reread(open, read, cx));
                 }
-                (opening::ReadAs::Sheet(sheet), Some(file)) => {
-                    let read = ReadAs::Sheet(sheet.clone());
+                (opening::ReadAs::Sheet(sheet, corrections), Some(file)) => {
+                    let read = ReadAs::Sheet(sheet.clone(), corrections.clone());
                     let read = read_again(&this, engine, file, open, read, shown, cx).await;
                     let _ = this.update(cx, |this, cx| this.csv_reread(open, read, cx));
                 }
@@ -1476,7 +1494,10 @@ impl Workbench {
         let Some(kept) = self.recovering.kept.clone() else {
             return;
         };
-        if !matches!(kept.what.read, opening::ReadAs::Csv(_)) {
+        if !matches!(
+            kept.what.read,
+            opening::ReadAs::Csv(_) | opening::ReadAs::Sheet(..)
+        ) {
             return;
         }
         let reading = crate::read::reading_again(&kept.what.name);
@@ -1505,8 +1526,18 @@ impl Workbench {
             // Said once the read begins, never before a refusal.
             this.say_for(ask, "done", reading, false, cx);
             if anew {
-                let read = opening::ReadAs::Csv(asked.corrections);
-                this.open_anew(What { read, ..what }, file, true, cx);
+                match &what.read {
+                    // A sheet under another header's row is asked beside the
+                    // one shown, which stays if that row names nothing.
+                    opening::ReadAs::Sheet(sheet, _) => {
+                        let (sheet, step) = (sheet.clone(), asked.step);
+                        this.open_sheet(sheet, asked.corrections, step, ask, cx);
+                    }
+                    _ => {
+                        let read = opening::ReadAs::Csv(asked.corrections);
+                        this.open_anew(What { read, ..what }, file, true, cx);
+                    }
+                }
             } else {
                 this.correct(asked, cx);
             }
@@ -1725,7 +1756,12 @@ impl Workbench {
             let why = "its handle wasn't kept".to_owned();
             return self.recover(recovery::Event::Unopened(why), cx);
         };
-        let (opening::ReadAs::Csv(corrections), Some(file)) = (kept.what.read, kept.file) else {
+        let read = match kept.what.read {
+            opening::ReadAs::Csv(corrections) => Some(ReadAs::Csv(corrections)),
+            opening::ReadAs::Sheet(sheet, corrections) => Some(ReadAs::Sheet(sheet, corrections)),
+            _ => None,
+        };
+        let (Some(read), Some(file)) = (read, kept.file) else {
             return self.recover(recovery::Event::Unopened("it isn't a CSV".into()), cx);
         };
         if let Load::Open {
@@ -1759,7 +1795,6 @@ impl Workbench {
         self.recovering.say(begun, true);
         let open = self.opening.number_again();
         self.recovering.reopening = Some(cx.spawn(async move |this, cx| {
-            let read = ReadAs::Csv(corrections);
             let read = read_again(&this, engine, file, open, read, &kept.what.name, cx).await;
             let read = read.map_err(Unread::why);
             let _ = this.update(cx, |this, cx| this.csv_corrected(open, read, cx));
@@ -1802,11 +1837,7 @@ impl Workbench {
     fn take_reread(&mut self, open: u64, read: &Reread, cx: &mut Context<Self>) -> Taken {
         use crate::view::Of;
 
-        let corrections = read
-            .reading
-            .csv()
-            .map(|(reading, _)| reading.corrections.clone())
-            .unwrap_or_default();
+        let corrections = read.reading.corrections();
         let rows = read.chunks.rows();
         let whole = read.to_its_end() && !read.halted;
         let Load::Open {
@@ -1942,7 +1973,11 @@ impl Workbench {
             .collect();
         let rows = read.chunks.rows();
         let stopped = (read.halted || read.failed.is_some()).then_some(rows);
-        let lines = crate::read::read_lines(&retyped, &lost, stopped);
+        let mut lines = crate::read::read_lines(&retyped, &lost, stopped);
+        // A sheet's column read as numbers or as dates: what that emptied.
+        if let LoadReading::Sheet { reading } = &read.reading {
+            lines.extend(reading.emptied_said(&correcting.from));
+        }
         // Its end, `undo`'s read's too: what this read made, or the
         // visitor's Stop as the notice says it.
         let end = if read.halted {
@@ -1968,6 +2003,8 @@ impl Workbench {
         for widened in &read.widened {
             self.say_widened(widened);
         }
+        // A sheet's opening's lines are of how it is read now.
+        self.sheet_says(!read.halted, true);
         if read.halted {
             let text = crate::read::stopped_notice(rows, &retyped);
             self.notice = Some(Notice::new(text.into(), false, About::ReadStopped));
@@ -2475,9 +2512,10 @@ impl Reread {
 enum ReadAs {
     Csv(Corrections),
     Lines(Box<crate::jsonl::Reading>),
-    /// A workbook's sheet: its cells say what they are, so the same file
-    /// reads the same, and nothing is fixed.
-    Sheet(String),
+    /// A workbook's sheet, with the corrections it is read with: its cells
+    /// say what they are, so the same file reads the same, and nothing is
+    /// fixed.
+    Sheet(String, Corrections),
 }
 
 /// Why a read again made no rows: the file changed (a JSON Lines file's
@@ -2539,15 +2577,16 @@ async fn read_again(
         halt,
         began,
     };
-    if let ReadAs::Sheet(sheet) = read {
-        let started = super::opening::start_sheet(&engine, file, stop, None, open, &sheet);
+    if let ReadAs::Sheet(sheet, corrections) = read {
+        let started =
+            super::opening::start_sheet(&engine, file, stop, None, open, &sheet, &corrections);
         crate::targets::gate("open-file:sent");
         let (host, started) = started.await.map_err(|error| error.to_string())?;
         return Ok(again.read(this, host, started, cx).await?);
     }
     let host = Browser::of(engine, file, stop).await;
     let read = match read {
-        ReadAs::Sheet(_) => unreachable!("read above"),
+        ReadAs::Sheet(..) => unreachable!("read above"),
         ReadAs::Csv(corrections) => {
             let started = crate::csv::start(&host, open, name, corrections);
             crate::targets::gate("open-file:sent");

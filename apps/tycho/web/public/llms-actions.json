@@ -782,6 +782,7 @@
                         "enum": [
                           "text",
                           "numbers",
+                          "dates",
                           "found"
                         ]
                       }
@@ -820,6 +821,21 @@
                     "names",
                     "data"
                   ]
+                },
+                "header": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    {
+                      "const": "none"
+                    }
+                  ]
+                },
+                "sheet": {
+                  "type": "string",
+                  "minLength": 1
                 }
               },
               "additionalProperties": false,
@@ -832,7 +848,7 @@
         "read"
       ],
       "additionalProperties": false,
-      "description": "read: for a CSV alone, how it's read, when a column came out wrong (a ZIP code read as a number, dates read month first)."
+      "description": "read: for a CSV, how it's read, when a column came out wrong (a ZIP code read as a number, dates read month first). For an XLSX workbook: a column as text, numbers, dates, or found (as numbers or as dates empties its other cells), the sheet's row that names the columns (\"header\": a row's number from 1, or \"none\"), or another sheet by its name (\"sheet\", sent alone); dates, numbers, delimiter, and first_row are a CSV's."
     },
     "step": {
       "anyOf": [

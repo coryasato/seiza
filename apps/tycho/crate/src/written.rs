@@ -503,7 +503,7 @@ pub(crate) fn read_value(value: serde_json::Value, from: From) -> Result<Written
     // A column is corrected one way, once, as a `read` leaves it
     // (`Corrections::found`): what reads the file counts on it.
     if let Some(read) = &written.source.read {
-        let names: Vec<&String> = read.as_text.iter().chain(&read.as_numbers).collect();
+        let names: Vec<&String> = read.columns().collect();
         if (1..names.len()).any(|at| names[..at].contains(&names[at])) {
             return Err(unreadable(Why::Corrections));
         }

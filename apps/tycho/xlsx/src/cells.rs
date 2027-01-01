@@ -21,8 +21,9 @@ pub enum Value {
     /// Text, and what no type holds: 29 February 1900, a date that isn't one.
     Text(String),
     Number(f64),
-    /// A number its format shows with zeros in front: as shown.
-    Zeros(String),
+    /// A number its format shows with zeros in front: as shown, and the
+    /// number it is, which a column read as numbers takes.
+    Zeros(String, f64),
     Bool(bool),
     Error(String),
     Date(String),
@@ -44,7 +45,7 @@ impl Value {
             Self::Text(_) => 't',
             Self::Number(n) if n.fract() == 0.0 && n.abs() <= WHOLE => 'i',
             Self::Number(_) => 'n',
-            Self::Zeros(_) => 'z',
+            Self::Zeros(..) => 'z',
             Self::Bool(_) => 'b',
             Self::Error(_) => 'e',
             Self::Date(_) => 'd',
@@ -67,7 +68,7 @@ impl Value {
             Self::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
             Self::Stamp(s) => out.push_str(s.strip_suffix(" 00:00:00").unwrap_or(s)),
             Self::Text(s)
-            | Self::Zeros(s)
+            | Self::Zeros(s, _)
             | Self::Error(s)
             | Self::Date(s)
             | Self::Time(s)
@@ -328,7 +329,9 @@ pub fn value(cell: &DataRef<'_>, format: &Shown, is_1904: bool) -> Value {
         // No sheet stores one; a file that says so anyway keeps its word.
         _ if !n.is_finite() => Value::Text(n.to_string()),
         Shown::AsNumber | Shown::Unsaid => Value::Number(n),
-        Shown::Zeros(zeros) => padded(n, zeros).map_or(Value::Number(n), Value::Zeros),
+        Shown::Zeros(zeros) => {
+            padded(n, zeros).map_or(Value::Number(n), |shown| Value::Zeros(shown, n))
+        }
         Shown::When { date, time, length } => when(n, *date, *time, *length, is_1904),
     };
     match cell {
@@ -453,24 +456,30 @@ mod tests {
         ] {
             assert_eq!(read(46027.0, code), Value::Number(46027.0), "{code}");
         }
-        assert_eq!(read(501.0, "00000"), Value::Zeros("00501".into()));
-        assert_eq!(read(123_456.0, "00000"), Value::Zeros("123456".into()));
+        assert_eq!(read(501.0, "00000"), Value::Zeros("00501".into(), 501.0));
+        assert_eq!(
+            read(123_456.0, "00000"),
+            Value::Zeros("123456".into(), 123_456.0)
+        );
         assert_eq!(
             read(12_345_678.0, "000\\-00\\-0000"),
-            Value::Zeros("012-34-5678".into())
+            Value::Zeros("012-34-5678".into(), 12_345_678.0)
         );
         // A zero that is a literal is no digit's place, and the digits past
         // the format's go where its first one is.
-        assert_eq!(read(123.0, "\"N0\"00"), Value::Zeros("N0123".into()));
-        assert_eq!(read(7.0, "\\000"), Value::Zeros("007".into()));
+        assert_eq!(read(123.0, "\"N0\"00"), Value::Zeros("N0123".into(), 123.0));
+        assert_eq!(read(7.0, "\\000"), Value::Zeros("007".into(), 7.0));
         assert_eq!(read(5.0, "0\"0\""), Value::Number(5.0));
-        assert_eq!(read(0.0, "00000"), Value::Zeros("00000".into()));
+        assert_eq!(read(0.0, "00000"), Value::Zeros("00000".into(), 0.0));
         assert_eq!(
             read(12_345_678.0, "000-00-0000"),
-            Value::Zeros("012-34-5678".into())
+            Value::Zeros("012-34-5678".into(), 12_345_678.0)
         );
         // The first section alone is read.
-        assert_eq!(read(501.0, "00000;[Red]#"), Value::Zeros("00501".into()));
+        assert_eq!(
+            read(501.0, "00000;[Red]#"),
+            Value::Zeros("00501".into(), 501.0)
+        );
         assert_eq!(read(501.5, "00000"), Value::Number(501.5));
         assert_eq!(read(-501.0, "00000"), Value::Number(-501.0));
         assert_eq!(read(f64::NAN, "General").letter(), 't');

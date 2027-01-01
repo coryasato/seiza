@@ -2959,6 +2959,21 @@ Results: no results note (Tycho records no measurements); the tables are in [the
 - **A mutant can fill the laptop's memory.** `cargo mutants` limits time alone, and a loop made endless fills a list for its whole 20 seconds, three at once. The tests end themselves at 1 GiB now. On a laptop already short, what stops a run is its first build: each go after a stop builds the crate whole again before it tests anything, so eleven of twelve goes tested nothing.
 - **The mutants' gaps were in what a load does beside its rows.** The rows were held to 69,164 cells by hand, and nothing asked how long a chunk took, when the tables are checkpointed, what a load dropped midway gives back, or whether a kind seen in two pieces is still that kind. A check of the answer says nothing of the way there.
 
+### The second session: the words, the sheets, and the corrections (2026-12-31)
+
+**Surprises:**
+- **The corrections needed no path of their own.** A sheet's header row and its columns as text, numbers, or dates went into the CSV's own type, and the view state, the log's step, `undo`, the read again, Stop, and "Read the whole file" all worked the first time they were pressed. The work was in what a CSV has no word for: a sheet's name, and a row's number.
+- **Counting each cell as what it is, whatever it is read as, made "before the press" free.** The module counts kinds once; what a reading would empty is a subtraction, so the editor's hint, the plan's refusal, the facts, and the read's own entry are one figure said four times.
+- **A small sheet knows its whole before it is shown.** The load scans ahead for the next chunk's end while DuckDB reads the first, so the totals were in at the open and the notice of formulas with no result was said twice, once as it opened and once as it ended.
+- **The file closing cleared the log a switch was meant to carry.** Whether an open is of the same workbook wasn't known where the file is closed; the machine's job, already the new one as its effects are carried out, says so.
+- **A step that opens a sheet answers twice, and a check typed between the two.** The bar says the sheet is opening, then that it opened; a command sent after the first answer ran on the sheet still shown, and its own answer was written over. By hand everything worked: the check waits for the sheet to be shown now.
+- **Writing the expected words by hand found three things the build said wrongly or not at all.** A formula's empty text was counted as no result in four workbooks, where the trial had it in one (the file says which it is: `t="str"`, with or without a value, so Numbers' is told apart too, and the limit is gone). A column of times, of lengths, or of true and false with one stray turned to text with nothing said. And the two-row header the rule is known to miss came out as two columns "not all of one kind", which is the truth of what was read, and where a visitor can mend it.
+- **The Connections line broke every page until both halves were in.** The crate reads the page's counts whole, refusing a missing key, so the section's new field failed each hand-in on the page that didn't send it yet: the fixture test holds the types to each other, not the order they are built in.
+
+- **The review's nine were nearly all about time: what happens between the ask and the show.** A sheet left before it was read, a switch held through DuckDB's stop, the file closed while a sheet was asked, a refusal that arrives after the bar said "opening". The scenarios drove each step to its end before the next; none pressed twice in a row. And the page told "another file" by the log's first entry, which a log that goes on no longer changes.
+
+Results: no results note (Tycho records no measurements); the full sheet's seconds with the second pass are in `docs/DECISIONS.md`, "Scope", 2026-12-31.
+
 ## The mutants' cost, cut (2026-12-31)
 
 **Surprises:**

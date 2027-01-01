@@ -180,6 +180,49 @@ for (const program of ['libreoffice', 'numbers', 'google']) {
 // no value, read in the file's XML): the error isn't in the file to be read.
 EXPECTED['saved-formulas-numbers.xlsx'] = { ...EXPECTED['formulas.xlsx']!, cells: EXPECTED['formulas.xlsx']!.cells.map((line) => line.replace('e:#DIV/0!', 'x')) };
 
+// What each workbook's opening says that isn't as the workbook shows it, a
+// line each as the log draws it (`crate/src/xlsx.rs`, `Reading::said`),
+// written by hand from what each case is: a workbook not listed says nothing.
+const ZEROS = ['zip_number is text: its numbers are shown with zeros in front (00501).'];
+const MIXED = ['amount is text: 1 of its 2,000 cells isn\'t a number ("n/a", cell A1501).', 'due is text: 1 of its 2,000 cells isn\'t a date ("TBD", cell B1502).'];
+const SAID: Record<string, string[]> = {
+  'types.xlsx': ZEROS,
+  'macro.xlsm': ZEROS,
+  'prefixed.xlsx': ZEROS,
+  'mixed.xlsx': MIXED,
+  'title.xlsx': ['Columns are named from the sheet\'s row 4. 2 rows above it aren\'t shown, the first "Regional sales report".'],
+  'blank-row.xlsx': ['4 blank rows are left out.'],
+  // One column of every kind is text for all of them; the digits shown with zeros are said.
+  'dates.xlsx': ['value is text: its numbers are shown with zeros in front (012-34-5678).'],
+  'digits.xlsx': ['value is text: 1 of its 9 cells isn\'t a number ("12345678901234567890", cell B3).'],
+  // In its first column, of text, an error is its text.
+  'errors.xlsx': ['amount: 1 cell holds an error (#N/A), read as empty.'],
+  'hidden.xlsx': ['2 rows hidden in the workbook are shown.', 'cost is hidden in the workbook, and shown.'],
+  // The header's rule takes the upper of its two rows (the note, "The header row"), so the lower is a row of text over two columns of numbers.
+  'merged.xlsx': ['region has 1 merged block: only its first cell holds its value.', 'sales is text: 1 of its 5 cells isn\'t a number ("units", cell B2).', 'column2 is text: 1 of its 5 cells isn\'t a number ("amount", cell C2).'],
+  'no-header.xlsx': ['No row names the columns, so every row is shown as data, its columns column0 on.'],
+  'no-result.xlsx': ['sum is empty: its 5 formulas were saved with no result. Open the workbook in a spreadsheet app, save it, then drop it here again.', 'some: 1 formula was saved with no result, read as empty.'],
+  // An error before the stray is text in a column of text, and counted as none; `text_late` is text; `number_late` holds numbers.
+  'turns.xlsx': [
+    'whole is text: 1 of its 159 cells isn\'t a number ("n/a", cell B150).',
+    'decimal is text: 1 of its 160 cells isn\'t a number ("n/a", cell C150).',
+    'day is text: 1 of its 159 cells isn\'t a date ("TBD", cell D151).',
+    'seen is text: 1 of its 160 cells isn\'t a date ("soon", cell E152).',
+    'clock is text: 1 of its 160 cells isn\'t a time ("noon", cell F153).',
+    'worked is text: 1 of its 160 cells isn\'t a length of time ("all week", cell G154).',
+    'paid is text: 1 of its 160 cells isn\'t true or false ("maybe", cell H155).',
+    'number_late: 1 cell holds an error (#VALUE!), read as empty.',
+  ],
+  // Numbers saves `1/0` with no result at all; its empty text is a text's, as the others'.
+  'saved-formulas-numbers.xlsx': ['value: 1 formula was saved with no result, read as empty.'],
+};
+for (const program of ['libreoffice', 'numbers', 'google']) {
+  SAID[`saved-types-${program}.xlsx`] = ZEROS;
+  SAID[`saved-mixed-${program}.xlsx`] = MIXED;
+}
+/** What the workbook `name`'s opening says, a line each. */
+export const saidOf = (name: string): string[] => SAID[name] ?? [];
+
 /** The sheet's row (0 the first) that holds each case's column names; null where the data has none. */
 const HEADER: Record<string, number | null> = { 'title.xlsx': 3, 'offset.xlsx': 3, 'merged.xlsx': 1, 'no-header.xlsx': null };
 export const headerOf = (name: string): number | null => (name in HEADER ? HEADER[name]! : 0);

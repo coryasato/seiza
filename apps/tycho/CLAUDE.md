@@ -62,7 +62,7 @@ Each feature's crate, page, and checks are one rule in `.claude/rules/tycho/`, w
 | `selection.md` | The selection's summary and density; their checks |
 | `read.md` | How a CSV is read: the sniffer's choices, the corrections, the opening's lines, the guard against zeros, the refusals; their checks |
 | `jsonl.md` | A JSON Lines file: the file told, its reading, its late and widened columns, a read again, its facts; their checks |
-| `xlsx.md` | A workbook: the module that reads one and its worker, its sheets, its cells' kinds, its load; their checks |
+| `xlsx.md` | A workbook: the module that reads one and its worker, its cells' kinds, its load, what its opening says, its corrections, its sheets and the views each keeps; their checks |
 | `export.md` | Export and the view as SQL: the `COPY`, the name, the estimates, the room, the copied SQL, Share's menu; their checks |
 | `remote.md` | A file from a URL: the switch and the page's two states, the address, its words, the open, every figure of what a read fetches; their checks |
 | `trust.md` | Trust: the connection policy and the headers beside it, the Connections section and its doors, the offline line; their checks |

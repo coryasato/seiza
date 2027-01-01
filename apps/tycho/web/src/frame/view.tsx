@@ -16,10 +16,12 @@
  */
 
 import { CSPProvider } from '@base-ui/react/csp-provider';
+import { Drawer } from '@base-ui/react/drawer';
+import { Menu } from '@base-ui/react/menu';
 import { Popover } from '@base-ui/react/popover';
 import { useRef, useState, useSyncExternalStore } from 'react';
 import { Address } from './ask.tsx';
-import { getFirstAsk, subscribeFirstAsk, turnOff } from './core.ts';
+import { act, getFirstAsk, subscribeFirstAsk, turnOff } from './core.ts';
 import { CommandBox, LastAnswer, TopBarCommand } from './bar.tsx';
 import { ColumnsButton, ColumnsPanel, useColumnsOpen } from './columns.tsx';
 import { Icon, Logo } from './icons.tsx';
@@ -29,7 +31,7 @@ import { Notice } from './notice.tsx';
 import { FILE_MENU, openReadEditor, ReadEditorView, ReadNews } from './read.tsx';
 import { GroupEditor } from './group.tsx';
 import { Toolbar } from './toolbar.tsx';
-import { getState, INITIAL, subscribe, type FrameState, type Line, type ReadFacts } from './state.ts';
+import { getState, INITIAL, subscribe, type FrameState, type Line, type ReadFacts, type SheetView } from './state.ts';
 import { ComingRows, TaskHaze, TaskNews, TasksButton, useShownTasks } from './tasks.tsx';
 import { DensityMenu, Readout, SpokenReadout } from './summary.tsx';
 import { ExportNews, ShareButton } from './share.tsx';
@@ -124,8 +126,127 @@ function PhoneFileHead({ state, close }: { state: FrameState; close: () => void 
           <Credit text={file.credit} />
         </span>
       )}
-      {file.read && <HowRead read={file.read} editable={file.editor !== null} done={close} />}
+      {file.sheet && <PhoneSheets sheet={file.sheet} file={file.name} done={close} />}
+      {file.read && <HowRead read={file.read} editable={file.editor !== null || file.sheetEditor !== null} done={close} />}
     </div>
+  );
+}
+
+/** A sheet's row in either list (Excel 7 and 18): the one open checked, a
+ *  hidden one marked, a chart not pressable, each sheet's views counted.
+ *  Its press is the command the app wrote (`read sheet "March"`). */
+function sheetRow(item: SheetView['sheets'][number], big: boolean) {
+  return (
+    <>
+      <span className="flex w-3.5 shrink-0">{item.open && <Icon name="check" size={14} className="text-accent" />}</span>
+      <bdi className={`min-w-0 flex-1 truncate text-[13px] ${item.pressable ? 'text-foreground' : 'text-foreground-subtle'} ${item.open ? 'font-medium' : ''}`}>{item.name}</bdi>
+      <span className={`shrink-0 whitespace-nowrap text-foreground-subtle ${big ? 'text-xs' : 'text-[11.5px]'}`}>{item.note}</span>
+    </>
+  );
+}
+
+/** Another sheet, beside the file's name in the top bar (Excel 6 and 7;
+ *  `docs/DECISIONS.md`, "Scope", 2026-12-30, "Another sheet is chosen beside
+ *  the file's name…"): drawn for a workbook of several sheets alone. One
+ *  press opens one; Escape and focus are the menu's own. */
+function SheetControl({ sheet }: { sheet: SheetView }) {
+  return (
+    <Menu.Root>
+      <span aria-hidden="true" className="text-[13px] text-foreground-subtle">
+        ·
+      </span>
+      <Menu.Trigger
+        data-sheet-control
+        aria-label={`Sheet ${sheet.name}, ${sheet.place}: choose another`}
+        className="flex h-7 min-w-0 shrink cursor-pointer items-center gap-1.5 rounded-md border border-transparent px-2 text-[13px] font-medium text-foreground outline-none hover:bg-surface-raised focus-visible:border-accent data-[popup-open]:border-accent data-[popup-open]:bg-surface-raised"
+      >
+        <bdi className="min-w-0 max-w-[220px] truncate">{sheet.name}</bdi>
+        <Icon name="chevd" size={12} className="text-foreground-subtle" />
+      </Menu.Trigger>
+      <Menu.Portal>
+        <Menu.Positioner side="bottom" align="start" sideOffset={6} collisionPadding={8} className="z-20 outline-none">
+          <Menu.Popup data-sheets className="max-h-[min(420px,var(--available-height))] w-[288px] max-w-[calc(100vw-16px)] overflow-y-auto rounded-[10px] border border-border-strong bg-surface p-1.5 shadow-[0_16px_40px_var(--shadow)] outline-none select-none">
+            <Menu.RadioGroup value={sheet.name}>
+              {sheet.sheets.map((item) => (
+                <Menu.RadioItem
+                  key={item.name}
+                  value={item.name}
+                  data-sheet={item.name}
+                  disabled={!item.pressable}
+                  onClick={() => item.open || act(item.command)}
+                  className="flex min-h-[30px] cursor-pointer items-center gap-2.5 rounded-md px-2.5 outline-none data-[disabled]:cursor-default data-[highlighted]:bg-surface-active"
+                >
+                  {sheetRow(item, false)}
+                </Menu.RadioItem>
+              ))}
+            </Menu.RadioGroup>
+            <div className="mx-1 my-1.5 h-px bg-border" />
+            <div className="px-2.5 pt-0.5 pb-1.5 text-[11.5px] leading-4 text-pretty text-foreground-subtle">{sheet.foot}</div>
+          </Menu.Popup>
+        </Menu.Positioner>
+      </Menu.Portal>
+    </Menu.Root>
+  );
+}
+
+/** At a phone, the sheet at the head of the views list (Excel 17), and its
+ *  list in a sheet from the foot (Excel 18). A sheet chosen closes both. */
+function PhoneSheets({ sheet, file, done }: { sheet: SheetView; file: string; done: () => void }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Drawer.Root open={open} onOpenChange={setOpen}>
+      <Drawer.Trigger data-sheet-control className="mt-1.5 mb-0.5 flex h-9 w-full cursor-pointer items-center gap-2 rounded-md border border-border-strong bg-surface-raised px-2.5 text-[13px] text-foreground outline-none focus-visible:border-accent">
+        <span className="text-foreground-subtle">Sheet</span>
+        <bdi className="min-w-0 flex-1 truncate text-left font-medium">{sheet.name}</bdi>
+        <span className="text-[11.5px] text-foreground-subtle">{sheet.place}</span>
+        <Icon name="chevd" size={12} className="text-foreground-muted" />
+      </Drawer.Trigger>
+      <Drawer.Portal>
+        <Drawer.Backdrop className="fixed inset-0 z-[27] bg-[var(--scrim)] transition-opacity duration-200 data-[ending-style]:opacity-0 data-[starting-style]:opacity-0" />
+        <Drawer.Viewport className="fixed inset-0 z-[28] flex items-end">
+          <Drawer.Popup
+            data-sheets
+            className="max-h-[calc(100dvh-24px)] w-full overflow-hidden rounded-t-[14px] border-t border-border-strong bg-surface pb-[env(safe-area-inset-bottom)] shadow-[0_-12px_32px_var(--shadow)] outline-none select-none [transform:translateY(var(--drawer-swipe-movement-y))] transition-transform duration-[300ms] ease-[cubic-bezier(0.32,0.72,0,1)] data-[ending-style]:[transform:translateY(calc(100%+2px))] data-[starting-style]:[transform:translateY(calc(100%+2px))] motion-reduce:transition-none"
+          >
+            <div aria-hidden="true" className="flex h-3.5 items-center justify-center">
+              <span className="h-1 w-9 rounded-sm bg-border-strong" />
+            </div>
+            <Drawer.Content>
+              <div className="flex h-10 items-center justify-between pr-1.5 pl-3.5">
+                <Drawer.Title className="m-0 min-w-0 truncate text-sm font-medium text-foreground">
+                  Sheets of <bdi>{file}</bdi>
+                </Drawer.Title>
+                <Drawer.Close aria-label="Close" className="flex size-9 cursor-pointer items-center justify-center rounded-md text-foreground-subtle hover:bg-surface-raised hover:text-foreground">
+                  <Icon name="x" size={14} />
+                </Drawer.Close>
+              </div>
+              <div role="radiogroup" aria-label={`Sheets of ${file}`} className="flex max-h-[60dvh] flex-col overflow-y-auto px-1.5 pb-2">
+                {sheet.sheets.map((item) => (
+                  <button
+                    key={item.name}
+                    type="button"
+                    role="radio"
+                    aria-checked={item.open}
+                    data-sheet={item.name}
+                    disabled={!item.pressable}
+                    onClick={() => {
+                      setOpen(false);
+                      if (item.open) return;
+                      done();
+                      act(item.command);
+                    }}
+                    className="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left outline-none focus-visible:bg-surface-active disabled:cursor-default"
+                  >
+                    {sheetRow(item, true)}
+                  </button>
+                ))}
+              </div>
+              <div className="border-t border-border px-4 py-2.5 text-xs leading-[17px] text-pretty text-foreground-subtle">{sheet.foot}</div>
+            </Drawer.Content>
+          </Drawer.Popup>
+        </Drawer.Viewport>
+      </Drawer.Portal>
+    </Drawer.Root>
   );
 }
 
@@ -216,7 +337,7 @@ function FileMenu({ state }: { state: FrameState }) {
             {file.read && (
               <HowRead
                 read={file.read}
-                editable={file.editor !== null}
+                editable={file.editor !== null || file.sheetEditor !== null}
                 done={() => {
                   toEditor.current = true;
                   setOpen(false);
@@ -376,6 +497,7 @@ function TopBar({ state }: { state: FrameState }) {
             <span className="contents max-sm:hidden">
               <span aria-hidden="true" className="h-4 w-px shrink-0 bg-border-strong" />
               <FileMenu state={state} />
+              {state.file?.sheet && <SheetControl sheet={state.file.sheet} />}
               <Icon name="chevr" size={12} className="text-foreground-subtle" />
               <TopBarViews state={state} menu={!columnsOpen} />
             </span>

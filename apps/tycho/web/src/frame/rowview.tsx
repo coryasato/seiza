@@ -315,7 +315,7 @@ export function RowView({ state }: { state: FrameState }) {
   const menu = useFieldMenu();
   const focusAsks = useSyncExternalStore(subscribeRowFocus, getRowFocusAsks, () => 0);
   // A file's opening is its log's first entry (`menus.tsx`'s rule).
-  const opening = state.log.entries[0]?.id ?? null;
+  const opening = state.log.opening;
   // What the view is, for the fields: their order, types, and hidden
   // flags (a CSV's column widened to text reads its row again). The
   // frame's `columns` is a new array at every publish, so it's compared by

@@ -11,6 +11,8 @@ struct Heard {
     pieces: Vec<(String, u32, Vec<String>, Vec<String>)>,
     shares: Vec<f64>,
     ended: Option<&'static str>,
+    start: Start,
+    totals: Option<Totals>,
 }
 
 impl Heard {
@@ -20,6 +22,10 @@ impl Heard {
 }
 
 fn read(workbook: Vec<u8>, sheet: Option<&str>, piece: usize) -> Heard {
+    read_as(workbook, sheet, piece, &How::default())
+}
+
+fn read_as(workbook: Vec<u8>, sheet: Option<&str>, piece: usize, how: &How) -> Heard {
     let mut book = Book::open(workbook).unwrap();
     let sheets = book.sheets();
     let name = sheet.map_or_else(
@@ -27,11 +33,16 @@ fn read(workbook: Vec<u8>, sheet: Option<&str>, piece: usize) -> Heard {
         str::to_owned,
     );
     let mut heard = Heard::default();
-    let ended = book.read(&name, piece, |said| match said {
+    let ended = book.read_as(&name, piece, how, |said| match said {
         Said::Start(start) => {
             assert!(heard.names.is_empty(), "one start");
             heard.header = start.header;
             heard.names.clone_from(&start.names);
+            heard.start = start.clone();
+        }
+        Said::End(totals) => {
+            assert!(heard.totals.is_none(), "one end");
+            heard.totals = Some(totals.clone());
         }
         Said::Piece(piece) => {
             // A text's own line ends make its line longer than these.
@@ -297,4 +308,381 @@ fn a_sheet_of_one_row_of_values_keeps_it() {
     let rows = r#"<row r="1"><c r="A1" t="str"><v>Totals</v></c></row><row r="2"><c r="A2"><v>120</v></c><c r="B2"><v>340</v></c></row>"#;
     let heard = read(sheet_of(rows, END), None, PIECE);
     assert_eq!(heard.csv(), ",\"Totals\"\n,120,340\n");
+}
+
+fn totals(name: &str) -> (Start, Totals) {
+    let heard = whole(name);
+    (heard.start, heard.totals.expect("read to its end"))
+}
+
+fn kinds(totals: &Totals, names: &[String], column: &str) -> Vec<(char, u32)> {
+    let field = names.iter().position(|name| name == column).unwrap();
+    let mut kinds = totals.columns[field].kinds.clone();
+    kinds.sort_unstable();
+    kinds
+}
+
+fn samples(totals: &Totals, names: &[String], column: &str, kind: char) -> Vec<(String, String)> {
+    let field = names.iter().position(|name| name == column).unwrap();
+    let all = totals.columns[field].samples.iter();
+    all.filter(|sample| sample.kind == kind)
+        .map(|sample| (sample.text.clone(), sample.cell.clone()))
+        .collect()
+}
+
+#[test]
+fn the_rows_above_the_header_are_counted_and_the_first_quoted() {
+    let (start, totals) = totals("title.xlsx");
+    assert_eq!(start.header, Some(4));
+    assert_eq!(start.above, 2);
+    assert_eq!(start.first_above, "Regional sales report");
+    let heads: Vec<(u32, &str)> = start.heads.iter().map(|(n, t)| (*n, &**t)).collect();
+    assert_eq!(
+        heads[..4],
+        [
+            (1, "Regional sales report"),
+            (2, "Generated, 2026-12-01"),
+            (4, "region, account, amount"),
+            (5, "North, Ada Finch, 120.5"),
+        ]
+    );
+    assert_eq!((totals.last, totals.blank), (8, 0));
+    // A plain sheet has none above, and nothing to say of them.
+    let (start, _) = self::totals("types.xlsx");
+    assert_eq!((start.above, &*start.first_above), (0, ""));
+    // A row's head is its first four cells, said to go on.
+    assert_eq!(
+        start.heads[0],
+        (1, "id, customer, zip_text, zip_number…".into())
+    );
+}
+
+#[test]
+fn blank_rows_inside_the_sheet_are_counted() {
+    let (_, totals) = totals("blank-row.xlsx");
+    assert_eq!((totals.last, totals.blank), (10, 4));
+    // Those above the header aren't the table's.
+    let (_, totals) = self::totals("offset.xlsx");
+    assert_eq!((totals.last, totals.blank), (6, 0));
+    // With no header, none before the first row.
+    let heard = read(
+        sheet_of(
+            r#"<row r="3"><c r="A3"><v>1</v></c></row><row r="6"><c r="A6"><v>2</v></c></row>"#,
+            END,
+        ),
+        None,
+        PIECE,
+    );
+    let totals = heard.totals.unwrap();
+    assert_eq!((heard.header, totals.last, totals.blank), (None, 6, 2));
+}
+
+#[test]
+fn each_columns_cells_are_counted_by_kind_with_the_first_of_each() {
+    let (start, totals) = totals("mixed.xlsx");
+    let names = &start.names;
+    assert_eq!(
+        kinds(&totals, names, "amount"),
+        [('i', 500), ('n', 1499), ('t', 1)]
+    );
+    assert_eq!(
+        samples(&totals, names, "amount", 't'),
+        [("n/a".into(), "A1501".into())]
+    );
+    assert_eq!(kinds(&totals, names, "due"), [('d', 1999), ('t', 1)]);
+    assert_eq!(
+        samples(&totals, names, "due", 't'),
+        [("TBD".into(), "B1502".into())]
+    );
+    assert_eq!(samples(&totals, names, "due", 'd').len(), SAMPLES);
+    let (start, totals) = self::totals("errors.xlsx");
+    assert_eq!(kinds(&totals, &start.names, "amount"), [('e', 1), ('i', 6)]);
+    assert_eq!(
+        samples(&totals, &start.names, "amount", 'e'),
+        [("#N/A".into(), "B3".into())]
+    );
+    assert_eq!(
+        samples(&totals, &start.names, "errors", 'e'),
+        [
+            ("#N/A".into(), "A2".into()),
+            ("#DIV/0!".into(), "A3".into()),
+            ("#VALUE!".into(), "A4".into())
+        ]
+    );
+    let (start, totals) = self::totals("types.xlsx");
+    assert_eq!(
+        samples(&totals, &start.names, "zip_number", 'z')[0],
+        ("00501".into(), "D2".into())
+    );
+}
+
+#[test]
+fn what_the_workbook_hides_merges_and_saved_with_no_result() {
+    let (_, totals) = totals("hidden.xlsx");
+    assert!(totals.scanned);
+    assert_eq!(totals.hidden_rows, 2);
+    assert_eq!(totals.hidden_columns, ["cost"]);
+    let (start, totals) = self::totals("merged.xlsx");
+    let merged: Vec<(&str, u32)> = start
+        .names
+        .iter()
+        .zip(&totals.columns)
+        .map(|(name, column)| (&**name, column.merged))
+        .collect();
+    // The blocks in and above the header's row aren't the table's.
+    assert_eq!(merged[0], ("region", 1));
+    assert!(merged[1..].iter().all(|(_, merged)| *merged == 0));
+    let (start, totals) = self::totals("no-result.xlsx");
+    let none: Vec<(&str, u32)> = start
+        .names
+        .iter()
+        .zip(&totals.columns)
+        .map(|(name, column)| (&**name, column.uncomputed))
+        .collect();
+    assert_eq!(
+        none,
+        [("a", 0), ("b", 0), ("sum", 5), ("zero", 0), ("some", 1)]
+    );
+    let (_, plain) = self::totals("types.xlsx");
+    assert!(plain.scanned);
+    assert_eq!((plain.hidden_rows, plain.hidden_columns.len()), (0, 0));
+}
+
+#[test]
+fn a_sheet_that_ends_early_says_nothing_of_its_whole() {
+    let heard = read(
+        sheet_of(
+            r#"<row r="1"><c r="A1"><v>1</v></c></row><row r="1"><c r="A1"><v>2</v></c></row>"#,
+            END,
+        ),
+        None,
+        PIECE,
+    );
+    assert_eq!(heard.ended, Some(DAMAGED));
+    assert_eq!(heard.totals, None);
+}
+
+fn header(header: Header) -> How {
+    How {
+        header,
+        columns: Vec::new(),
+    }
+}
+
+#[test]
+fn the_row_asked_names_the_columns() {
+    let heard = read_as(bytes("title.xlsx"), None, PIECE, &header(Header::Row(5)));
+    assert_eq!(heard.ended, None);
+    assert_eq!(heard.header, Some(5));
+    assert_eq!(heard.names, ["North", "Ada Finch", "120.5"]);
+    assert_eq!(heard.start.above, 3);
+    assert_eq!(heard.start.first_above, "Regional sales report");
+    assert_eq!(heard.start.heads.len(), 7);
+    assert_eq!(heard.pieces[0].1, 3);
+    assert_eq!(
+        heard.csv(),
+        ",\"South\",\"Bo Marsh\",80\n,\"West\",\"Cy Vale\",42.25\n,\"Total\",,242.75\n"
+    );
+    // The row the rule finds, asked for, reads the same.
+    let asked = read_as(bytes("title.xlsx"), None, PIECE, &header(Header::Row(4)));
+    let found = whole("title.xlsx");
+    assert_eq!(
+        (asked.csv(), asked.names, asked.start),
+        (found.csv(), found.names, found.start)
+    );
+}
+
+#[test]
+fn a_row_with_nothing_in_it_or_past_the_last_names_none() {
+    for row in [3, 9, 0, 1_048_577] {
+        let heard = read_as(bytes("title.xlsx"), None, PIECE, &header(Header::Row(row)));
+        assert_eq!(heard.ended, Some(NO_HEADER), "row {row}");
+        assert!(
+            heard.names.is_empty() && heard.pieces.is_empty(),
+            "row {row}"
+        );
+    }
+    // A row of empty texts alone holds nothing.
+    let empty = sheet_of(
+        r#"<row r="1"><c r="A1" t="str"><v></v></c></row><row r="2"><c r="A2"><v>1</v></c></row>"#,
+        END,
+    );
+    assert_eq!(
+        read_as(empty, None, PIECE, &header(Header::Row(1))).ended,
+        Some(NO_HEADER)
+    );
+}
+
+/// A header far down: the rows above it are passed, never held, and the
+/// first of them still said.
+#[test]
+fn a_header_row_past_the_first_piece_is_reached() {
+    let mut rows = String::new();
+    for y in 1..=400 {
+        rows.push_str(&format!(r#"<row r="{y}"><c r="A{y}" t="str"><v>line {y}</v></c><c r="B{y}"><v>{y}</v></c></row>"#));
+    }
+    let heard = read_as(sheet_of(&rows, END), None, 64, &header(Header::Row(300)));
+    assert_eq!(heard.ended, None);
+    assert_eq!(heard.names, ["line 300", "300"]);
+    assert_eq!(
+        (heard.start.above, &*heard.start.first_above),
+        (299, "line 1, 1")
+    );
+    assert_eq!(heard.start.heads.len(), AHEAD);
+    assert_eq!(heard.pieces.iter().map(|piece| piece.1).sum::<u32>(), 100);
+    assert_eq!(heard.totals.unwrap().last, 400);
+}
+
+#[test]
+fn with_no_header_every_row_is_data() {
+    let heard = read_as(bytes("title.xlsx"), None, PIECE, &header(Header::None));
+    assert_eq!(heard.header, None);
+    assert_eq!(heard.names, ["column0", "column1", "column2"]);
+    assert_eq!(heard.start.above, 0);
+    assert_eq!(heard.pieces[0].1, 7);
+    // The blank row under the title is inside the table now.
+    assert_eq!(heard.totals.unwrap().blank, 1);
+}
+
+fn column(name: &str, read: As) -> How {
+    How {
+        header: Header::Found,
+        columns: vec![(name.into(), read)],
+    }
+}
+
+#[test]
+fn a_column_read_as_numbers_or_dates_leaves_its_strays_out() {
+    let field = |heard: &Heard, name: &str| heard.names.iter().position(|n| n == name).unwrap();
+    let kinds_written = |heard: &Heard, name: &str| {
+        let at = field(heard, name);
+        let mut all: Vec<char> = heard
+            .pieces
+            .iter()
+            .flat_map(|piece| piece.2[at].chars())
+            .collect();
+        all.sort_unstable();
+        all.dedup();
+        all
+    };
+    let line = |heard: &Heard, row: usize| heard.csv().lines().nth(row - 2).unwrap().to_owned();
+    let found = whole("mixed.xlsx");
+    assert!(line(&found, 1501).starts_with(",\"n/a\","));
+    let numbers = read_as(
+        bytes("mixed.xlsx"),
+        None,
+        PIECE,
+        &column("amount", As::Numbers),
+    );
+    assert_eq!(kinds_written(&numbers, "amount"), ['i', 'n']);
+    assert!(
+        line(&numbers, 1501).starts_with(",,"),
+        "{}",
+        line(&numbers, 1501)
+    );
+    assert_eq!(line(&numbers, 1500), line(&found, 1500));
+    // Counted as what it is, read as whatever.
+    let totals = numbers.totals.as_ref().unwrap();
+    assert_eq!(
+        kinds(totals, &numbers.names, "amount"),
+        [('i', 500), ('n', 1499), ('t', 1)]
+    );
+    let dates = read_as(bytes("mixed.xlsx"), None, PIECE, &column("due", As::Dates));
+    assert_eq!(kinds_written(&dates, "due"), ['d']);
+    assert!(!line(&dates, 1502).contains("TBD"));
+    // A date-time is a date's kin, and a number is no date.
+    let seen = read_as(bytes("mixed.xlsx"), None, PIECE, &column("seen", As::Dates));
+    assert_eq!(kinds_written(&seen, "seen"), ['d', 's']);
+    let none = read_as(
+        bytes("mixed.xlsx"),
+        None,
+        PIECE,
+        &column("amount", As::Dates),
+    );
+    assert_eq!(kinds_written(&none, "amount"), []);
+    // An error stays the row's own, empty in its column.
+    let errors = read_as(
+        bytes("errors.xlsx"),
+        None,
+        PIECE,
+        &column("amount", As::Numbers),
+    );
+    assert_eq!(errors.csv(), whole("errors.xlsx").csv());
+}
+
+#[test]
+fn a_column_read_as_text_keeps_every_value_as_written() {
+    let text = read_as(bytes("types.xlsx"), None, PIECE, &column("id", As::Text));
+    assert_eq!(text.pieces[0].2[0], "t");
+    assert!(text.csv().starts_with(",\"1\",\"Ada Finch\""));
+    // Digits shown with zeros are a number read as numbers.
+    let zip = read_as(
+        bytes("types.xlsx"),
+        None,
+        PIECE,
+        &column("zip_number", As::Numbers),
+    );
+    assert_eq!(zip.pieces[0].2[3], "i");
+    assert!(zip.csv().starts_with(",1,\"Ada Finch\",\"00501\",501,"));
+    // One whose format puts marks among its digits is the number it holds,
+    // never read back from what is shown.
+    let shown = sheet_of(
+        r#"<row r="1"><c r="A1" t="str"><v>ssn</v></c></row><row r="2"><c r="A2" s="3"><v>12345678</v></c></row>"#,
+        END,
+    );
+    let found = read(shown.clone(), None, PIECE);
+    assert_eq!(found.csv(), ",012-34-5678\n");
+    let ssn = read_as(shown, None, PIECE, &column("ssn", As::Numbers));
+    assert_eq!(
+        (ssn.csv(), &*ssn.pieces[0].2[0]),
+        (",12345678\n".to_owned(), "i")
+    );
+    // An error in it is put back by the app, from the row's own.
+    let errors = read_as(
+        bytes("errors.xlsx"),
+        None,
+        PIECE,
+        &column("amount", As::Text),
+    );
+    assert!(
+        errors.csv().contains("\"|0=#DIV/0!|1=#N/A\",\n"),
+        "{}",
+        errors.csv()
+    );
+    let at = errors.pieces[0].2[1].clone();
+    assert!(
+        at.contains('t') && at.contains('e') && !at.contains('i'),
+        "{at}"
+    );
+    // A name no column has changes nothing.
+    let other = read_as(
+        bytes("types.xlsx"),
+        None,
+        PIECE,
+        &column("nothing", As::Text),
+    );
+    assert_eq!(other.csv(), whole("types.xlsx").csv());
+}
+
+/// A column found after the first rows is read as asked too.
+#[test]
+fn a_late_column_is_read_as_asked_by_its_name() {
+    let late = read_as(
+        bytes("turns.xlsx"),
+        None,
+        256,
+        &column("column10", As::Text),
+    );
+    let found: Vec<&String> = late.pieces.iter().flat_map(|piece| &piece.3).collect();
+    assert_eq!(found, ["column10"]);
+    assert!(late.csv().contains(",\"7\"\n"), "its value as text");
+}
+
+/// A hidden row that names the columns isn't one of the table's rows.
+#[test]
+fn a_hidden_header_row_is_not_a_hidden_row_shown() {
+    let rows = r#"<row r="1" hidden="1"><c r="A1" t="str"><v>id</v></c></row><row r="2"><c r="A2"><v>1</v></c></row><row r="3" hidden="1"><c r="A3"><v>2</v></c></row>"#;
+    let heard = read(sheet_of(rows, END), None, PIECE);
+    assert_eq!(heard.header, Some(1));
+    assert_eq!(heard.totals.unwrap().hidden_rows, 1);
 }

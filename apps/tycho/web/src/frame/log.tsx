@@ -157,20 +157,35 @@ function Entry({ entry, current, undo }: { entry: LogEntry; current: boolean; un
         </div>
       ))}
       {entry.said.map((said) => (
-        <div key={`${said.action} ${said.column}`} data-said={said.action} className="mt-1.5 flex flex-col items-start gap-2 rounded-md border border-border-strong bg-background px-2.5 py-2 text-xs leading-[17px] text-pretty [overflow-wrap:anywhere] text-foreground">
+        <div key={`${said.action} ${said.column} ${said.text}`} data-said={said.action || 'said'} className="mt-1.5 flex flex-col items-start gap-2 rounded-md border border-border-strong bg-background px-2.5 py-2 text-xs leading-[17px] text-pretty [overflow-wrap:anywhere] text-foreground">
+          {/* A sheet's line may be of no one column, or follow its column's
+              name with a colon. */}
           <span>
-            <span className="font-mono">{said.column}</span> {said.text}
+            {said.column && <span className="font-mono">{said.column}</span>}
+            {said.column && !said.text.startsWith(':') ? ' ' : ''}
+            {said.text}
           </span>
-          {/* The editor, the column added to "Read as numbers", or the
-              dates' field focused. */}
-          <button
-            type="button"
-            data-read={said.action}
-            onClick={(event) => openReadEditor(said.action === 'numbers' ? { add: { column: said.column, as: 'numbers' } } : { focus: 'dates' }, event.currentTarget)}
-            className="h-[26px] cursor-pointer rounded-md border border-border-strong px-2.5 text-[12.5px] whitespace-nowrap text-foreground select-none hover:bg-surface-raised"
-          >
-            {said.button}
-          </button>
+          {/* The editor, the column added to "Read as numbers" or "Read as
+              dates", or the dates' field or the header's row focused. */}
+          {said.button && (
+            <button
+              type="button"
+              data-read={said.action}
+              onClick={(event) =>
+                openReadEditor(
+                  said.action === 'numbers'
+                    ? { add: { column: said.column, as: 'numbers' } }
+                    : said.action === 'as-dates'
+                      ? { add: { column: said.column, as: 'dates' } }
+                      : { focus: said.action === 'header' ? 'header' : 'dates' },
+                  event.currentTarget,
+                )
+              }
+              className="h-[26px] cursor-pointer rounded-md border border-border-strong px-2.5 text-[12.5px] whitespace-nowrap text-foreground select-none hover:bg-surface-raised"
+            >
+              {said.button}
+            </button>
+          )}
         </div>
       ))}
       <div className="flex items-center gap-[5px] text-[10.5px] text-foreground-subtle">

@@ -26,7 +26,7 @@ just tycho data [--refresh]   # the sample, data/gcat.parquet, and its MANIFEST.
 just tycho drop-files [names] # the CSV fixture (fixtures/asteroids.csv) and the test files in data/drop/: ~64 GB in all, so pass names; needs `just observatory data --only asteroids` first, but for groupings.parquet (~9 GB, generated, 12.5 min)
 just tycho nested-files [names] # the nested test files in data/drop/ (about 0.6 GB, generated in seconds), and MANIFEST.json's entries for them and for fixtures-src/jsonl/
 just tycho xlsx-files         # the test workbooks in data/fixtures-src/xlsx/, and MANIFEST.json's entries for them
-just tycho xlsx-check         # how a workbook is read on native DuckDB: every test workbook read by Tycho's own reader, its rows made tables by the crate's statements, whole and in small pieces, against its cells by hand (data/xlsx-table.ts)
+just tycho xlsx-check         # how a workbook is read on native DuckDB: every test workbook read by Tycho's own reader, its rows made tables by the crate's statements, whole and in small pieces, against its cells by hand (data/xlsx-table.ts) and what its opening says that isn't as the workbook shows it (data/xlsx-expected.ts, `saidOf`)
 just tycho xlsx-full-files [names] # the large workbooks in data/drop/ (10, 50, strings), each with its rows as a CSV beside it: 1.4 GB, in half a minute
 just tycho jsonl-files [names]  # the large JSON Lines test files in data/drop/, the flat and long-text ones with a CSV of the same rows beside each (about 4.5 GB, in about a minute; text-4g only when named); needs the asteroid CSVs (`drop-files fixtures/asteroids.csv x6.csv`)
 just tycho values-check       # what the app does with the messy file's values, by the crate's SQL, against messy-expected.ts

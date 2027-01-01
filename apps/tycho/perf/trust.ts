@@ -69,7 +69,11 @@
 //   sample's row's words; a Parquet file and a CSV opened and worked with
 //   no request; and, the network back first, the line withdrawn while
 //   DuckDB is down and back once it locks; then, cut again, Restart's words
-//   before a restart that fails at the extension and closes the file.
+//   before a restart that fails at the extension and closes the file. And
+//   XLSX support, fetched apart: its line and its size before it is in, its
+//   press, the line gone and the offline line whole after, a workbook opened
+//   past the cut; and on a fresh load cut before it was ever fetched, a
+//   workbook refused in words that say why, with "Try again".
 // - `load`: the network cut before the engine loads (its failure, Retry);
 //   cut right after the first frame (the failed state's words and Retry
 //   before React, its press loading React's chunk and the engine); the
@@ -103,6 +107,7 @@ import { panel } from './panels.ts';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const WEB = join(HERE, '../web');
 const SAMPLE = join(HERE, '../data/gcat.parquet');
+const WORKBOOK = join(HERE, '../data/fixtures-src/xlsx/types.xlsx');
 const args = process.argv.slice(2);
 const flag = (name: string) => {
   const at = args.indexOf(`--${name}`);
@@ -157,7 +162,11 @@ const WORDS = {
   limits: rustConst(TRUST_RS, 'LIMITS'),
   sent: rustConst(TRUST_RS, 'SENT'),
   sentRemote: (host: string) => rustFnLiterals(TRUST_RS, 'sent_remote')[0]!.replace('{host}', host),
-  offline: rustConst(TRUST_RS, 'OFFLINE'),
+  // Until a workbook is opened or the section's press loads what reads
+  // one, the line is of the other formats; `offlineAll` once it is in.
+  offline: rustConst(TRUST_RS, 'OFFLINE_BUT_XLSX'),
+  offlineAll: rustConst(TRUST_RS, 'OFFLINE'),
+  unfetched: rustConst(readFileSync(join(HERE, '../crate/src/xlsx.rs'), 'utf8'), 'UNFETCHED'),
   foot: rustConst(TRUST_RS, 'FOOT'),
   footRemote: rustConst(TRUST_RS, 'FOOT_REMOTE'),
   webkit: rustConst(TRUST_RS, 'WEBKIT'),
@@ -355,6 +364,7 @@ interface TrustView {
   sent: TrustRow;
   kept: (TrustRow & { file: string | null; remove: string | null })[];
   offline: string | null;
+  xlsx: { state: string; text: string; button: string | null } | null;
   foot: string | null;
   remoteNote: string | null;
   webkit: string | null;
@@ -369,6 +379,7 @@ interface Frame {
   message: { text: string; error: boolean } | null;
   /** The bar's or the first box's answer to a line. */
   answer: { kind: string; text: string } | null;
+  notice: { text: string } | null;
   trust: TrustView;
 }
 interface Logged {
@@ -515,6 +526,24 @@ async function dropFile(page: Page, file: string): Promise<void> {
     (node as HTMLInputElement).remove();
   }, input);
   await until(`${fileName} open`, () => view(page), (v) => v?.source.name === fileName, TIMEOUT);
+}
+/** Drops `file` with no wait for it to open. */
+async function dropWorkbook(page: Page, file: string): Promise<void> {
+  const input = await page.evaluateHandle(() => {
+    const node = document.createElement('input');
+    node.type = 'file';
+    node.hidden = true;
+    document.body.append(node);
+    return node;
+  });
+  await input.asElement()!.setInputFiles(file);
+  await page.evaluate((node) => {
+    const transfer = new DataTransfer();
+    transfer.items.add((node as HTMLInputElement).files![0]!);
+    for (const type of ['dragenter', 'dragover', 'drop'])
+      document.querySelector('#table-slot canvas')!.dispatchEvent(new DragEvent(type, { dataTransfer: transfer, bubbles: true, cancelable: true, clientX: 720, clientY: 450 }));
+    (node as HTMLInputElement).remove();
+  }, input);
 }
 const kept = (page: Page) =>
   page.evaluate(() => {
@@ -1535,6 +1564,20 @@ async function offline(browser: string): Promise<void> {
       const said = frames.filter((f) => f.news?.text === WORDS.offline);
       check(browser, 'said again as it comes back', said.length > 0, `news: ${[...new Set(frames.map((f) => f.news?.text ?? '-'))].join(' | ')}`);
     });
+    await step(run, 'XLSX support: its line, and its press', async () => {
+      await openSection(page);
+      const line = page.locator('[data-trust-xlsx]');
+      const said = norm(await line.innerText());
+      check(browser, "it isn't loaded, said with its size", (await line.getAttribute('data-trust-xlsx')) === 'none' && /^XLSX support isn't loaded yet\. Load it \(\d+ KiB\)$/.test(said), said);
+      check(browser, 'the offline line is of the other formats until then', norm(await page.locator('[data-trust-offline]').innerText()) === WORDS.offline);
+      const before = gate.log.filter((r) => /tycho_xlsx_bg/.test(r.path)).length;
+      await page.click('[data-trust-xlsx-load]');
+      await until('XLSX support in', () => frame(page), (f) => f?.trust.xlsx === null && f.trust.offline === WORDS.offlineAll, TIMEOUT);
+      const fetchedNow = gate.log.filter((r) => /tycho_xlsx_bg/.test(r.path)).length;
+      check(browser, 'its press fetched what reads one, once, and the line is gone', before === 0 && fetchedNow === 1 && (await line.count()) === 0, `${before} before, ${fetchedNow} after`);
+      const counted = (await frame(page))?.trust.fetched.value ?? '';
+      check(browser, 'the live region says the line as it comes to hold for every file', (await page.locator('[data-trust-news]').textContent()) === WORDS.offlineAll, `${await page.locator('[data-trust-news]').textContent()} · ${counted}`);
+    });
     await step(run, 'the network cut: the lines', async () => {
       // While cut, the gate refuses a request before it's logged: count
       // what it refused too, and what the browser started.
@@ -1545,7 +1588,10 @@ async function offline(browser: string): Promise<void> {
       await openSection(page);
       const now = await frame(page);
       if (!now?.trust.offline) throw new Error(`no offline line: engine ${now?.engine.state} "${now?.engine.text}", file ${now?.file?.name}`);
-      check(browser, "the section's offline line", norm((await page.locator('[data-trust-offline]').innerText()) ?? '') === WORDS.offline);
+      check(browser, "the section's offline line", norm((await page.locator('[data-trust-offline]').innerText()) ?? '') === WORDS.offlineAll);
+      // A workbook, what reads it fetched before the cut.
+      await dropFile(page, WORKBOOK);
+      check(browser, 'a workbook opens with no network once its support is in', (await view(page))?.source.kind === 'xlsx', JSON.stringify((await view(page))?.source));
       await page.goto('about:blank').catch(() => {});
       const asked = [...gate.refused.slice(refusedBefore), ...run.requests.slice(startedBefore).filter((r) => r.url.startsWith(APP) && !r.url.endsWith('about:blank')).map((r) => r.url)];
       check(browser, 'nothing asked since the cut', gate.log.length === reached && asked.length === 0, asked.join(', '));
@@ -1595,8 +1641,36 @@ async function offline(browser: string): Promise<void> {
     consoleClean(run, [REFUSAL, /duckdb-ext|extension|parquet|Failed to fetch|NetworkError|network/i]);
   } finally {
     restore();
-    gate.upstream = { host: 'localhost', port: PORT };
     await run.close();
+  }
+  // A profile of its own, which never fetched what reads a workbook: the
+  // first one's keeps it, as a returning visitor's does.
+  const fresh = await open(browser, { disk: true });
+  try {
+    await step(fresh, 'a workbook, its support never fetched, with no network', async () => {
+      const { page } = fresh;
+      await load(page);
+      const csv = join(mkdtempSync(join(tmpdir(), 'tycho-trust-')), 'orders.csv');
+      writeFileSync(csv, 'id,amount\n1,2\n');
+      await dropFile(page, csv);
+      cut();
+      // Refused in words that say why, the open file as it was, and the
+      // section offering to try again.
+      // A workbook, what reads it never fetched: refused in words that say
+      // why, the open file as it was, and the section offering to try again.
+      await dropWorkbook(page, WORKBOOK);
+      const refusal = await until("the workbook's refusal", () => frame(page), (f) => f?.notice?.text === WORDS.unfetched, TIMEOUT).catch(() => frame(page));
+      check(browser, 'a workbook dropped with its support never fetched says so', refusal?.notice?.text === WORDS.unfetched && (await view(page))?.source.name === 'orders.csv', `${refusal?.notice?.text} · ${(await view(page))?.source.name}`);
+      await openSection(page);
+      const failed = norm(await page.locator('[data-trust-xlsx]').innerText());
+      check(browser, "the section says it couldn't be loaded, with Try again", failed === "XLSX support couldn't be loaded. Try again" && norm(await page.locator('[data-trust-offline]').innerText()) === WORDS.offline, failed);
+    });
+    restore();
+    consoleClean(fresh, [REFUSAL, /tycho_xlsx|book-|Failed to fetch|Failed to load|NetworkError|network|dynamically imported/i]);
+  } finally {
+    restore();
+    gate.upstream = { host: 'localhost', port: PORT };
+    await fresh.close();
   }
 }
 

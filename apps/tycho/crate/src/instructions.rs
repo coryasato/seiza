@@ -79,8 +79,14 @@ pub enum Type {
     SpreadValues,
     /// `read`'s columns, each with what it's read as.
     ReadColumns,
-    /// What one of `read`'s columns is read as: `text`, `numbers`, `found`.
+    /// What one of `read`'s columns is read as: `text`, `numbers`, `dates`,
+    /// `found`.
     ReadAs,
+    /// The row of a workbook's sheet that names its columns, from 1, or
+    /// `none`.
+    HeaderRow,
+    /// The name of a sheet of the open workbook.
+    Sheet,
     /// `read`'s dates: `day first`, `month first`, `year first`.
     Dates,
     /// `read`'s numbers: `decimal comma`, `decimal point`, `as found`.
@@ -238,6 +244,8 @@ pub const READ: &[Part] = &[
     Part::may("numbers", Type::Numbers),
     Part::may("delimiter", Type::Delimiter),
     Part::may("first_row", Type::FirstRow),
+    Part::may("header", Type::HeaderRow),
+    Part::may("sheet", Type::Sheet),
 ];
 /// One of `read`'s columns' parts.
 pub const READ_COLUMN: &[Part] = &[
@@ -385,11 +393,12 @@ pub fn verbs() -> Vec<Verb> {
         },
         Verb {
             name: "read",
-            does: "for a CSV alone, how it's read, when a column came out wrong (a ZIP code read as a number, dates read month first).",
+            does: "for a CSV, how it's read, when a column came out wrong (a ZIP code read as a number, dates read month first). For an XLSX workbook: a column as text, numbers, dates, or found (as numbers or as dates empties its other cells), the sheet's row that names the columns (\"header\": a row's number from 1, or \"none\"), or another sheet by its name (\"sheet\", sent alone); dates, numbers, delimiter, and first_row are a CSV's.",
             forms: vec![Form::Words(&["as found"]), Form::Parts(READ.to_vec())],
             alone: Alone::Yes,
             examples: &[
                 r#"{"read": {"columns": [{"column": "order_id", "as": "text"}]}}   {"read": {"dates": "day first"}}   {"read": "as found"}"#,
+                r#"{"read": {"columns": [{"column": "due", "as": "dates"}]}}   {"read": {"header": 4}}   {"read": {"sheet": "March"}}"#,
             ],
         },
     ]);
@@ -682,6 +691,10 @@ fn type_schema(ty: Type) -> Value {
             json!({ "type": "array", "minItems": 1, "items": object(READ_COLUMN) })
         }
         Type::ReadAs => words(column_as().into_iter().map(str::to_owned)),
+        Type::HeaderRow => json!({
+            "anyOf": [{ "type": "integer", "minimum": 1 }, { "const": "none" }],
+        }),
+        Type::Sheet => json!({ "type": "string", "minLength": 1 }),
         Type::Dates => words(
             DateOrder::ALL
                 .iter()

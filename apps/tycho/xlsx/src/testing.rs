@@ -74,11 +74,12 @@ pub fn zipped_as(main: &str, kind: Option<&str>, rows: &str, after: &str) -> Vec
             "xl/worksheets/sheet1.xml",
             &format!(r#"<worksheet xmlns="{MAIN}"><sheetData>{rows}{after}"#),
         ),
-        // Style 1 is Japanese Excel's own date (`yyyy年m月d日`), 2 its time.
+        // Style 1 is Japanese Excel's own date (`yyyy年m月d日`), 2 its time, 3 digits
+        // with marks among them (`000-00-0000`).
         (
             "xl/styles.xml",
             &format!(
-                r#"<styleSheet xmlns="{MAIN}"><cellXfs count="3"><xf numFmtId="0"/><xf numFmtId="31" applyNumberFormat="1"/><xf numFmtId="32" applyNumberFormat="1"/></cellXfs></styleSheet>"#
+                r#"<styleSheet xmlns="{MAIN}"><numFmts count="1"><numFmt numFmtId="164" formatCode="000\-00\-0000"/></numFmts><cellXfs count="4"><xf numFmtId="0"/><xf numFmtId="31" applyNumberFormat="1"/><xf numFmtId="32" applyNumberFormat="1"/><xf numFmtId="164" applyNumberFormat="1"/></cellXfs></styleSheet>"#
             ),
         ),
         (

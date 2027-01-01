@@ -13,12 +13,21 @@
 //! - **A row with nothing in it is left out,** whether the sheet has it or
 //!   not. A row out of its place ends the sheet there: no program writes
 //!   one, and where its cells belong isn't known.
+//! - **How it is read is the visitor's where they said** ([`How`]): the row
+//!   that names the columns, or none, and a column as text, numbers, or
+//!   dates. A column read as numbers or as dates has no other cell written:
+//!   a stray is left out here, and counted as what it is.
+//! - **What the whole sheet comes to is said at its end** ([`Totals`]), and
+//!   only of a sheet read to its end: each column's cells by kind with the
+//!   first few of each, the blank rows left out, and what a pass of the
+//!   sheet's XML finds that no cell says ([`crate::scan`]).
 
 use calamine::XlsxCellReader;
 
 use crate::book::{Book, Bytes};
 use crate::cells::{Shown, Value, shown, value};
 use crate::header::{self, Names, Row};
+use crate::scan;
 
 /// How much CSV a piece holds before it is handed over, at a row's end.
 pub const PIECE: usize = 1 << 20;
@@ -27,14 +36,96 @@ pub const PIECE: usize = 1 << 20;
 /// the header's rule asks ([`header::find`]).
 const AHEAD: usize = header::LOOKED as usize + header::UNDER;
 
+/// Which row names the columns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Header {
+    /// By the rule ([`header::find`]).
+    #[default]
+    Found,
+    /// The sheet's row of this number, from 1.
+    Row(u32),
+    /// None: every row is data.
+    None,
+}
+
+/// What a column's cells are read as, whatever each is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum As {
+    Text,
+    Numbers,
+    Dates,
+}
+
+/// How a sheet is read where the visitor said.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct How {
+    pub header: Header,
+    /// Columns by their names, as [`Start::names`] gave them.
+    pub columns: Vec<(String, As)>,
+}
+
 /// What the sheet is before its rows.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Start {
     /// The sheet's row, from 1, that names the columns; none has none.
     pub header: Option<u32>,
     /// The columns, in the sheet's order.
     pub names: Vec<String>,
+    /// How many rows above the header hold something, which aren't shown.
+    pub above: u32,
+    /// The first of them, as its first cells read.
+    pub first_above: String,
+    /// The sheet's first rows that hold something, each with its number
+    /// from 1 and its first cells' text: what a row would name the columns.
+    pub heads: Vec<(u32, String)>,
 }
+
+/// The first cells of a kind a column holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sample {
+    pub kind: char,
+    pub text: String,
+    /// The sheet's own address of it: `F8`.
+    pub cell: String,
+}
+
+/// What a column's cells came to, whatever they were read as.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ColumnTotals {
+    /// How many cells of each kind (`Value::letter`).
+    pub kinds: Vec<(char, u32)>,
+    /// The first [`SAMPLES`] of each kind.
+    pub samples: Vec<Sample>,
+    /// Merged blocks that start in it.
+    pub merged: u32,
+    /// Formulas saved with no result.
+    pub uncomputed: u32,
+}
+
+/// What a sheet read to its end came to.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Totals {
+    /// The sheet's number, from 1, of its last row with a value.
+    pub last: u32,
+    /// Rows with nothing in them between rows that hold something, left
+    /// out.
+    pub blank: u32,
+    /// By field, as the pieces' kinds are.
+    pub columns: Vec<ColumnTotals>,
+    /// Whether the sheet's XML was read for what follows.
+    pub scanned: bool,
+    /// Rows hidden in the workbook that hold a value, shown.
+    pub hidden_rows: u32,
+    /// The names of the columns hidden in the workbook, shown.
+    pub hidden_columns: Vec<String>,
+}
+
+/// How many cells of each kind a column keeps as its samples.
+pub const SAMPLES: usize = 3;
+/// The most characters of a cell a sample, a head, or a line above keeps.
+const KEPT: usize = 40;
+/// How many of a row's cells its head has.
+const HEAD: usize = 4;
 
 /// Some of the sheet's rows, as CSV.
 #[derive(Debug, PartialEq)]
@@ -57,6 +148,8 @@ pub struct Piece<'a> {
 pub enum Said<'a> {
     Start(&'a Start),
     Piece(Piece<'a>),
+    /// The sheet is read to its end: what it came to.
+    End(&'a Totals),
 }
 
 /// The sheet's cells as rows, each with its number from 0; a row with
@@ -76,6 +169,34 @@ struct Rows<'a> {
 
 /// Why a sheet's read ends before its end, for the app's words.
 pub const DAMAGED: &str = "damaged";
+/// The row asked to name the columns holds nothing, or is past the last.
+pub const NO_HEADER: &str = "no-header";
+
+/// `value`'s text, cut.
+fn kept(value: &Value) -> String {
+    let mut text = String::new();
+    value.write(&mut text);
+    match text.char_indices().nth(KEPT) {
+        Some((at, _)) => format!("{}…", &text[..at]),
+        None => text,
+    }
+}
+
+/// A row's first cells, as the editor says what a row holds.
+fn head(row: &Row) -> String {
+    let mut filled = row.iter().filter(|(_, value)| value.filled());
+    let mut said: Vec<String> = filled
+        .by_ref()
+        .take(HEAD)
+        .map(|(_, value)| kept(value))
+        .collect();
+    if filled.next().is_some()
+        && let Some(last) = said.last_mut()
+    {
+        last.push('…');
+    }
+    said.join(", ")
+}
 
 impl Rows<'_> {
     /// The next cell with a value.
@@ -136,6 +257,31 @@ struct Writer {
     line: Vec<Option<(usize, usize)>>,
     text: String,
     errors: String,
+    /// What the visitor reads a column as, by its name, and by its field.
+    asked: Vec<(String, As)>,
+    read_as: Vec<Option<As>>,
+    totals: Vec<ColumnTotals>,
+}
+
+/// What `value` is in a column read as `read`: itself, another value, or
+/// nothing where it is a stray.
+fn read_as(value: &Value, read: As) -> Option<std::borrow::Cow<'_, Value>> {
+    use std::borrow::Cow::{Borrowed, Owned};
+    match (read, value) {
+        (_, Value::Error(_)) => Some(Borrowed(value)),
+        (As::Text, Value::Text(_)) => Some(Borrowed(value)),
+        (As::Text, value) => {
+            let mut text = String::new();
+            value.write(&mut text);
+            Some(Owned(Value::Text(text)))
+        }
+        (As::Numbers, Value::Number(_)) => Some(Borrowed(value)),
+        // Digits its format shows with zeros in front are a number's: the
+        // number the cell holds, whatever the format puts among its digits.
+        (As::Numbers, Value::Zeros(_, n)) => Some(Owned(Value::Number(*n))),
+        (As::Dates, Value::Date(_) | Value::Stamp(_)) => Some(Borrowed(value)),
+        (As::Numbers | As::Dates, _) => None,
+    }
 }
 
 impl Writer {
@@ -147,10 +293,36 @@ impl Writer {
         }
         self.fields[at] = Some(self.kinds.len());
         self.kinds.push(String::new());
-        self.names.give(column, header)
+        self.totals.push(ColumnTotals::default());
+        let name = self.names.give(column, header);
+        let asked = self.asked.iter().find(|(asked, _)| *asked == name);
+        self.read_as.push(asked.map(|(_, read)| *read));
+        name
     }
 
-    fn write(&mut self, row: &Row) {
+    /// Counts `value`, the cell of row `number` (from 0) in column `column`,
+    /// as what it is.
+    fn count(&mut self, field: usize, number: u32, column: u32, value: &Value) {
+        let letter = value.letter();
+        let totals = &mut self.totals[field];
+        let at = match totals.kinds.iter().position(|(kind, _)| *kind == letter) {
+            Some(at) => at,
+            None => {
+                totals.kinds.push((letter, 0));
+                totals.kinds.len() - 1
+            }
+        };
+        totals.kinds[at].1 += 1;
+        if totals.kinds[at].1 as usize <= SAMPLES {
+            totals.samples.push(Sample {
+                kind: letter,
+                text: kept(value),
+                cell: format!("{}{}", scan::letters(column), number + 1),
+            });
+        }
+    }
+
+    fn write(&mut self, number: u32, row: &Row) {
         use std::fmt::Write as _;
 
         self.text.clear();
@@ -165,6 +337,15 @@ impl Writer {
                     self.kinds.len() - 1
                 }
             };
+            self.count(field, number, *column, value);
+            let value = match self.read_as[field] {
+                None => std::borrow::Cow::Borrowed(value),
+                Some(read) => match read_as(value, read) {
+                    Some(value) => value,
+                    None => continue,
+                },
+            };
+            let value = &*value;
             let letter = value.letter();
             if !self.kinds[field].contains(letter) {
                 self.kinds[field].push(letter);
@@ -243,16 +424,29 @@ fn weight(row: &Row) -> usize {
 }
 
 impl Book {
-    /// Reads the sheet `name` in pieces of about `piece` bytes, `out` handed
-    /// what it is, then each. An error is why it ends there ([`DAMAGED`]), the
-    /// rows before it handed over.
+    /// Reads the sheet `name` as its cells say ([`Book::read_as`]).
     pub fn read(
         &mut self,
         name: &str,
         piece: usize,
+        out: impl FnMut(Said<'_>),
+    ) -> Result<(), &'static str> {
+        self.read_as(name, piece, &How::default(), out)
+    }
+
+    /// Reads the sheet `name` in pieces of about `piece` bytes, `out` handed
+    /// what it is, then each, then what it came to. An error is why it ends
+    /// there ([`DAMAGED`]), the rows before it handed over, or why it isn't
+    /// read at all ([`NO_HEADER`]).
+    pub fn read_as(
+        &mut self,
+        name: &str,
+        piece: usize,
+        how: &How,
         mut out: impl FnMut(Said<'_>),
     ) -> Result<(), &'static str> {
         let share = self.share();
+        let bytes = self.bytes.clone();
         let is_1904 = self.book.has_1904_epoch();
         let cells = self
             .book
@@ -284,9 +478,30 @@ impl Book {
         let mut first: Vec<(u32, Row)> = Vec::new();
         let mut held = 0;
         let mut ended = None;
+        let mut start = Start::default();
+        // A row asked to name the columns: those above it are read past, a
+        // title's or not, and never held.
+        let asked = match how.header {
+            Header::Row(0) => return Err(NO_HEADER),
+            Header::Row(row) => Some(row - 1),
+            Header::Found | Header::None => None,
+        };
+        let above = |start: &mut Start, row: &Row| {
+            if start.above == 0 {
+                start.first_above = head(row);
+            }
+            start.above += 1;
+        };
         while ended.is_none() && (held < piece || first.len() < AHEAD) {
             match rows.row() {
                 Ok(Some((number, row))) => {
+                    if start.heads.len() < AHEAD && row.iter().any(|(_, value)| value.filled()) {
+                        start.heads.push((number + 1, head(&row)));
+                    }
+                    if asked.is_some_and(|asked| number < asked) {
+                        above(&mut start, &row);
+                        continue;
+                    }
                     held += weight(&row);
                     first.push((number, row));
                 }
@@ -294,12 +509,28 @@ impl Book {
                 Err(why) => ended = Some(Err(why)),
             }
         }
-        let header = header::find(&first);
+        let header = match how.header {
+            Header::Found => header::find(&first),
+            Header::None => None,
+            Header::Row(_) => {
+                let names = first.first().filter(|(number, row)| {
+                    Some(*number) == asked && row.iter().any(|(_, value)| value.filled())
+                });
+                if names.is_none() {
+                    return Err(ended.and_then(Result::err).unwrap_or(NO_HEADER));
+                }
+                Some(0)
+            }
+        };
         let (number, names) = match header {
             // The rows above it are a title's, and aren't the table's.
             Some(at) => {
-                let (number, row) = first.drain(..=at).next_back().unwrap_or_default();
-                (Some(number + 1), row)
+                let mut passed = first.drain(..=at);
+                let named = passed.next_back().unwrap_or_default();
+                for (_, row) in passed {
+                    above(&mut start, &row);
+                }
+                (Some(named.0 + 1), named.1)
             }
             None => (None, Row::new()),
         };
@@ -322,20 +553,32 @@ impl Book {
             line: Vec::new(),
             text: String::new(),
             errors: String::new(),
+            asked: how.columns.clone(),
+            read_as: Vec::new(),
+            totals: Vec::new(),
         };
-        let names = columns
+        start.names = columns
             .iter()
             .map(|column| {
                 let named = names.iter().find(|(at, _)| at == column);
                 writer.add(*column, named.map(|(_, value)| value))
             })
             .collect();
-        out(Said::Start(&Start {
-            header: number,
-            names,
-        }));
-        for (_, row) in &first {
-            writer.write(row);
+        start.header = number;
+        out(Said::Start(&start));
+        // The last row written, from 0, and the rows left out since the
+        // header's, or the first.
+        let mut last = number.map(|header| header - 1);
+        let mut blank = 0;
+        let mut write = |writer: &mut Writer, number: u32, row: &Row| {
+            if let Some(last) = last {
+                blank += number - last - 1;
+            }
+            last = Some(number);
+            writer.write(number, row);
+        };
+        for (number, row) in &first {
+            write(&mut writer, *number, row);
         }
         drop(first);
         writer.hand(share(), &mut out);
@@ -344,8 +587,8 @@ impl Book {
             Some(ended) => ended,
             None => loop {
                 match rows.row() {
-                    Ok(Some((_, row))) => {
-                        writer.write(&row);
+                    Ok(Some((number, row))) => {
+                        write(&mut writer, number, &row);
                         if writer.csv.len() >= piece {
                             writer.hand(share(), &mut out);
                         }
@@ -356,7 +599,61 @@ impl Book {
             },
         };
         writer.hand(share(), &mut out);
-        ended
+        ended?;
+        drop(rows);
+        let mut totals = Totals {
+            last: last.map_or(0, |last| last + 1),
+            blank,
+            columns: std::mem::take(&mut writer.totals),
+            ..Totals::default()
+        };
+        if let Some(found) = scan::scan(bytes.as_ref(), name) {
+            writer.scanned(&found, number.unwrap_or(0), &start.names, &mut totals);
+        }
+        out(Said::End(&totals));
+        Ok(())
+    }
+}
+
+impl Writer {
+    /// What the sheet's XML says of its rows under row `header` (from 1; 0
+    /// with none) and of its columns, `names` those the sheet started with,
+    /// into `totals`.
+    fn scanned(&self, found: &scan::Found, header: u32, names: &[String], totals: &mut Totals) {
+        let field = |column: u32| self.fields.get(column as usize).copied().flatten();
+        totals.scanned = true;
+        totals.hidden_rows = found
+            .hidden_rows
+            .iter()
+            .filter(|row| **row > header)
+            .count() as u32;
+        // A column found after the start has no name here: it is said by
+        // the app, which has them all.
+        totals.hidden_columns = (0..self.fields.len() as u32)
+            .filter(|column| {
+                found
+                    .hidden_columns
+                    .iter()
+                    .any(|(first, last)| (first..=last).contains(&column))
+            })
+            .filter_map(field)
+            .filter_map(|field| names.get(field).cloned())
+            .collect();
+        for (cells, merged) in [(&found.merged, true), (&found.uncomputed, false)] {
+            for (row, column) in cells {
+                let Some(column) = field(*column).filter(|_| *row > header) else {
+                    continue;
+                };
+                let Some(totals) = totals.columns.get_mut(column) else {
+                    continue;
+                };
+                if merged {
+                    totals.merged += 1;
+                } else {
+                    totals.uncomputed += 1;
+                }
+            }
+        }
     }
 }
 

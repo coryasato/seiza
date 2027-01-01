@@ -52,6 +52,32 @@ function sampleFacts(): Plugin {
 }
 
 /**
+ * `virtual:tycho-xlsx`: how large Tycho's reader of `.xlsx` is as it is
+ * served (`pkg/xlsx/`, built by `just tycho wasm`; brotli, as `just tycho
+ * build` prints it), for the Connections section's "Load it (195 KiB)": the
+ * build's own figure, never typed. 0 where the module isn't built yet.
+ */
+function xlsxFacts(): Plugin {
+  const id = 'virtual:tycho-xlsx';
+  const wasm = fileURLToPath(new URL('./pkg/xlsx/tycho_xlsx_bg.wasm', import.meta.url));
+  return {
+    name: 'tycho:xlsx',
+    resolveId: (source) => (source === id ? `\0${id}` : undefined),
+    load(resolved) {
+      if (resolved !== `\0${id}`) return;
+      this.addWatchFile(wasm);
+      let bytes = 0;
+      try {
+        bytes = brotli(readFileSync(wasm)).length;
+      } catch {
+        // Not built yet: no size is said.
+      }
+      return `export default ${JSON.stringify({ bytes })};`;
+    },
+  };
+}
+
+/**
  * `virtual:tycho-rule`: the page's connection policy in each state, as
  * Tycho's build writes it (`worker/src/policy.ts`), for the Connections
  * section to quote. Its text alone: imported by React's chunk, so it adds
@@ -289,8 +315,9 @@ export default defineConfig(
         tailwindcss(),
         sampleFacts(),
         ruleText(),
+        xlsxFacts(),
         // The frame, as HTML: the page before the wasm and before React.
-        prerender<typeof Prerender>({ module: '/src/frame/prerender.tsx', render: ({ render }) => render(), plugins: [sampleFacts()] }),
+        prerender<typeof Prerender>({ module: '/src/frame/prerender.tsx', render: ({ render }) => render(), plugins: [sampleFacts(), xlsxFacts()] }),
         // The page in its state, with its policy, and the switch's endpoints.
         pageInItsState(),
         policyHashes(),

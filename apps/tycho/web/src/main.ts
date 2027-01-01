@@ -1,7 +1,7 @@
 // First, before any other module runs: what the policy can't stop, taken away.
 import './first.ts';
 // Second: the page's refusals heard from here on (the Connections section).
-import { facesLoaded, reactLoaded, reportLoading, reportWorker, startCounting } from './trust.ts';
+import { facesLoaded, reactLoaded, reportLoading, reportWorker, reportXlsx, setXlsxLoader, startCounting } from './trust.ts';
 import './frame.css';
 import { boot } from '@seiza/web/bootstrap';
 import { takeEarly } from '@seiza/web/early';
@@ -21,6 +21,7 @@ import init, {
   pivot,
   duplicates_line,
   read_line,
+  sheet_line,
   group_periods,
   group_words,
   line_preview,
@@ -146,6 +147,17 @@ const importPlugins = importAgain(() => import('./engine/plugins.ts'));
 // What opens a workbook, a chunk asked for at the first one (`xlsx/book.ts`),
 // which fetches Tycho's reader of `.xlsx`: no visitor without one fetches it.
 const importXlsx = importAgain(() => import('./xlsx/book.ts'));
+// The chunk itself may not come (no network): said as the module's failure.
+const xlsxChunk = () =>
+  importXlsx().catch((error: unknown) => {
+    reportXlsx('failed');
+    throw error;
+  });
+// The Connections section's press: fetched ahead of any workbook.
+setXlsxLoader(() => {
+  reportXlsx('loading');
+  return xlsxChunk().then((chunk) => chunk.fetchReader());
+});
 type Plugins = Awaited<ReturnType<typeof importPlugins>>;
 // The chunk whose plugins the engine now loading or loaded was given: the
 // one instance whose `worker.ts` holds DuckDB's worker (a chunk imported
@@ -176,7 +188,7 @@ let calls = {
   // Not the engine's: a workbook is opened in a worker of its own. A chunk
   // that didn't come is what reads one not fetched.
   openWorkbook: (file: File, signal?: AbortSignal) =>
-    importXlsx().then(
+    xlsxChunk().then(
       (chunk) => chunk.openWorkbook(file, signal),
       () => Promise.reject(new Error('unfetched')),
     ),
@@ -335,6 +347,7 @@ const hydrate = () => {
     pivot,
     duplicates_line: (keys) => duplicates_line(keys) ?? null,
     read_line: (from, to) => read_line(from, to) ?? null,
+    sheet_line: (from, to) => sheet_line(from, to) ?? null,
     // Typed by the crate (`group_editor::PeriodWords`, `EditorWords`).
     line_preview: (text) => line_preview(text) as Completion['preview'],
     group_periods: (column) => group_periods(column) as PeriodWords[] | null,

@@ -75,6 +75,12 @@
 //!   an address once pressed, and again where one started while its host
 //!   was asked. The answer sends the choice again, whole. The file dialog
 //!   and the sample ask on the page, before they open.
+//! - **A sheet of the workbook shown** ([`Machine::sheet`]) is a choice beside
+//!   it, as a dropped workbook is while its sheets are listed: another sheet,
+//!   or the same one under another header's row, takes the place of the one
+//!   shown only once its start is read, so one that can't be read leaves
+//!   what is shown untouched. It goes with its workbook: closed, or replaced
+//!   by another open, the file takes the sheet asked of it along.
 //! - **A file opened anew** ([`Machine::anew`]) is one the holder kept: a
 //!   CSV under a new delimiter or first row, a file in its first read when
 //!   the visitor restarted DuckDB, "Open it as it is now". It names what it
@@ -111,8 +117,9 @@ pub enum ReadAs {
     Parquet,
     Csv(Corrections),
     JsonLines,
-    /// A workbook's sheet, by its name.
-    Sheet(String),
+    /// A workbook's sheet, by its name, with what the visitor said of how
+    /// it is read (its header's row, a column as text, numbers, or dates).
+    Sheet(String, Corrections),
 }
 
 /// A file to open.
@@ -199,6 +206,9 @@ pub struct Asked {
 pub enum Again {
     /// The file dropped under this number, whose handle the holder has.
     File { open: u64, more: u32, at: f64 },
+    /// A sheet of the workbook shown ([`Machine::sheet`]), whose handle the
+    /// recovery keeps.
+    Sheet { open: u64, what: Box<What>, at: f64 },
     Address {
         address: Address,
         from: Origin,
@@ -596,6 +606,11 @@ pub enum Beside {
     /// A workbook, its sheets being listed: the same file, sniffed. That
     /// takes seconds, the open file in use meanwhile: `asks`, whether an
     /// export running once they're listed is one nothing asked about yet.
+    ///
+    /// `sheet`: a sheet of the workbook shown asked for by its name, another
+    /// one or the same under another header's row ([`Machine::sheet`]). Its
+    /// worker is started again and its start read before anything gives way,
+    /// so one that can't be read leaves the sheet shown as it was.
     Listing {
         number: Open,
         name: String,
@@ -603,6 +618,7 @@ pub enum Beside {
         from: Origin,
         at: f64,
         asks: bool,
+        sheet: Option<Box<What>>,
     },
     /// An address, its host asked over the file shown, pressed in an ask of
     /// `command`'s.
@@ -669,6 +685,8 @@ impl Machine {
         };
         match self.beside.as_ref()? {
             Beside::Sniffing { .. } => None,
+            // A sheet of the workbook shown is no other file's.
+            Beside::Listing { sheet: Some(_), .. } => None,
             Beside::Listing { name, .. } => Some(crate::xlsx::listing(name, open)),
             Beside::Probing { job, .. } => {
                 let host = job.address()?.host();
@@ -715,6 +733,29 @@ impl Machine {
             at,
         });
         out.push(Effect::Sniff { open });
+        (open, out)
+    }
+
+    /// A sheet of the workbook shown is asked for as `what` names it
+    /// ([`ReadAs::Sheet`]: another sheet, or the same under another header's
+    /// row): its number, under which the holder keeps the file's handle
+    /// before it carries the effects out. It is a choice beside the file
+    /// shown until its start is read ([`Event::Listed`]).
+    pub fn sheet(&mut self, what: What, at: f64) -> (u64, Out) {
+        let mut out = Vec::new();
+        self.let_go_beside(&mut out);
+        let number = self.numbers.again();
+        let open = number.get();
+        self.beside = Some(Beside::Listing {
+            number,
+            name: what.name.clone(),
+            more: 0,
+            from: what.from,
+            at,
+            asks: true,
+            sheet: Some(Box::new(what)),
+        });
+        out.push(Effect::List { open });
         (open, out)
     }
 
@@ -840,6 +881,11 @@ impl Machine {
     fn clear(&mut self, out: &mut Out) -> bool {
         let mut over = matches!(self.state, State::Open { .. });
         self.let_go_probe(out);
+        // A sheet asked of the workbook that goes is no other file's: it
+        // goes with it, or its listing would bring the workbook back.
+        if matches!(self.beside, Some(Beside::Listing { sheet: Some(_), .. })) {
+            self.let_go_beside(out);
+        }
         self.asked = None;
         let engine = self.in_engine();
         if let Some(job) = self.take_job() {
@@ -906,6 +952,7 @@ impl Machine {
                     at,
                     // The page asked before its dialog of one running then.
                     asks: from == Origin::Drop || !facts.exporting,
+                    sheet: None,
                 });
                 out.push(Effect::List { open });
             }
@@ -933,16 +980,26 @@ impl Machine {
             from,
             at,
             asks,
+            sheet,
         }) = self.beside.take()
         else {
             return;
         };
-        match told {
-            Ok(sheet) => {
-                let read = ReadAs::Sheet(sheet);
+        match (told, sheet) {
+            // The sheet asked for, read as asked: what stops an export asks
+            // first, and is sent again whole.
+            (Ok(_), Some(what)) if facts.exporting => {
+                out.push(Effect::AskExport(Again::Sheet { open, what, at }));
+            }
+            (Ok(_), Some(what)) => {
+                out.push(Effect::ClearNotice);
+                self.begin(Job::new(number, *what, at), facts, out);
+            }
+            (Ok(sheet), None) => {
+                let read = ReadAs::Sheet(sheet, Corrections::default());
                 self.take_place(number, name, read, more, from, at, asks, facts, out);
             }
-            Err(why) => {
+            (Err(why), _) => {
                 out.push(Effect::GiveUp { open, name: None });
                 out.push(Effect::Notice {
                     text: why.words(&name),
@@ -1523,8 +1580,8 @@ fn first_chunk(read: &ReadAs, name: &str, message: String) -> Result<String, Str
         ReadAs::Csv(_) if crate::csv::not_utf8(&message) => {
             Err(crate::files::not_utf8_refusal(name, false))
         }
-        ReadAs::Sheet(_) if crate::xlsx::is_refusal(name, &message) => Err(message),
-        ReadAs::Sheet(_) => Ok(message),
+        ReadAs::Sheet(..) if crate::xlsx::is_refusal(name, &message) => Err(message),
+        ReadAs::Sheet(..) => Ok(message),
         // The load's own: a file cut before its first record ends.
         ReadAs::Csv(_) if message.starts_with(name) => Err(message),
         ReadAs::Csv(_) => Ok(message),

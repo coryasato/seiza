@@ -282,6 +282,46 @@ fn frame() -> FrameView {
                 foot: "Read 71,431 rows.".into(),
             }),
             editor: Some(editor()),
+            sheet: Some(SheetView {
+                name: "Orders".into(),
+                place: "1 of 4".into(),
+                sheets: vec![SheetItem {
+                    name: "Returns".into(),
+                    note: "3 views".into(),
+                    open: true,
+                    pressable: true,
+                    command: "read sheet \"Returns\"".into(),
+                }],
+                foot: "One sheet is open at a time.".into(),
+            }),
+            sheet_editor: Some(crate::xlsx::Editor {
+                title: "Read the sheet \"Orders\" with".into(),
+                header: 4,
+                header_label: "Header row, by the sheet's row number".into(),
+                heads: vec![crate::xlsx::Head {
+                    row: 4,
+                    text: "Row 4 holds: order_id, region".into(),
+                }],
+                listed: 70,
+                last: Some(2_000),
+                head_empty: "That row holds nothing.".into(),
+                head_far: "Read when you press.".into(),
+                no_header: "Every row is data.".into(),
+                as_text: vec!["zip".into()],
+                as_numbers: vec!["amount".into()],
+                as_dates: vec!["due".into()],
+                columns: vec![crate::xlsx::EditorColumn {
+                    name: "due".into(),
+                    kind: "text",
+                    numbers_hint: "\"due\" holds no numbers.".into(),
+                    dates_hint: "1 of the 1,996 cells of \"due\" isn't a date.".into(),
+                }],
+                text_hint: "Text keeps every value as written.".into(),
+                loading_hint: "Known once the sheet is read.".into(),
+                anew_columns: "After the new header row is read".into(),
+                cost: "Reads the sheet again.".into(),
+                anew: "Reads the sheet anew.".into(),
+            }),
         }),
         busy: Some("url"),
         coming: Some("launches.parquet".into()),
@@ -326,12 +366,14 @@ fn frame() -> FrameView {
             forget: true,
             held: true,
             link: true,
+            read: true,
             quiet: true,
         }),
         panel: true,
         log: crate::log::LogView {
             revision: 1,
             entries: Rc::new(vec![entry(1)]),
+            opening: Some(1),
             current: Some(1),
             undo: Some("Undo: Read mag as text. The file is read again.".into()),
         },
@@ -682,6 +724,8 @@ fn counts() -> crate::trust::Counts {
         webkit: true,
         worker_refused: false,
         rule: Some("default-src 'none'; connect-src 'self'".into()),
+        xlsx: crate::trust::Support::Failed,
+        xlsx_bytes: 199_680.0,
     }
 }
 
@@ -706,6 +750,16 @@ fn others() -> Vec<(&'static str, &'static str, Value)> {
                     width: 30.0,
                     height: 40.0,
                 }),
+            }),
+        ),
+        (
+            "sheetSettings",
+            "SheetSettings",
+            json(&crate::xlsx::Settings {
+                header: 4,
+                as_text: vec!["zip".into()],
+                as_numbers: vec!["amount".into()],
+                as_dates: vec!["due".into()],
             }),
         ),
         (
@@ -920,6 +974,14 @@ fn variants() -> Vec<(&'static str, &'static str, Value)> {
             ),
         ),
         (
+            "support",
+            "PageCounts['xlsx'][]",
+            json(&{
+                use crate::trust::Support;
+                every!(Support: Support::None, Support::Loading, Support::Failed, Support::In)
+            }),
+        ),
+        (
             "firstRow",
             "ReadSettings['firstRow'][]",
             json(&every!(FirstRow: FirstRow::Names, FirstRow::Data)),
@@ -1057,7 +1119,7 @@ fn written() -> String {
          import type { App } from './core.ts';\n\
          import type { PageCounts } from '../trust.ts';\n\
          import type { Room } from './export.ts';\n\
-         import type { CellRows, Completion, Footing, FrameState, GroupWords, NestedLevel, NestedShown, NestedStep, NestedText, NestedValue, NestedValues, Origin, PeriodWords, ReadSettings, RowValues, SettingsView, SpreadLine, TablePress, TaskFacts, ViewFacts } from './state.ts';\n\n",
+         import type { CellRows, Completion, Footing, FrameState, GroupWords, NestedLevel, NestedShown, NestedStep, NestedText, NestedValue, NestedValues, Origin, PeriodWords, ReadSettings, RowValues, SettingsView, SheetSettings, SpreadLine, TablePress, TaskFacts, ViewFacts } from './state.ts';\n\n",
     );
     let pretty = |value: &Value| serde_json::to_string_pretty(value).expect("writes");
     text.push_str(&format!(

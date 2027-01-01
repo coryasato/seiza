@@ -4,9 +4,11 @@
  * fetched there would need a trusted address of its own. One worker a
  * workbook, ended with it.
  *
- * It is sent `{ wasm, file, room }` once, then `{ read: sheet }`; it says
+ * It is sent `{ wasm, file, room }` once, then `{ read: sheet, header,
+ * columns }` (how the visitor reads it: `lib.rs`, `Workbook.read`); it says
  * `{ sheets, first }` or `{ refused }`, then what the module hands over
- * (`apps/tycho/xlsx/src/lib.rs`), then `{ done: true }` or `{ failed }`.
+ * (`apps/tycho/xlsx/src/lib.rs`: a start, pieces, and for a sheet read to
+ * its end what it came to, `{ end }`), then `{ done: true }` or `{ failed }`.
  *
  * **It waits for DuckDB:** `room` holds how many bytes it handed over that
  * aren't DuckDB's yet, and past `ROOM_MOST` of them it waits on it, inside the
@@ -41,8 +43,8 @@ const begin = async ({ wasm, file, room: given }) => {
   book = opening;
   postMessage(said);
 };
-const read = (sheet) => {
-  const failed = book.read(sheet, (said) => {
+const read = ({ read: sheet, header, columns }) => {
+  const failed = book.read(sheet, header, columns, (said) => {
     if (!said.csv) return postMessage(said);
     const bytes = said.csv.length;
     if (room) Atomics.add(room, 0, bytes);
@@ -53,7 +55,7 @@ const read = (sheet) => {
 };
 onmessage = async ({ data }) => {
   try {
-    if (data.read !== undefined) read(data.read);
+    if (data.read !== undefined) read(data);
     else await begin(data);
   } catch (error) {
     // The module's own end (its memory's most met) leaves it unusable, and
