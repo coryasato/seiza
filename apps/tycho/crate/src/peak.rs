@@ -191,6 +191,15 @@ const PARQUET_ITEM: u64 = 14;
 const JSONL_LINES: u64 = 2048;
 const JSONL_HELD: u64 = 12;
 
+/// What a workbook's query holds of its batches, 2,048 rows each
+/// ([`VECTOR`]), past the pages it reads: up to this many of them, by what
+/// DuckDB hands over, and at most [`SHEET_MOST`], or two where a batch is
+/// larger. Measured (`perf/peaks.ts`' `export-…-xlsx` cases, and files made
+/// for it): 9 batches of 17 MiB, 11 of 9, 3 of 14, and less than one of 119
+/// and of 183.
+const SHEET_BATCHES: u64 = 12;
+const SHEET_MOST: u64 = 256 * MIB;
+
 /// What a refusal for memory ends with where a view holds something.
 const FREE_SOME: &str = "Close a view to free some memory.";
 
@@ -268,6 +277,48 @@ pub struct Lines {
     pub bytes: u64,
 }
 
+/// A workbook's rows, as DuckDB hands them to what writes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sheet {
+    pub rows: u64,
+    /// One's bytes as they're handed over.
+    pub bytes: u64,
+    /// The pages it reads of a Parquet file, unzipped
+    /// (`crate::export::Footer::pages`): held as long as the query is open,
+    /// which is as long as the workbook takes, whatever a filter leaves of
+    /// their rows. None where a table is read. Measured at 582 MiB for a row
+    /// group of 600 numbers by 122,880 rows, and 1,629 for one of 201 by
+    /// 1,000,000, for pages of 563 and 1,533.
+    pub pages: u64,
+}
+
+impl Sheet {
+    fn held(self) -> u64 {
+        let batch = self.bytes.saturating_mul(self.rows.min(VECTOR));
+        let batches = (batch.saturating_mul(SHEET_BATCHES))
+            .min(SHEET_MOST)
+            .max(batch.saturating_mul(2));
+        // A tenth over the pages, which the readings were at most.
+        batches.saturating_add(self.pages / 10 * 11)
+    }
+}
+
+/// What DuckDB hands over of a workbook's row, and the pages its query reads
+/// (`Sheet`): none where the footer wasn't read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Handed {
+    pub bytes: u64,
+    pub pages: Option<u64>,
+}
+
+/// The pages a query reads at once of a Parquet file whose footer wasn't
+/// read: a row group, as DuckDB writes one, of the columns of `types` that
+/// are all of one width, of a file of `rows` rows.
+pub fn unread_pages<'a>(types: impl IntoIterator<Item = &'a str>, rows: u64) -> u64 {
+    let row: u64 = types.into_iter().filter_map(fixed_bytes).sum();
+    row.saturating_mul(rows.min(PARQUET_ROW_GROUP))
+}
+
 /// What a build is, for its estimate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Build {
@@ -310,10 +361,12 @@ pub enum Build {
     /// rows as they're read, a Parquet file's writer holding a row group
     /// of its rows (`parquet`; none for the others), read through a
     /// grouping's condition where its view has one ("Show all rows") and no
-    /// sort's copy. `jsonl`: a JSONL file's lines; none for the others.
+    /// sort's copy. `jsonl`: a JSONL file's lines, and `sheet` an XLSX
+    /// file's rows, no `COPY` but a streamed query; none for the others.
     Export {
         parquet: Option<Group>,
         jsonl: Option<Lines>,
+        sheet: Option<Sheet>,
         condition: bool,
     },
 }
@@ -376,6 +429,7 @@ impl Build {
             Build::Export {
                 parquet,
                 jsonl,
+                sheet,
                 condition,
             } => EXPORT_FIXED
                 .saturating_add(jsonl.map_or(0, |lines| {
@@ -385,6 +439,7 @@ impl Build {
                         .saturating_mul(JSONL_HELD)
                 }))
                 .saturating_add(parquet.map_or(0, Group::held))
+                .saturating_add(sheet.map_or(0, Sheet::held))
                 .saturating_add(held_again(condition)),
         }
     }
@@ -656,6 +711,7 @@ mod tests {
         let csv = Build::Export {
             parquet: None,
             jsonl: None,
+            sheet: None,
             condition: false,
         };
         assert_eq!(peak(csv), 32);
@@ -672,6 +728,7 @@ mod tests {
         let parquet = Build::Export {
             parquet: flat(4_702_569),
             jsonl: None,
+            sheet: None,
             condition: false,
         };
         assert_eq!(peak(parquet), 106);
@@ -680,6 +737,7 @@ mod tests {
             peak(Build::Export {
                 parquet: flat(4_702_569),
                 jsonl: None,
+                sheet: None,
                 condition: true,
             }),
             234
@@ -689,6 +747,7 @@ mod tests {
             peak(Build::Export {
                 parquet: None,
                 jsonl: None,
+                sheet: None,
                 condition: true,
             }) > 36
         );
@@ -707,6 +766,7 @@ mod tests {
                     rows: 20_000,
                     bytes: line,
                 }),
+                sheet: None,
                 condition: false,
             };
             assert!(peak(jsonl) >= measured, "{line}: {} MiB", peak(jsonl));
@@ -718,9 +778,75 @@ mod tests {
                 rows: 5,
                 bytes: 200_000,
             }),
+            sheet: None,
             condition: false,
         };
         assert_eq!(peak(few), 43);
+    }
+
+    #[test]
+    fn a_workbooks_reserve_is_over_its_measured_peak() {
+        let peak = |rows, bytes, pages| {
+            Build::Export {
+                parquet: None,
+                jsonl: None,
+                sheet: Some(Sheet {
+                    rows,
+                    bytes,
+                    pages: pages * MIB,
+                }),
+                condition: false,
+            }
+            .estimate()
+                / MIB
+        };
+        for (rows, bytes, pages, measured) in [
+            // Texts of 15 kB, 16, and 12; lists as their text, of 1,536
+            // numbers that repeat and of 1,536 and 768 that don't.
+            (20_000, 15_100, 288, 256),
+            (40_000, 16_040, 313, 256),
+            (60_000, 12_450, 243, 129),
+            (20_000, 8_780, 59, 209),
+            (25_000, 17_500, 121, 193),
+            (20_000, 9_360, 12, 57),
+            // 600 numbers a row, every row and 2,000 of 250,000, and 201 of
+            // a row group of a million.
+            (40_000, 4_900, 183, 288),
+            (2_000, 4_900, 563, 582),
+            (2_000, 1_650, 1_533, 1_629),
+            // The same as pyarrow writes it, in pages of its own.
+            (2_000, 1_650, 201, 51),
+            // Rows of 61 kB and of 91.
+            (8_000, 60_900, 238, 320),
+            (8_000, 91_300, 357, 480),
+            // Five rows of a megabyte.
+            (5, 1_079_700, 5, 27),
+            // A full sheet of fifty short columns, from its chunks' tables.
+            (1_048_575, 540, 0, 0),
+        ] {
+            let reserved = peak(rows, bytes, pages);
+            assert!(
+                reserved >= measured,
+                "{rows} rows of {bytes}: {reserved} MiB for {measured}"
+            );
+            assert!(refusal(0, reserved * MIB).is_none(), "{rows} rows");
+        }
+        // By hand: 32 and 12 batches of 2,048 rows of 1 kB, 24; with 100 MiB
+        // of pages, 110 more.
+        assert_eq!(peak(1_000_000, 1_024, 0), 32 + 24);
+        assert_eq!(peak(1_000_000, 1_024, 100), 32 + 24 + 110);
+        // No more rows than it has.
+        assert_eq!(peak(1_024, 1_024, 0), 32 + 12);
+        // Past 21 MiB a batch, 256; past 128, two of them.
+        assert_eq!(peak(1_000_000, 50 * 1_024, 0), 32 + 256);
+        assert_eq!(peak(1_000_000, 200 * 1_024, 0), 32 + 800);
+    }
+
+    #[test]
+    fn pages_unread_are_a_row_group_of_the_columns_of_one_width() {
+        let types = ["BIGINT", "VARCHAR", "INTEGER", "FLOAT[]"];
+        assert_eq!(unread_pages(types, 1_000), 12_000);
+        assert_eq!(unread_pages(types, 1_000_000), 12 * 122_880);
     }
 
     #[test]
@@ -732,6 +858,7 @@ mod tests {
                     row: Row { bytes, items },
                 }),
                 jsonl: None,
+                sheet: None,
                 condition: false,
             }
             .estimate()
@@ -784,6 +911,7 @@ mod tests {
             let build = Build::Export {
                 parquet: Some(group(10_000_000, bytes, 0)),
                 jsonl: None,
+                sheet: None,
                 condition: false,
             };
             assert!(refusal(0, build.estimate()).is_none(), "{bytes}");
@@ -804,6 +932,7 @@ mod tests {
                     },
                 }),
                 jsonl: None,
+                sheet: None,
                 condition: false,
             };
             assert!(few.estimate() <= 32 * MIB + 4 * table, "{table}");

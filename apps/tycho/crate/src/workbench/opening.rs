@@ -266,6 +266,7 @@ impl Workbench {
         &mut self,
         again: Again,
         file: Option<web_sys::File>,
+        sheet: Option<Box<super::sheets::Asked>>,
         cx: &mut Context<Self>,
     ) {
         match (again, file) {
@@ -274,8 +275,8 @@ impl Workbench {
             }
             (Again::File { .. }, None) => {}
             (Again::Sheet { .. }, _) => {
-                if let Some(asked) = self.sheets.held.take() {
-                    self.open_sheet(asked, cx);
+                if let Some(asked) = sheet {
+                    self.open_sheet(*asked, cx);
                 }
             }
             (
@@ -434,9 +435,9 @@ impl Workbench {
                     Again::Address { .. } => None,
                 };
                 // A sheet's step is asked again with it.
-                let (file, asked) = run.map_or((None, None), |run| (run.file, run.sheet));
-                self.sheets.held = asked;
-                self.hold_for_export(exporting::Held::Open { again, file }, cx);
+                let (file, sheet) = run.map_or((None, None), |run| (run.file, run.sheet));
+                let sheet = sheet.map(Box::new);
+                self.hold_for_export(exporting::Held::Open { again, file, sheet }, cx);
             }
             Effect::Notice { text, error } => {
                 self.notice = Some(Notice::new(text.into(), error, About::File));

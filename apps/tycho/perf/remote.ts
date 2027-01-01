@@ -1828,6 +1828,10 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await command(page, 'export csv');
       const file = await download.catch(() => null);
       say('an export: saved, nothing asked', !!file && /\.csv$/.test(file.suggestedFilename()), file?.suggestedFilename());
+      const saving = page.waitForEvent('download', { timeout: TIMEOUT });
+      await command(page, 'export xlsx');
+      const book = await saving.catch(() => null);
+      say('…and as XLSX, what writes it fetched meanwhile', !!book && /\.xlsx$/.test(book.suggestedFilename()) && (await page.locator('[data-fetch]').count()) === 0, { file: book?.suggestedFilename(), notice: await notice(page) });
       await bound.settled(page);
     },
   },
@@ -2421,6 +2425,21 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       const saidLines = await until('its end in the notice', () => notice(page), (t) => !!t?.startsWith('Sent '), 15_000).catch(() => notice(page));
       const counts = sent.slice(counted).filter((q) => / AS n0_0\b/.test(q.sql)).length;
       say('its JSONL export asks, is saved, and says its values were not counted', !!askedLines?.startsWith('This export reads') && !!jsonl && counts === 0 && !!saidLines?.includes("Any NaN or infinity was written as text. They weren't counted."), { askedLines, file: jsonl?.suggestedFilename(), saidLines, counts });
+      await bound.settled(page);
+      // As XLSX: its first rows' read counted in its ask as a CSV's is, and
+      // no size told before it.
+      bound.begin('an export as XLSX, asked', null);
+      await page.click('[data-share-open]');
+      const book = await until("the XLSX item's line", () => text(page, '#share [data-share=xlsx] [data-share-line]'), (t) => !!t, 15_000).catch(() => null);
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('#share', { state: 'hidden', timeout: 5000 });
+      await command(page, 'export xlsx');
+      const askedBook = await until("the export's ask", () => notice(page), (t) => !!t?.startsWith('This export reads'), 15_000).catch(() => notice(page));
+      bound.begin('the XLSX export, pressed', figure(await text(page, '[data-fetch]')));
+      const writing = page.waitForEvent('download', { timeout: 5 * TIMEOUT });
+      await pressWhenPressable(page, '[data-fetch]');
+      const saved = await writing.catch(() => null);
+      say('its XLSX export asks, its size left to the export, and is saved', !!book?.includes('its size is measured when you export') && !!askedBook?.startsWith('This export reads') && /\.xlsx$/.test(saved?.suggestedFilename() ?? ''), { book, askedBook, file: saved?.suggestedFilename() });
       await bound.settled(page);
     },
   },

@@ -135,8 +135,10 @@ struct Run {
     /// What one of them holds, as it was admitted by or measured with its
     /// size at its turn.
     row: Option<crate::peak::Row>,
-    /// Its sheet's XML, as its size was told: a workbook's alone.
+    /// Its sheet's XML, and what DuckDB hands over of a row, as its size was
+    /// told: a workbook's alone.
     sheet: Option<u64>,
+    handed: Option<crate::peak::Handed>,
     /// What writes it, a workbook's alone, from its file's open until
     /// DuckDB's part is over.
     writer: Option<Rc<xlsx::Writer>>,
@@ -197,10 +199,12 @@ pub(super) enum Held {
     /// `undo` of the step that opened exporting view `view`.
     Undo { view: ViewId },
     /// A file dropped on the page, or one from a URL on the page in its
-    /// remote state: its open sent again whole (`crate::opening::Again`).
+    /// remote state: its open sent again whole (`crate::opening::Again`);
+    /// another sheet of the workbook shown, as it was asked (`sheet`).
     Open {
         again: crate::opening::Again,
         file: Option<web_sys::File>,
+        sheet: Option<Box<super::sheets::Asked>>,
     },
     /// A correction of how the CSV is read (`read`, `undo` of one, "Read
     /// the whole file"), which stops every task (`docs/DECISIONS.md`,
@@ -216,6 +220,10 @@ const NOT_READ: &str = "Not read again: the export goes on.";
 /// The bar's answer to a correction whose question went unanswered: its
 /// notice replaced, another step held in its place, or its file closed.
 const NOT_READ_UNANSWERED: &str = "Not read again: its question went unanswered.";
+
+/// The same of another sheet's.
+const NOT_OPENED: &str = "Not opened: the export goes on.";
+const NOT_OPENED_UNANSWERED: &str = "Not opened: its question went unanswered.";
 
 /// Why a held step is dropped, unasked or answered "keep it".
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -323,6 +331,7 @@ impl Workbench {
             rows: None,
             row: None,
             sheet: None,
+            handed: None,
             writer: None,
             row_group: None,
             reads: false,
@@ -683,7 +692,7 @@ impl Workbench {
                 return;
             };
             let rows = table.read(cx).rows();
-            let build = self.export_build(view, format, controller, None, None, cx);
+            let build = self.export_build(view, format, controller, None, (None, None), cx);
             let waiting = Said::Waiting { name: name.clone() };
             let run = &self.exports.runs[&id];
             let entry = self.log.note(
@@ -850,8 +859,8 @@ impl Workbench {
         let Some((_, controller)) = self.view_parts(machine.view()) else {
             return 0;
         };
-        let (view, format, row) = (machine.view(), run.format, run.row);
-        let build = self.export_build(view, format, controller, measured, row, cx);
+        let (view, format, widths) = (machine.view(), run.format, (run.row, run.handed));
+        let build = self.export_build(view, format, controller, measured, widths, cx);
         if let (crate::peak::Build::Export { parquet, .. }, Some(run)) =
             (build, self.exports.runs.get_mut(&id))
         {
@@ -885,6 +894,7 @@ impl Workbench {
         let estimate = known.and_then(|estimates| estimates.of(run.format));
         run.row = known.and_then(|estimates| estimates.row);
         run.sheet = known.and_then(|estimates| estimates.sheet);
+        run.handed = known.and_then(|estimates| estimates.handed);
         let holds_rows = export::fits(run.format, Some(key.rows), key.columns.len(), None, None);
         let holds = run.format == Format::Jsonl && Texts::holding(&key.columns);
         run.rows = Some(key);
@@ -935,6 +945,7 @@ impl Workbench {
                 if let Some(run) = this.exports.runs.get_mut(&id) {
                     run.row = estimates.row;
                     run.sheet = estimates.sheet;
+                    run.handed = estimates.handed;
                 }
                 match estimates.of(format) {
                     Some(estimate) => this.export_event(id, Event::Measured(Ok(estimate)), cx),
@@ -1375,8 +1386,9 @@ impl Workbench {
     /// JSONL file's lines as wide as its size has them (`measured`, or its
     /// estimate), which are its first ones, or as what its rows hold across
     /// the view where that is more, or either as its columns are where none
-    /// is known. Both
-    /// count no more rows than the view has: a small file's tables are
+    /// is known; an XLSX file's rows by what DuckDB hands over of one
+    /// (`handed`), and by the pages it reads of a Parquet file. Each
+    /// counts no more rows than the view has: a small file's tables are
     /// whole blocks, so each of its few rows reads as thousands of bytes.
     fn export_build(
         &self,
@@ -1384,7 +1396,7 @@ impl Workbench {
         format: Format,
         controller: &crate::view::Controller,
         measured: Option<Estimate>,
-        row: Option<crate::peak::Row>,
+        (row, handed): (Option<crate::peak::Row>, Option<crate::peak::Handed>),
         cx: &App,
     ) -> crate::peak::Build {
         let bytes = self.view_parts(view).map_or(0, |(table, _)| {
@@ -1416,11 +1428,48 @@ impl Workbench {
             let bytes = bytes.max(row.map_or(0, |row| row.bytes));
             crate::peak::Lines { rows, bytes }
         });
+        let sheet = (format == Format::Xlsx).then(|| {
+            let handed = handed.or_else(|| estimates?.handed);
+            let bytes = handed
+                .map_or_else(
+                    || crate::peak::row_bytes(&controller.sql_columns(), bytes),
+                    |handed| handed.bytes,
+                )
+                .max(row.map_or(0, |row| row.bytes));
+            // Nothing is said of its pages until its size is measured, which
+            // admits it again.
+            let pages = handed
+                .filter(|_| self.reads_file_rows(view, cx))
+                .map_or(0, |handed| {
+                    handed
+                        .pages
+                        .unwrap_or_else(|| self.unread_pages(view, controller, cx))
+                });
+            crate::peak::Sheet {
+                rows: written,
+                bytes,
+                pages,
+            }
+        });
         crate::peak::Build::Export {
             parquet,
             jsonl,
+            sheet,
             condition: self.export_conditioned(view, cx),
         }
+    }
+
+    /// The pages a workbook of view `view` holds of a Parquet file whose
+    /// footer wasn't read.
+    fn unread_pages(&self, view: ViewId, controller: &crate::view::Controller, cx: &App) -> u64 {
+        let rows = self.view_parts(view).map_or(0, |(table, _)| {
+            match table.read(cx).delegate().view().query() {
+                crate::table::Source::Parquet(parquet) => parquet.rows,
+                _ => 0,
+            }
+        });
+        let columns = export::columns(controller);
+        crate::peak::unread_pages(columns.iter().map(|column| &*column.data_type), rows)
     }
 
     /// What the name of a file saved of view `view` is made of
@@ -1895,7 +1944,7 @@ impl Workbench {
         let across: Vec<RangeRows> = if remote
             || own
             || !matches!(first, Sampled::Read(_))
-            || matches!(measuring, Some(Format::Csv | Format::Xlsx))
+            || measuring == Some(Format::Csv)
         {
             Vec::new()
         } else {
@@ -1907,7 +1956,6 @@ impl Workbench {
         // The footer's read, under the open's grant: what reads it held
         // until it's sent.
         let footer = match (rows.query(), controller.of()) {
-            _ if measuring == Some(Format::Xlsx) => None,
             (crate::table::Source::Parquet(parquet), None) => Some((
                 {
                     let read = self.door(crate::consent::Door::Footer);
@@ -1990,7 +2038,7 @@ impl Workbench {
                         let sql = export::width::sample_sql(&rows?, &asked.columns);
                         export::width::read(&ask(sql).await.ok()?)
                     };
-                    let wide = !remote && !matches!(measuring, Some(Format::Csv | Format::Xlsx));
+                    let wide = !remote && measuring != Some(Format::Csv);
                     let mut row = if wide { width(first).await } else { None };
                     // The widest place's: a row group is rows side by side.
                     for place in across {
@@ -2004,6 +2052,7 @@ impl Workbench {
             };
             let csv = csv.map(|sample| sample.csv_bytes(header, asked.rows));
             let mut row = row;
+            let mut pages = None;
             let parquet = match (footer, csv) {
                 (Some(((sql, _granted), source_rows, names)), _) => ask(sql)
                     .await
@@ -2015,6 +2064,7 @@ impl Workbench {
                         let names: Vec<&str> = names.iter().map(String::as_str).collect();
                         // Its widest row group's, beside its first rows'.
                         let widest = footer.row(&kept, &names);
+                        pages = Some(footer.pages(&kept, &names));
                         row = Some(row.map_or(widest, |row| row.most(widest)));
                         Estimate::Bytes(footer.parquet_bytes(
                             &kept,
@@ -2034,6 +2084,10 @@ impl Workbench {
                 cut,
                 row,
                 sheet: book.map(|book| book.sheet_of(asked.rows)),
+                handed: book.map(|book| crate::peak::Handed {
+                    bytes: book.handed_a_row(),
+                    pages,
+                }),
             }
         }))
     }
@@ -2156,16 +2210,26 @@ impl Workbench {
 
     /// A held step dropped: a correction is said in the bar under its
     /// command and gives back the stopped read's notice it cleared, or,
-    /// every export it would stop ended first, goes ahead. Another held
-    /// step goes with nothing said, its press the visitor's to make again.
+    /// every export it would stop ended first, goes ahead; so is another
+    /// sheet's, whose command said it was opening. Another held step goes
+    /// with nothing said, its press the visitor's to make again.
     fn held_dropped(&mut self, held: Held, why: Dropped, cx: &mut Context<Self>) {
         let carried = self.exports.carried.take();
-        let Held::Read { mut asked } = held else {
-            if why != Dropped::FileClosed && self.notice.is_none() {
-                self.notice = carried;
+        let mut asked = match held {
+            Held::Read { asked } => asked,
+            held => {
+                if let Held::Open {
+                    sheet: Some(sheet), ..
+                } = held
+                {
+                    self.held_sheet_dropped(*sheet, why, cx);
+                }
+                if why != Dropped::FileClosed && self.notice.is_none() {
+                    self.notice = carried;
+                }
+                cx.notify();
+                return;
             }
-            cx.notify();
-            return;
         };
         asked.replaced = asked.replaced.or(carried);
         if why == Dropped::Ended {
@@ -2188,6 +2252,30 @@ impl Workbench {
             self.notice = asked.replaced;
         }
         cx.notify();
+    }
+
+    /// Another sheet held, dropped: opened after all where the exports ended
+    /// first, or said under its command.
+    fn held_sheet_dropped(
+        &mut self,
+        asked: super::sheets::Asked,
+        why: Dropped,
+        cx: &mut Context<Self>,
+    ) {
+        if why == Dropped::Ended {
+            let this = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = this.update(cx, |this, cx| this.open_sheet(asked, cx));
+            });
+            return;
+        }
+        if asked.ask != 0 {
+            let words = match why {
+                Dropped::Kept => NOT_OPENED,
+                _ => NOT_OPENED_UNANSWERED,
+            };
+            self.say_for(asked.ask, "refused", words.into(), false, cx);
+        }
     }
 
     /// Holds `held` until the question is answered, asked in the notice.
@@ -2242,9 +2330,9 @@ impl Workbench {
                         self.notice = carried;
                     }
                 }
-                Held::Open { again, file } => {
+                Held::Open { again, file, sheet } => {
                     self.stop_exports_of(None, cx);
-                    self.open_again(again, file, cx);
+                    self.open_again(again, file, sheet, cx);
                 }
                 Held::Read { mut asked } => {
                     asked.replaced = asked.replaced.or(carried);

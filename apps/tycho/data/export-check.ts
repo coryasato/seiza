@@ -472,8 +472,13 @@ for (const [at, c] of cases.entries()) {
       // row is as wide as the last group's, not as the file's average.
       const late = join(dir, 'late.parquet');
       await connection.run(`COPY (SELECT CASE WHEN i < 15360 THEN 'x' ELSE array_to_string(list_transform(range(32), lambda n: md5((i * 100 + n)::VARCHAR)), '') END AS t FROM range(20480) r(i)) TO ${literal(late)} (FORMAT parquet, ROW_GROUP_SIZE 5120)`);
-      const [, , , held, mean] = (await rows(c.footer.replace(literal(GCAT), literal(late))))[0] ?? [];
+      const [, , , held, mean, page] = (await rows(c.footer.replaceAll(literal(GCAT), literal(late))))[0] ?? [];
       if (!(Number(held) >= 1_040 && Number(held) < 1_100)) fail(`a file whose last row group is wide: ${held} B a row, not its 1,040`);
+      // A group is one page, as DuckDB writes it, its rows whole vectors:
+      // 6,144. The third's hold the most, half of them short and half wide,
+      // each text after its length's 4 bytes.
+      const most = 3_072 * 1_028 + 3_072 * 5;
+      if (!(Number(page) >= most && Number(page) < most + 100)) fail(`a file whose last rows are wide: a page of ${page} B, not its ${most}`);
       // A sort's copy holds every row: a quarter of them wide.
       if (!(Number(mean) >= 268 && Number(mean) < 290)) fail(`a file whose last row group is wide: ${mean} B a row on average, not its 272`);
     }

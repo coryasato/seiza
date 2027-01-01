@@ -3000,6 +3000,17 @@ Results: no results note (Tycho records no measurements).
 
 Results: no results note (Tycho records no measurements); the batches' figures beside the CSV's are in `docs/DECISIONS.md`, "Scope", 2026-12-31.
 
+### The second session: its limits held (2027-01-01)
+
+**Surprises:**
+- **The largest cost was in nobody's count.** The question was DuckDB's peak. Beside it, the tab had grown by 883 MiB: DuckDB reads long texts seven times sooner than they're written, and the line between the two was 32 batches whatever their size. A limit in a count of things is no limit where the things have no size of their own.
+- **Two wrong explanations fitted the first figures.** A 10 MiB buffer that counted no text, then a dozen batches held: each matched the two or three files it was made from. Files read from tables held nothing with batches twice as large, and that had been in the first table all along. What settled it was asking the footers of all seventeen files at once: what is held is the file's own pages.
+- **The writer of a file decides what reading it holds.** The same million rows by 201 columns held 1,629 MiB as DuckDB wrote them and 51 as pyarrow did. Every test file here is DuckDB's, so a rule written from them alone would have refused the files most visitors have.
+- **The review asked about a filter, and the estimate had none in it.** It counted pages by the rows in view. A filter leaves fewer rows and the same pages.
+- **A question held for one step was answered for one kind of step alone.** A sheet asked for under an export went with its question, its command still saying "Opening…". It had been so since the sheets were built: the check asked "Stop it?" of corrections and files, and never of a sheet.
+
+Results: no results note (Tycho records no measurements); the figures are in `docs/DECISIONS.md`, "Scope", 2027-01-01.
+
 ## The mutants' cost, cut (2026-12-31)
 
 **Surprises:**

@@ -48,8 +48,6 @@ pub(super) struct Sheets {
     /// The file shown is closing for another sheet of its own workbook: its
     /// log goes on.
     within: bool,
-    /// A sheet asked while an export was written, held with its question.
-    pub(super) held: Option<Asked>,
 }
 
 impl Sheets {

@@ -100,6 +100,8 @@ pub struct Sized {
     pub empty: u64,
     /// Its sheet's XML.
     pub sheet: u64,
+    /// Its rows as DuckDB handed them over.
+    pub handed: u64,
 }
 
 impl Sized {
@@ -113,6 +115,11 @@ impl Sized {
     /// Its sheet's XML, of `rows` rows.
     pub fn sheet_of(self, rows: u64) -> u64 {
         scaled(self.sheet, self.rows, rows)
+    }
+
+    /// What DuckDB hands over of a row, rounded up (`crate::peak::Sheet`).
+    pub fn handed_a_row(self) -> u64 {
+        self.handed.div_ceil(self.rows.max(1))
     }
 }
 
@@ -365,6 +372,8 @@ mod web {
         fn empty(this: &JsWritten) -> f64;
         #[wasm_bindgen(method, getter)]
         fn sheet(this: &JsWritten) -> f64;
+        #[wasm_bindgen(method, getter)]
+        fn handed(this: &JsWritten) -> f64;
     }
 
     fn why(error: JsValue) -> String {
@@ -446,6 +455,7 @@ mod web {
                         bytes: written.size() as u64,
                         empty: written.empty() as u64,
                         sheet: written.sheet() as u64,
+                        handed: written.handed() as u64,
                     },
                 })
             }

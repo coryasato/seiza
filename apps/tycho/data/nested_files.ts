@@ -21,6 +21,9 @@
 //   size (`perf/peaks.ts`).
 // - `widens`, as JSON Lines alone: 60,000 rows of an id, a class, and a
 //   text, short but in the last quarter, where it is one of 50 of 5 kB.
+// - `columns`, as Parquet alone: 122,880 rows of an id and 200 whole numbers,
+//   none nested, in one row group: its pages take 189 MiB unzipped, however
+//   few rows a filter leaves (`perf/peaks.ts`).
 // And each Parquet file twice more with its nested columns already text,
 // so the app as it stands opens what a page of text would hand its table:
 // `-text` (each nested value as JSON text, whole) and `-cut` (that text's
@@ -152,6 +155,12 @@ await write(
   'drop/widens.jsonl',
   `SELECT i AS id, 'class ' || (i % 20) AS class, repeat('word' || (i % 50) || ' ', CASE WHEN i < 45000 THEN 1 ELSE 700 END) AS text FROM range(60000) r(i)`,
   'generated: 60,000 rows of an id, a class, and a text, one word in the first three quarters and one of 50 of 5 kB in the last',
+);
+await write(
+  'drop/columns.parquet',
+  `SELECT i AS id, ${Array.from({ length: 200 }, (_, k) => `(i * ${k + 1} % 100003)::BIGINT AS c${k}`).join(', ')} FROM range(122880) r(i)`,
+  'generated: 122,880 rows of an id and 200 whole numbers, in one row group',
+  122_880,
 );
 
 // Past each limit of the Row tab's tree, a row a case; the last holds an

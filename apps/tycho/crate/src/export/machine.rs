@@ -1448,6 +1448,9 @@ pub struct Estimates {
     pub row: Option<crate::peak::Row>,
     /// A workbook's sheet's XML, with its size (`super::xlsx::large`).
     pub sheet: Option<u64>,
+    /// What a workbook's reserve goes by, read with its size
+    /// (`crate::peak::Sheet`).
+    pub handed: Option<crate::peak::Handed>,
 }
 
 impl Estimates {

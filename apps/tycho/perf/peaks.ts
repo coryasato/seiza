@@ -45,13 +45,15 @@
 // Its page is on a profile on disk, since a context's own storage is kept
 // in memory and holds no large file; the profiles are listed at the end
 // and never deleted. Its `heap` is the growth of DuckDB's worker's heap
-// over the export, held against the estimate of a JSONL and a Parquet file,
-// whose lines and row groups DuckDB's own count misses; a CSV's is what
+// over the export, held against the estimate of a JSONL, a Parquet, and an
+// XLSX file, whose lines, row groups, and batches DuckDB's own count misses; a CSV's is what
 // reading its rows grew it by, printed. What is judged is what the growth
 // shows the export `needed` (`heapNeeded`): less what DuckDB keeps of the
 // file it reads (`EXTERNAL_FILE_CACHE`, evicted at its limit), most of it
 // over ×27's 1 GB, and less a step's room nothing asked for, since the heap
-// grows by a fifth at a time. One that isn't saved fails its case.
+// grows by a fifth at a time. An XLSX file's prints the tab's whole memory
+// too (macOS): its batches on their way, and what writes them, are in no
+// count of DuckDB's. One that isn't saved fails its case.
 //
 // Usage: node apps/tycho/perf/peaks.ts [url] [--only cases] [--every ms] [--estimate]
 
@@ -61,6 +63,7 @@ import { basename, join } from 'node:path';
 import { chromium, type Browser, type Page, type Worker } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
 import { HELD_SQL } from './duckdb-side.ts';
+import { tabFootprint } from './limits-side.ts';
 import { panel } from './panels.ts';
 
 const url = new URL(process.argv.find((arg) => /^https?:/.test(arg)) ?? 'http://localhost:5173/');
@@ -256,6 +259,23 @@ const CASES: Case[] = [
   { name: 'export-compresses-rows-all-sorted', file: 'compresses.parquet', setup: ['duplicates class', 'rows all', 'sort id desc'], build: 'export csv' },
   // Lines wider past the first rows, which its size is told from.
   { name: 'export-widens-jsonl', file: 'widens.jsonl', setup: [], build: 'export jsonl' },
+  // As XLSX, no `COPY`: a streamed query whose batches leave DuckDB's heap as
+  // they're made (`web/src/engine/stream.ts`). Short rows by the most of a
+  // sheet, a sort's copy, and texts and lists as wide as a cell takes, from a
+  // Parquet file, a JSON Lines file's tables, and a workbook's.
+  { name: 'export-x3-xlsx', file: 'asteroids-x3.parquet', setup: ['filter class = OMB'], build: 'export xlsx' },
+  { name: 'export-full-xlsx', file: 'full-50.xlsx', setup: [], build: 'export xlsx' },
+  { name: 'export-full-sorted-xlsx', file: 'full-10.xlsx', setup: ['sort order_id desc'], build: 'export xlsx' },
+  { name: 'export-embeddings-xlsx', file: 'embeddings.parquet', setup: [], build: 'export xlsx' },
+  { name: 'export-embeddings-random-xlsx', file: 'embeddings-random.parquet', setup: [], build: 'export xlsx' },
+  { name: 'export-embeddings-text-xlsx', file: 'embeddings-text.parquet', setup: [], build: 'export xlsx' },
+  { name: 'export-nested-wide-xlsx', file: 'nested-wide.parquet', setup: [], build: 'export xlsx' },
+  { name: 'export-embeddings-lines-xlsx', file: 'embeddings-1g.jsonl', setup: [], build: 'export xlsx' },
+  { name: 'export-compresses-rows-all-xlsx', file: 'compresses.parquet', setup: ['duplicates class', 'rows all'], build: 'export xlsx' },
+  // A Parquet file's pages held unzipped as long as its query is open,
+  // whatever its filter leaves of their rows: 200 columns of them.
+  { name: 'export-columns-xlsx', file: 'columns.parquet', setup: ['filter id < 2000'], build: 'export xlsx' },
+  { name: 'export-nested-long-xlsx', file: 'nested-long.parquet', setup: [], build: 'export xlsx' },
   // Beside Share's estimates, which give way to it and stay off until it
   // ends: its write runs in their lane, so nothing else holds them back.
   { name: 'export-x3-rows-many-soon', file: 'asteroids-x3.parquet', setup: ['duplicates pdes', 'rows all'], build: 'export parquet', soon: true, line: 277 },
@@ -503,6 +523,18 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
     /** Whether the totals task ran over all of a reading, a part, or none. */
     const totalsOver = (first: boolean, last: boolean) => (first && last ? 'all' : first || last ? 'part' : 'none');
     let polling = true;
+    // What a workbook's rows take outside DuckDB: its batches on their way,
+    // and what writes them.
+    const footprint = test.build === 'export xlsx' && context.browser() ? tabFootprint(context.browser()!) : null;
+    const tabBefore = (await footprint?.()) ?? null;
+    let tab = tabBefore;
+    const weigher = (async () => {
+      while (footprint && polling) {
+        tab = Math.max(tab ?? 0, (await footprint()) ?? 0);
+        // wait: poll
+        await new Promise((done) => setTimeout(done, 100));
+      }
+    })();
     const start = Date.now();
     const poller = (async () => {
       while (polling) {
@@ -547,6 +579,7 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
     const took = (Date.now() - start) / 1000;
     polling = false;
     await poller;
+    await weigher;
     const after = await both(page);
     // A totals case: its task's readings alone, over the last before it.
     let base = before;
@@ -593,6 +626,7 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
       `${test.name.padEnd(20)} ${rows.slice(0, 34).padEnd(34)} ${f(base.counted)} ${f(peak)} ${f(over)} ${f(peakTables - base.tables)} ${f(kept)} ${(over / Math.max(kept, 1)).toFixed(1).padStart(6)} ${String(measured.length).padStart(4)} ${took.toFixed(1).padStart(6)}` +
       (estimated != null ? ` ${f(estimated / MIB)}${Math.max(over, judged ?? 0) > estimated / MIB ? ' OVER' : ''}` : '') +
       (heap != null ? `  heap +${heap.toFixed(0)} MiB${needed != null ? `, ${needed.toFixed(0)} needed` : ''}` : '') +
+      (tab != null && tabBefore != null ? `, the tab ${tabBefore.toFixed(0)} +${(tab - tabBefore).toFixed(0)}` : '') +
       (notice ? `  notice: ${notice.slice(0, 120)}` : '') +
       (errors.length ? `  errors: ${errors[0]!.slice(0, 120)}` : '');
     console.log(line);

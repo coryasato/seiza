@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { AHEAD, openStream, STREAM_SOURCE, streamed, type Streamed } from './stream.ts';
+import { AHEAD, AHEAD_BYTES, openStream, STREAM_SOURCE, streamed, type Streamed } from './stream.ts';
 import type { Attached } from './worker.ts';
 
 type Message = { messageId?: number; requestId?: number; type?: string; data?: unknown };
@@ -122,4 +122,29 @@ test('the next batch waits for the writer, and for nothing once the stream is cl
   fetch(AHEAD + 2);
   assert.equal(port.heard.length, heard);
   assert.deepEqual(answers.at(-1), { requestId: AHEAD + 2, type: 'QUERY_RESULT_CHUNK', data: null });
+});
+
+test('the next batch waits for the bytes of the ones out, however few', () => {
+  const { send, answers, at, duckdb } = worker();
+  const port = new Port();
+  const { mark } = openStream(at, port as unknown as MessagePort);
+  send({ messageId: 0, type: 'START_PENDING_QUERY', data: [7, `${mark}SELECT 1`, false] });
+  const fetch = (id: number, bytes: number) => {
+    send({ messageId: id, type: 'FETCH_QUERY_RESULTS', data: 7 });
+    duckdb(id, 'QUERY_RESULT_CHUNK', new Uint8Array(bytes));
+  };
+  fetch(1, AHEAD_BYTES - 10);
+  assert.equal(answers.length, 1);
+  fetch(2, 10);
+  assert.equal(answers.length, 1, 'held at the limit');
+  // The first is done with: the small one alone is out.
+  port.onmessage!();
+  assert.equal(answers.length, 2);
+  // One batch past the limit by itself waits for its own writing alone.
+  fetch(3, AHEAD_BYTES * 2);
+  assert.equal(answers.length, 2);
+  port.onmessage!();
+  assert.equal(answers.length, 2, 'the large one is still out');
+  port.onmessage!();
+  assert.equal(answers.length, 3);
 });

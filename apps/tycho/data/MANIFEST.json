@@ -987,5 +987,12 @@
     "bytes": 8889,
     "sha256": "a1c5ac25298979fdb4feb666b1d3d585f1f594e44fe0bfaa38bb3535295f953c",
     "source": "written by xlsx_files.ts: 160 rows whose columns turn to text long after the first rows, one of each kind, errors early in some; two columns with no value until late, an error in each before; and a column with no name whose one value is in row 141"
+  },
+  "drop/columns.parquet": {
+    "rows": 122880,
+    "bytes": 37882654,
+    "sha256": "f5df55a7b33c1f31ce43efd50cf23fd435bedf1f2ccd222195130e0fc0cccdbf",
+    "source": "generated: 122,880 rows of an id and 200 whole numbers, in one row group",
+    "writer": "DuckDB v2.0.1, ZSTD, ROW_GROUP_SIZE 122880"
   }
 }

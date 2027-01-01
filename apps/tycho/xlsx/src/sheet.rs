@@ -246,6 +246,8 @@ impl Rows<'_> {
 /// The CSV being written.
 struct Writer {
     names: Names,
+    /// Each field's name, as it was given.
+    given: Vec<String>,
     /// Each sheet column's field, by its place in the sheet.
     fields: Vec<Option<usize>>,
     kinds: Vec<String>,
@@ -297,6 +299,7 @@ impl Writer {
         let name = self.names.give(column, header);
         let asked = self.asked.iter().find(|(asked, _)| *asked == name);
         self.read_as.push(asked.map(|(_, read)| *read));
+        self.given.push(name.clone());
         name
     }
 
@@ -544,6 +547,7 @@ impl Book {
         columns.dedup();
         let mut writer = Writer {
             names: Names::default(),
+            given: Vec::new(),
             fields: Vec::new(),
             kinds: Vec::new(),
             csv: String::with_capacity(piece + (piece >> 3)),
@@ -608,7 +612,7 @@ impl Book {
             ..Totals::default()
         };
         if let Some(found) = scan::scan(bytes.as_ref(), name) {
-            writer.scanned(&found, number.unwrap_or(0), &start.names, &mut totals);
+            writer.scanned(&found, number.unwrap_or(0), &mut totals);
         }
         out(Said::End(&totals));
         Ok(())
@@ -617,9 +621,8 @@ impl Book {
 
 impl Writer {
     /// What the sheet's XML says of its rows under row `header` (from 1; 0
-    /// with none) and of its columns, `names` those the sheet started with,
-    /// into `totals`.
-    fn scanned(&self, found: &scan::Found, header: u32, names: &[String], totals: &mut Totals) {
+    /// with none) and of its columns, those found late too, into `totals`.
+    fn scanned(&self, found: &scan::Found, header: u32, totals: &mut Totals) {
         let field = |column: u32| self.fields.get(column as usize).copied().flatten();
         totals.scanned = true;
         totals.hidden_rows = found
@@ -627,8 +630,6 @@ impl Writer {
             .iter()
             .filter(|row| **row > header)
             .count() as u32;
-        // A column found after the start has no name here: it is said by
-        // the app, which has them all.
         totals.hidden_columns = (0..self.fields.len() as u32)
             .filter(|column| {
                 found
@@ -637,7 +638,7 @@ impl Writer {
                     .any(|(first, last)| (first..=last).contains(&column))
             })
             .filter_map(field)
-            .filter_map(|field| names.get(field).cloned())
+            .filter_map(|field| self.given.get(field).cloned())
             .collect();
         for (cells, merged) in [(&found.merged, true), (&found.uncomputed, false)] {
             for (row, column) in cells {

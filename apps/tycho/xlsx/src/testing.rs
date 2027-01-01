@@ -43,9 +43,20 @@ pub fn sheet_of(rows: &str, after: &str) -> Vec<u8> {
     zipped_as("xl/workbook.xml", None, rows, after)
 }
 
+/// The same, `before` the sheet's XML from its start: its columns, then its
+/// `<sheetData>`, opened.
+pub fn sheet_with(before: &str, after: &str) -> Vec<u8> {
+    let (columns, rows) = before.split_once("<sheetData>").expect("its data");
+    workbook_of("xl/workbook.xml", None, columns, rows, after)
+}
+
 /// The same, its main part named `main` and typed `kind` in the zip's list of
 /// types.
 pub fn zipped_as(main: &str, kind: Option<&str>, rows: &str, after: &str) -> Vec<u8> {
+    workbook_of(main, kind, "", rows, after)
+}
+
+fn workbook_of(main: &str, kind: Option<&str>, columns: &str, rows: &str, after: &str) -> Vec<u8> {
     const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
     const OFFICE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
     const PACKAGE: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
@@ -72,7 +83,7 @@ pub fn zipped_as(main: &str, kind: Option<&str>, rows: &str, after: &str) -> Vec
         ),
         (
             "xl/worksheets/sheet1.xml",
-            &format!(r#"<worksheet xmlns="{MAIN}"><sheetData>{rows}{after}"#),
+            &format!(r#"<worksheet xmlns="{MAIN}">{columns}<sheetData>{rows}{after}"#),
         ),
         // Style 1 is Japanese Excel's own date (`yyyy年m月d日`), 2 its time, 3 digits
         // with marks among them (`000-00-0000`).

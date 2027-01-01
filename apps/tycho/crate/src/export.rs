@@ -540,6 +540,7 @@ impl Sample {
 /// (a sort's copy): a text's no more than its header where its pages are
 /// smaller, since a short one is held in it. Read by [`Footer::read`].
 pub fn footer_sql(name: &str) -> String {
+    let file = string_literal(name);
     let a_row = |sum: &str| {
         format!(
             "ceil(greatest(max({sum} / greatest(row_group_num_rows, {SAMPLE_ROWS})), \
@@ -550,15 +551,17 @@ pub fn footer_sql(name: &str) -> String {
         "SELECT path_in_schema AS name, sum(total_compressed_size)::BIGINT AS bytes, \
          {} AS items, {} AS held, ceil(sum(coalesce(fixed_bytes, \
          greatest(16 * num_values, total_uncompressed_size))) / \
-         greatest(sum(row_group_num_rows), 1))::BIGINT AS mean FROM (SELECT *, \
+         greatest(sum(row_group_num_rows), 1))::BIGINT AS mean, \
+         max(CASE WHEN (SELECT any_value(created_by) FROM parquet_file_metadata({file})) \
+         LIKE 'DuckDB%' THEN greatest(total_uncompressed_size, coalesce(fixed_bytes, 0)) \
+         ELSE least(total_uncompressed_size, {PAGE}) END)::BIGINT AS page FROM (SELECT *, \
          coalesce(fixed_bytes, 16 * num_values + total_uncompressed_size) AS held_bytes \
          FROM (SELECT *, \
          CASE WHEN type = 'BOOLEAN' THEN num_values WHEN type IN ('INT32', 'FLOAT') \
          THEN 4 * num_values WHEN type IN ('INT64', 'DOUBLE', 'INT96') THEN 8 * num_values \
-         END AS fixed_bytes FROM parquet_metadata({}))) GROUP BY path_in_schema",
+         END AS fixed_bytes FROM parquet_metadata({file}))) GROUP BY path_in_schema",
         a_row("num_values"),
         a_row("held_bytes"),
-        string_literal(name)
     )
 }
 
@@ -573,7 +576,16 @@ pub struct Leaf {
     pub held: u64,
     /// The bytes they take as a sort's copy holds them, over the file.
     pub mean: u64,
+    /// The most of it a query holds unzipped at once: DuckDB writes a
+    /// column's chunk as one page, any other program in pages of up to
+    /// [`PAGE`].
+    pub page: u64,
 }
+
+/// The bytes of a page every other program cuts a column's chunk by, as
+/// Parquet's own libraries set it (1,000,000 numbers pyarrow wrote, 201 to a
+/// row, held 51 MiB for DuckDB's 1,629).
+const PAGE: u64 = 1 << 20;
 
 /// What [`footer_sql`] answered: each column's leaves.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -585,9 +597,9 @@ impl Footer {
         use seiza_duckdb::sql::column;
 
         let name = column(result, "name")?;
-        let [bytes, items, held, mean] =
-            ["bytes", "items", "held", "mean"].map(|name| column(result, name));
-        let (bytes, items, held, mean) = (bytes?, items?, held?, mean?);
+        let [bytes, items, held, mean, page] =
+            ["bytes", "items", "held", "mean", "page"].map(|name| column(result, name));
+        let (bytes, items, held, mean, page) = (bytes?, items?, held?, mean?, page?);
         let count = |row: usize, at: usize| match result.value(row, at) {
             Some(Value::Int(n)) => u64::try_from(n).unwrap_or(0),
             Some(Value::UInt(n)) => n,
@@ -605,6 +617,7 @@ impl Footer {
                     items: count(row, items),
                     held: count(row, held),
                     mean: count(row, mean),
+                    page: count(row, page),
                 })
             })
             .collect::<Result<_, _>>()
@@ -649,6 +662,15 @@ impl Footer {
             }
         }
         crate::peak::Row { bytes, items }
+    }
+
+    /// The pages a query of its columns `kept` of `names` holds at once
+    /// (`crate::peak::Sheet`).
+    pub fn pages(&self, kept: &[&str], names: &[&str]) -> u64 {
+        self.0
+            .iter()
+            .filter(|leaf| owner(&leaf.path, names).is_some_and(|name| kept.contains(&name)))
+            .fold(0, |sum: u64, leaf| sum.saturating_add(leaf.page))
     }
 
     /// What a row holds of its columns `kept` of `names` in a sort's copy,

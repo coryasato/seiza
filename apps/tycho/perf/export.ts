@@ -107,6 +107,12 @@
 //     the notice (Excel 15); a view with no rows; more rows than a sheet
 //     holds said in Share, its panel, and the bar (Excel 14); one stopped as
 //     it is written, nothing left.
+// bookends (XLSX, ×3 filtered to a sheet; its ends): stopped as its module is
+//     fetched and as its size is measured, no row sent for it after; DuckDB
+//     stopped under it as it is written; what writes it failing, said in
+//     words, and ended by the browser with nothing said, its Stop still
+//     ending it; its view closed, asked first; after each no worker of its
+//     own is left, nothing is held, and the next is written whole.
 // phone (390×760, touch): Share the top bar's icon, its menu a sheet; an
 //     export from it saved.
 // ends (the sample; its machine's ends): a download's entry and notice
@@ -147,13 +153,13 @@
 // nested-files nested-`); `data/`'s native DuckDB (`just tycho data-deps`). Against
 // the dev server by default (`just tycho dev`); pass the preview's URL for
 // the release build.
-// Usage: node apps/tycho/perf/export.ts [url] [--only shapes,odd,lines,order,long,nostore,phone,ends,stops,correct] [--browsers chromium,firefox,webkit]
+// Usage: node apps/tycho/perf/export.ts [url] [--only shapes,odd,lines,order,long,nostore,phone,books,bookends,ends,stops,correct] [--browsers chromium,firefox,webkit]
 
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import { chromium, firefox, webkit, type BrowserContext, type BrowserType, type Page } from '@playwright/test';
+import { chromium, firefox, webkit, type BrowserContext, type BrowserType, type Page, type Worker } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
 import { Digits, iso, NUMBER, parsed, WORDS, zeroed } from '../data/jsonl-lines.ts';
 import { arrows, read as readDuckDB } from './duckdb-side.ts';
@@ -185,7 +191,7 @@ const flag = (name: string) => {
   const at = args.indexOf(name);
   return at >= 0 ? args[at + 1]!.split(',') : null;
 };
-const SCENARIOS = flag('--only') ?? ['shapes', 'odd', 'lines', 'order', 'long', 'nostore', 'phone', 'books', 'ends', 'stops', 'correct'];
+const SCENARIOS = flag('--only') ?? ['shapes', 'odd', 'lines', 'order', 'long', 'nostore', 'phone', 'books', 'bookends', 'ends', 'stops', 'correct'];
 const BROWSERS = flag('--browsers') ?? ['chromium', 'firefox', 'webkit'];
 const TIMEOUT = 60_000;
 const STEP = 15_000;
@@ -253,6 +259,10 @@ type G = {
   /** A JSONL's count of its values written as text, held back while set,
    *  or failed. */
   __xCount?: 'hold' | 'fail' | null;
+  /** A workbook's rows read for its size: their answer held back while set. */
+  __xSizing?: boolean;
+  /** The streamed queries sent for workbooks: for a size, and for a file. */
+  __xStreams?: { sizes: number; files: number };
   /** Each CSV chunk's `CREATE` waits this many ms first, while set. */
   __xSlowChunks?: number;
   __xClip?: string[];
@@ -327,6 +337,8 @@ function stubs(noStorage: boolean): void {
   g.__xSlowCopy = false;
   g.__xSlowChunks = 0;
   g.__xCount = null;
+  g.__xSizing = false;
+  g.__xStreams = { sizes: 0, files: 0 };
   type Bridge = { query(sql: string, ...rest: unknown[]): Promise<unknown> };
   let bridge: Bridge | undefined;
   // wait: fixed, the fixture's held-back delay
@@ -347,7 +359,11 @@ function stubs(noStorage: boolean): void {
         if (g.__xSlowChunks && /^CREATE TABLE tycho_csv\./.test(sql)) await wait(g.__xSlowChunks);
         const counts = / AS n0_0\b/.test(sql);
         if (counts && g.__xCount === 'fail') throw new Error('The check refused this read.');
+        const streams = sql.startsWith('/*tycho:rows ');
+        const sizes = streams && / LIMIT \d+$/.test(sql);
+        if (streams) g.__xStreams![sizes ? 'sizes' : 'files'] += 1;
         const answer = await query.call(given, sql, ...rest);
+        if (sizes) while (g.__xSizing) await wait(50);
         if (counts) while (g.__xCount === 'hold') await wait(50);
         if (/^COPY /.test(sql)) while (g.__xSlowCopy) await wait(50);
         return answer;
@@ -1880,6 +1896,104 @@ async function books(ctx: Ctx): Promise<void> {
   await nothingHeld(page, check, 'after the Stop');
 }
 
+/** The worker a workbook is written in, once there is one; `SheetWriter` is
+ *  the module's, which the reader's worker has too, and reads nothing here. */
+async function bookWriter(page: Page, before: Worker[]): Promise<Worker> {
+  return until('what writes the workbook', async () => page.workers().find((worker) => !before.includes(worker)), (worker) => !!worker, STEP).then((worker) => worker!);
+}
+
+/** Every way an XLSX export ends but by being saved. */
+async function bookends(ctx: Ctx): Promise<void> {
+  const { page, context, check, browser } = ctx;
+  await open(page, X3);
+  await ensureLog(page);
+  const name = await g(page, (x) => x.__tychoView!.source.name);
+  const opened = await secondView(page);
+  await command(page, 'filter H < 16');
+  await noTasks(page, LONG);
+  const idle = page.workers();
+  const settled = async (what: string) => {
+    await noTasks(page, TIMEOUT);
+    await nothingHeld(page, check, what);
+    const workers = await until('its worker gone', async () => page.workers().length, (n) => n <= idle.length, STEP).catch(() => page.workers().length);
+    check(`${what}: no worker of its own left`, workers <= idle.length, `${idle.length} before, ${workers} after`);
+    check(`${what}: the prompt off`, !(await prompts(page)), '');
+  };
+  const writes = (task: Task) => (task.progress?.done ?? 0) > 0;
+  /** An export asked, `step` taken once its task `is` there, and how it ended. */
+  const ends = async (at: string, is: (task: Task) => boolean, step: (task: Task) => Promise<unknown>) => {
+    const count = (await exportEntries(page)).length + 1;
+    await command(page, 'export xlsx');
+    const task = await until(at, async () => (await exportTasks(page))[0], (task) => !!task && is(task), TIMEOUT);
+    await step(task!);
+    return (await ended(page, count, TIMEOUT)).reply;
+  };
+  const streams = () => g(page, (x) => ({ ...x.__xStreams! }));
+
+  // Stopped as its module is fetched: the module lands later, and starts nothing.
+  let go = () => {};
+  const gate = new Promise<void>((resolve) => (go = resolve));
+  await context.route('**/tycho_xlsx_bg-*.wasm', async (route) => {
+    await gate;
+    await route.continue();
+  });
+  let reply = await ends('its module being fetched', (task) => /^Loading XLSX support/.test(task.reads), (task) => stopTask(page, task.id).finally(go));
+  check('stopped as its module is fetched', reply === 'Stopped. Nothing was saved.', reply);
+  await context.unroute('**/tycho_xlsx_bg-*.wasm');
+  await settled('stopped as its module is fetched');
+  check('no row was read for it', (await streams()).files === 0, JSON.stringify(await streams()));
+
+  // Stopped as its size is measured, on a view not sized yet.
+  await set(page, { __xSizing: true });
+  await page.evaluate(() => void (globalThis as unknown as { __tychoCommand: (text: string) => number }).__tychoCommand('hide albedo'));
+  const files = (await streams()).files;
+  reply = await ends('its size being measured', (task) => /^Measuring /.test(task.reads), async (task) => {
+    await stopTask(page, task.id);
+    await set(page, { __xSizing: false });
+  }).catch(async (error: Error) => {
+    await set(page, { __xSizing: false });
+    return error.message;
+  });
+  check('stopped as its size is measured', reply === 'Stopped. Nothing was saved.', reply);
+  check('no row was sent to a file after it', (await streams()).files === files, JSON.stringify(await streams()));
+  await settled('stopped as its size is measured');
+
+  // What writes it failing, and ended with nothing said.
+  const before = page.workers();
+  reply = await ends('its rows being written', writes, async () => {
+    const writer = await bookWriter(page, before);
+    // wait: fixed, thrown once the evaluation has answered
+    await writer.evaluate(() => void setTimeout(() => { throw new Error('the check ended it'); }, 0)).catch(() => {});
+  });
+  check('what writes it failing fails it in words', /^Couldn't write "[^"]+\.xlsx": what writes an XLSX file stopped\. Nothing was saved\.$/.test(reply), reply);
+  await settled('what writes it failed');
+  reply = await ends('its rows being written', writes, async (task) => {
+    const writer = await bookWriter(page, before);
+    await writer.evaluate(() => self.close()).catch(() => {});
+    await stopTask(page, task.id);
+  });
+  check('what writes it gone with nothing said: its Stop ends it', reply === 'Stopped. Nothing was saved.', reply);
+  await settled('what writes it gone');
+
+  // Its view closed.
+  reply = await ends('its rows being written', writes, async () => {
+    await page.click(`#views li[data-view="${opened}"] [data-view-menu]`);
+    await page.locator('[data-row-menu] [role=menuitem]', { hasText: /^Close/ }).first().click();
+    await page.locator('[data-row-menu] [role=menuitem]', { hasText: 'Stop it and close' }).click();
+  });
+  check('"Stop it and close": closed, stopped', reply === 'Stopped. Nothing was saved.' && (await views(page)).length === 1, reply);
+  await settled('its view closed');
+
+  // DuckDB stopped under it, which makes a new worker of its own.
+  await command(page, 'filter H < 16');
+  await noTasks(page, LONG);
+  reply = await ends('its rows being written', writes, () => page.evaluate(() => (globalThis as unknown as G).__tychoStopEngine!()));
+  check('DuckDB stopped under it', /^Couldn't write "[^"]+\.xlsx": DuckDB stopped\. Nothing was saved\.$/.test(reply), reply);
+  await duckdbBack(page);
+  await settled('DuckDB stopped under it');
+  await saved(ctx, `${browser}'s next, after all of them,`, 'xlsx', () => command(page, 'export xlsx'), { [name]: X3 }, 'total');
+}
+
 async function phone(ctx: Ctx): Promise<void> {
   const { page, check } = ctx;
   await page.setViewportSize({ width: 390, height: 760 });
@@ -2309,6 +2423,7 @@ const RUNS: Record<string, { run: (ctx: Ctx) => Promise<void>; noStorage?: boole
   nostore: { run: nostore, noStorage: true, needs: X3 },
   phone: { run: phone },
   books: { run: books, needs: X3 },
+  bookends: { run: bookends, needs: X3 },
   ends: { run: ends },
   stops: { run: stops, needs: X3 },
   correct: { run: correct, needs: FIXTURE },

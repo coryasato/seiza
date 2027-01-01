@@ -30,6 +30,10 @@ export type Streamed = { schema: Uint8Array } | { batch: Uint8Array } | { end: t
 /** Batches handed over and not yet done with, past which the next waits:
  *  each is 2,048 rows at most. */
 export const AHEAD = 32;
+/** And their bytes, which nothing counts: DuckDB reads long texts far sooner
+ *  than they're written, and 32 batches of rows of 12 kB are 780 MiB of the
+ *  tab's memory. Rows of up to half a kilobyte never meet it. */
+export const AHEAD_BYTES = 32 * 2 ** 20;
 
 /**
  * The worker's side, run before DuckDB's script. DuckDB-Wasm answers a
@@ -40,8 +44,8 @@ export const AHEAD = 32;
  * - **A marked query is started as a stream** (its message's third value),
  *   so DuckDB makes its rows as they're asked for and holds none.
  * - **Each batch goes to the stream's port,** and the page's answer is null
- *   in its place, held while `AHEAD` of them are out: the query waits for the
- *   writer, and DuckDB is free meanwhile.
+ *   in its place, held while `AHEAD` of them, or `AHEAD_BYTES`, are out: the
+ *   query waits for the writer, and DuckDB is free meanwhile.
  * - **The end is told on the port** before the page hears it. A failure is
  *   the page's alone, as any query's.
  * - **A stream closed** (`STREAM_CLOSE`) lets a held answer go, and what
@@ -52,6 +56,7 @@ const streams = new Map();
 const reading = new Map();
 const asked = new Map();
 const post = self.postMessage.bind(self);
+const full = (stream) => stream.out.length >= ${AHEAD} || stream.bytes >= ${AHEAD_BYTES};
 const release = (stream) => {
   const held = stream.held;
   stream.held = null;
@@ -63,11 +68,12 @@ self.addEventListener('message', (event) => {
   const open = data[${JSON.stringify(STREAM_OPEN)}];
   if (open) {
     event.stopImmediatePropagation();
-    const stream = { port: open.port, out: 0, held: null, closed: false };
+    const stream = { port: open.port, out: [], bytes: 0, held: null, closed: false };
     streams.set(open.stream, stream);
     open.port.onmessage = () => {
-      stream.out--;
-      if (stream.out < ${AHEAD}) release(stream);
+      // Done with in the order they went.
+      stream.bytes -= stream.out.shift();
+      if (!full(stream)) release(stream);
     };
     return;
   }
@@ -114,9 +120,10 @@ self.postMessage = (message, transfer) => {
   }
   message.data = null;
   if (stream.closed) return post(message, []);
-  stream.out++;
+  stream.out.push(bytes.length);
+  stream.bytes += bytes.length;
   stream.port.postMessage({ batch: bytes }, [bytes.buffer]);
-  if (stream.out < ${AHEAD}) post(message, []);
+  if (!full(stream)) post(message, []);
   else stream.held = () => post(message, []);
 };
 }

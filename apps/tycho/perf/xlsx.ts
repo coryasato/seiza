@@ -78,6 +78,10 @@
 //    tab's view; and a view another tab makes while a sheet still loads there
 //    once it's read.
 //
+// 17. `asked`: another sheet asked for while an export is written: kept, and
+//    its question unanswered, each said under its command; the export ending
+//    first, and "Stop it", each opening it.
+//
 // Against the preview by default (`just tycho preview`).
 // Usage: node apps/tycho/perf/xlsx.ts [url] [--only cases,…] [--browsers chromium,…] [--files 10,…]
 
@@ -142,6 +146,8 @@ type G = {
   /** The clipboard's writes, in order. */
   __checkCopied?: string[];
   __checkFull?: boolean;
+  /** A `COPY`'s answer held back while set. */
+  __checkHeld?: boolean;
 };
 
 /** Before the page's scripts: its workbooks' workers and its chunks' names counted. */
@@ -179,7 +185,10 @@ function instrument() {
         // wait: fixed, a chunk's CREATE slowed on ask, so steps land during the load
         if (g.__checkSlow && /^CREATE TABLE tycho_csv\./.test(args[0])) await new Promise((resolve) => setTimeout(resolve, g.__checkSlow));
         if (g.__checkFull && /^SELECT .*duckdb_memory\(\)/s.test(args[0]) && /\bbytes\b/.test(args[0])) args[0] = 'SELECT 2147483648::BIGINT AS bytes';
-        return query.apply(given, args);
+        const answer = await query.apply(given, args);
+        // wait: poll
+        if (/^COPY /.test(args[0])) while (g.__checkHeld) await new Promise((resolve) => setTimeout(resolve, 50));
+        return answer;
       };
       given.registerFile = (name, source) => {
         if (name.endsWith('.sheet')) g.__checkNames!.add(name);
@@ -1116,6 +1125,46 @@ async function saves(page: Page, check: Check): Promise<void> {
   await nothingHeld(page, check, 'after the exports');
 }
 
+async function asked(page: Page, check: Check): Promise<void> {
+  await page.evaluate(() => Object.defineProperty(globalThis, 'showSaveFilePicker', { value: undefined, configurable: true }));
+  await open(page, join(CASES, 'sheets.xlsx'));
+  const control = page.locator('[data-sheet-control]:visible');
+  const hold = (held: boolean) => page.evaluate((held) => void ((globalThis as G).__checkHeld = held), held);
+  const send = (line: string) => page.evaluate((line) => void (globalThis as { __tychoCommand?: (text: string) => number }).__tychoCommand!(line), line);
+  /** What the log says under its newest `line`. */
+  const under = (line: string) => page.evaluate((line) => [...document.querySelectorAll('[data-last-answer]')].filter((at) => at.querySelector('[data-command]')?.textContent === line).map((at) => at.querySelector('[data-reply] > span')?.textContent ?? '').at(-1) ?? '', line);
+  /** `sheet` asked for under an export whose `COPY` is held, its question up. */
+  const ask = async (sheet: string) => {
+    await hold(true);
+    await send('export csv');
+    await page.waitForFunction(() => ((globalThis as { __tychoViews?: { tasks: { kind: string; running: boolean }[] } }).__tychoViews?.tasks ?? []).some((task) => task.kind === 'export' && task.running), null, { timeout: STEP });
+    await send(`read sheet ${sheet}`);
+    return until(() => noticeOf(page), (text) => /Stop it\?/.test(text), page);
+  };
+  let question = await ask('Lookup');
+  await page.click('[data-notice] [aria-label=Dismiss]');
+  let said = await until(() => under('read sheet Lookup'), (text) => /^Not opened/.test(text), page);
+  check('kept: its command says it was not opened', /Stop it\?/.test(question) && /^Not opened: (the export goes on|its question went unanswered)\.$/.test(said) && (await control.innerText()).trim() === 'Summary', `"${question}" · "${said}"`);
+  await hold(false);
+  await until(() => page.evaluate(() => ((globalThis as { __tychoViews?: { tasks: unknown[] } }).__tychoViews?.tasks ?? []).length), (count) => count === 0, page, LONG);
+  const opened = async (what: string, step: () => Promise<unknown>) => {
+    question = await ask('Lookup');
+    await step();
+    said = await until(() => under('read sheet Lookup'), (text) => /^Opened the sheet/.test(text), page, LONG);
+    const shown = (await control.innerText()).trim();
+    check(what, /Stop it\?/.test(question) && said === 'Opened the sheet "Lookup", 4 of 5.' && shown === 'Lookup', `"${question}" · "${said}" · ${shown}`);
+    await hold(false);
+    await settled(page);
+  };
+  await opened('the export ending first: it opens', () => hold(false));
+  await reads(page, 'read sheet "Summary"', true);
+  await opened('"Stop it": it opens', async () => {
+    await page.click('[data-notice-button]');
+    await hold(false);
+  });
+  await nothingHeld(page, check, 'after them');
+}
+
 async function stopped(page: Page, check: Check): Promise<void> {
   await open(page, full('10'));
   const rows = (await probe(page)).rows!;
@@ -1137,7 +1186,7 @@ async function stopped(page: Page, check: Check): Promise<void> {
   await nothingHeld(page, check, 'after the stopped read');
 }
 
-const SCENARIOS: Record<string, (page: Page, check: Check, browser: string) => Promise<void>> = { cases, refusals, lies, unfetched, held, linked, load, stops, said: saidOf, corrects, sheets, stopped, kept: keptSheets, links, rereads, saves, full: fullSheets };
+const SCENARIOS: Record<string, (page: Page, check: Check, browser: string) => Promise<void>> = { cases, refusals, lies, unfetched, held, linked, load, stops, said: saidOf, corrects, sheets, stopped, kept: keptSheets, links, rereads, saves, asked, full: fullSheets };
 const TYPES: Record<string, BrowserType> = { chromium, firefox, webkit };
 for (const name of only ?? []) if (!SCENARIOS[name]) throw new Error(`--only takes ${Object.keys(SCENARIOS).join(', ')}`);
 if ((!only || only.some((name) => ['load', 'stops', 'stopped'].includes(name))) && !existsSync(full('10'))) throw new Error(`${full('10')} is missing: just tycho xlsx-full-files 10`);

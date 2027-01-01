@@ -354,6 +354,14 @@ fn a_parquet_files_estimate_is_its_kept_columns_by_the_share_of_rows() {
             .ends_with("FROM parquet_metadata('tycho/file-1.parquet'))) GROUP BY path_in_schema"),
         "{sql}"
     );
+    // Another program's chunk is cut into pages of 1 MiB; DuckDB's isn't.
+    assert!(
+        sql.contains(
+            "LIKE 'DuckDB%' THEN greatest(total_uncompressed_size, coalesce(fixed_bytes, 0)) \
+             ELSE least(total_uncompressed_size, 1048576) END)::BIGINT AS page"
+        ),
+        "{sql}"
+    );
     let leaf = |path: &str, bytes| Leaf {
         path: path.into(),
         bytes,
@@ -391,6 +399,50 @@ fn a_parquet_files_estimate_is_its_kept_columns_by_the_share_of_rows() {
 }
 
 #[test]
+fn a_footers_answer_is_read_by_its_columns_names() {
+    use arrow::array::{ArrayRef, Int64Array, StringArray};
+    use arrow::ipc::writer::StreamWriter;
+    use arrow::record_batch::RecordBatch;
+    use std::sync::Arc;
+
+    let counts = |values: [i64; 2]| Arc::new(Int64Array::from(values.to_vec())) as ArrayRef;
+    // In another order than it's asked in: each is found by its name.
+    let batch = RecordBatch::try_from_iter([
+        ("page", counts([50, 60])),
+        ("mean", counts([40, 41])),
+        ("held", counts([30, 31])),
+        ("items", counts([20, 21])),
+        ("bytes", counts([10, 11])),
+        (
+            "name",
+            Arc::new(StringArray::from(vec!["id", "tags, list"])) as ArrayRef,
+        ),
+    ])
+    .unwrap();
+    let mut out = Vec::new();
+    let mut writer = StreamWriter::try_new(&mut out, &batch.schema()).unwrap();
+    writer.write(&batch).unwrap();
+    writer.finish().unwrap();
+    drop(writer);
+    let read = Footer::read(&seiza_duckdb::arrow::decode(out).unwrap()).unwrap();
+    let leaf = |path: &str, [bytes, items, held, mean, page]: [u64; 5]| Leaf {
+        path: path.into(),
+        bytes,
+        items,
+        held,
+        mean,
+        page,
+    };
+    assert_eq!(
+        read,
+        Footer(vec![
+            leaf("id", [10, 20, 30, 40, 50]),
+            leaf("tags, list", [11, 21, 31, 41, 60]),
+        ])
+    );
+}
+
+#[test]
 fn a_footers_row_is_its_kept_columns_values_a_lists_counted() {
     let leaf = |path: &str, items, held| Leaf {
         path: path.into(),
@@ -398,6 +450,7 @@ fn a_footers_row_is_its_kept_columns_values_a_lists_counted() {
         items,
         held,
         mean: held / 2,
+        page: held * 10,
     };
     // `embeddings.parquet`'s: 768 floats a row, and a column left out.
     let footer = Footer(vec![
@@ -415,6 +468,8 @@ fn a_footers_row_is_its_kept_columns_values_a_lists_counted() {
     );
     // A sort's copy goes by the file's average, of the columns asked.
     assert_eq!(footer.mean(&["embedding", "note"], &names), 1_536 + 225);
+    // A workbook's query holds the columns asked's pages, and no other's.
+    assert_eq!(footer.pages(&["id", "embedding"], &names), 80 + 30_720);
 }
 
 #[test]

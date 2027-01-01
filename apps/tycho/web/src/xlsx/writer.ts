@@ -20,9 +20,11 @@ export interface Written {
   /** Its bytes, where no file took them and its size wasn't all that was asked. */
   bytes: Uint8Array | null;
   /** Of one written for its size (`sizes`): a workbook of the same columns
-   *  with no rows, and the sheet's XML. */
+   *  with no rows, the sheet's XML, and its rows as DuckDB handed them
+   *  over. */
   empty: number;
   sheet: number;
+  handed: number;
 }
 
 export const WRITER = `
@@ -38,6 +40,7 @@ const begin = async ({ wasm, rows, path, names, kinds, large, sizes }) => {
   const writer = new wasm_bindgen.SheetWriter(names, kinds, large);
   const parts = [];
   let size = 0;
+  let handed = 0;
   const take = (bytes) => {
     if (!bytes.length) return;
     if (!to) parts.push(bytes);
@@ -65,6 +68,7 @@ const begin = async ({ wasm, rows, path, names, kinds, large, sizes }) => {
     try {
       if (data.schema) schema = data.schema;
       else if (data.batch) {
+        handed += data.batch.length;
         take(writer.batch(schema, data.batch));
         rows.postMessage(0);
       } else {
@@ -75,7 +79,7 @@ const begin = async ({ wasm, rows, path, names, kinds, large, sizes }) => {
           to.close();
         }
         const bytes = to ? null : whole();
-        const done = { size, rows: writer.rows(), held: writer.held(), bytes: null, empty: 0, sheet: 0 };
+        const done = { size, rows: writer.rows(), held: writer.held(), bytes: null, empty: 0, sheet: 0, handed };
         if (sizes) {
           const none = new wasm_bindgen.SheetWriter(names, kinds, false);
           done.empty = none.finish().length;

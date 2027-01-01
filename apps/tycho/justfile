@@ -69,7 +69,8 @@ drop-files *args: data-deps
 # label, and 768 floats), each as JSON Lines and Parquet, each Parquet file
 # again with its nested values as JSON text, whole and cut, embeddings-random
 # (floats that don't compress), compresses (lists and text that repeat, tiny on
-# disk), widens (rows wide in their last quarter), nested-typed (types JSON has no form for), and each hand-written
+# disk), widens (rows wide in their last quarter), columns (200 numbers a row,
+# none nested, in one row group), nested-typed (types JSON has no form for), and each hand-written
 # nested case as Parquet; and MANIFEST.json's entries for them and for the
 # hand-written JSON Lines cases (fixtures-src/jsonl/). Pass name parts to
 # build only some.
@@ -865,7 +866,8 @@ trust *args:
 # the save dialog stubbed, the kept copy and the sweep, the odd values, and
 # on data/drop/asteroids-x3.parquet the bar, Stop, the waits, the questions,
 # DuckDB stopped, and a window with no storage; at 390×760 the sheet.
-# --only shapes,odd,lines,order,long,nostore,phone,ends,stops,correct;
+# --only shapes,odd,lines,order,long,nostore,phone,books,bookends,ends,stops,
+# correct;
 # --browsers. Header of
 # perf/export.ts. Against the dev server by default; pass the preview's URL
 # for the release build.

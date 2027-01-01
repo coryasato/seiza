@@ -76,11 +76,18 @@ fn a_size_is_the_first_rows_scaled_past_what_every_workbook_has() {
         bytes: 7_000,
         empty: 5_000,
         sheet: 30_000,
+        handed: 12_301,
     };
     assert_eq!(sized.estimate(100), Estimate::Bytes(7_000));
     assert_eq!(sized.estimate(1_000), Estimate::Bytes(25_000));
     assert_eq!(sized.sheet_of(1_000), 300_000);
-    let none = Sized { rows: 0, ..sized };
+    assert_eq!(sized.handed_a_row(), 124);
+    let none = Sized {
+        rows: 0,
+        handed: 0,
+        ..sized
+    };
+    assert_eq!(none.handed_a_row(), 0);
     assert_eq!(none.estimate(0), Estimate::Bytes(5_000));
     assert!(!large(5 << 29) && large((5 << 29) + 1));
     assert_eq!(

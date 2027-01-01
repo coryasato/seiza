@@ -443,6 +443,24 @@ fn what_the_workbook_hides_merges_and_saved_with_no_result() {
         none,
         [("a", 0), ("b", 0), ("sum", 5), ("zero", 0), ("some", 1)]
     );
+    // A hidden column with no header, its first value past the first piece, is
+    // named as it was when it was found.
+    let mut rows = String::from(
+        r#"<cols><col min="2" max="2" hidden="1"/></cols><sheetData><row r="1"><c r="A1" t="str"><v>id</v></c></row>"#,
+    );
+    for y in 2..=200 {
+        let late = if y > 150 {
+            format!(r#"<c r="B{y}"><v>{y}</v></c>"#)
+        } else {
+            String::new()
+        };
+        rows.push_str(&format!(
+            r#"<row r="{y}"><c r="A{y}"><v>{y}</v></c>{late}</row>"#
+        ));
+    }
+    let late = read(crate::testing::sheet_with(&rows, END), None, 64);
+    assert_eq!(late.names, ["id"]);
+    assert_eq!(late.totals.unwrap().hidden_columns, ["column1"]);
     let (_, plain) = self::totals("types.xlsx");
     assert!(plain.scanned);
     assert_eq!((plain.hidden_rows, plain.hidden_columns.len()), (0, 0));
