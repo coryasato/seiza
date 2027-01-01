@@ -1299,8 +1299,32 @@ fn workbook(machine: &mut Machine, facts: &Facts) -> (u64, Out) {
 fn listed(open: u64) -> Event {
     Event::Listed {
         open,
-        told: Ok("Orders".into()),
+        told: Ok(("Orders".into(), Corrections::default())),
     }
+}
+
+/// A sheet a link's view is of, or the one its kept views were last in front
+/// on, comes with how the visitor reads it: its first read says both.
+#[test]
+fn a_workbook_opens_read_as_its_listing_says() {
+    let corrections = Corrections {
+        as_dates: vec!["due".into()],
+        header: Some(4),
+        ..Corrections::default()
+    };
+    let mut machine = open();
+    let (number, _) = workbook(&mut machine, &UP);
+    let event = Event::Listed {
+        open: number,
+        told: Ok(("March".into(), corrections.clone())),
+    };
+    let out = machine.handle(event, &UP);
+    let read = ReadAs::Sheet("March".into(), corrections);
+    assert!(
+        matches!(out.last(), Some(Effect::Read { read: reads, .. }) if *reads == read),
+        "{out:?}"
+    );
+    assert!(machine.job().unwrap().what().read == read);
 }
 
 /// Nothing open is touched until its sheets are listed; then its first read
@@ -1487,9 +1511,20 @@ fn march() -> What {
     }
 }
 
+/// [`march`] listed, to be read as it was asked.
+fn marched(open: u64) -> Event {
+    let ReadAs::Sheet(sheet, read) = march().read else {
+        unreachable!("a sheet");
+    };
+    Event::Listed {
+        open,
+        told: Ok((sheet, read)),
+    }
+}
+
 /// Another sheet of the workbook shown, or the same under another header's
 /// row, is a choice beside it: the file shown gives way only once the
-/// sheet's start is read, and it opens as it was asked, not as listed.
+/// sheet's start is read.
 #[test]
 fn a_sheet_of_the_workbook_shown_takes_its_place_once_its_start_is_read() {
     let mut machine = open();
@@ -1498,7 +1533,7 @@ fn a_sheet_of_the_workbook_shown_takes_its_place_once_its_start_is_read() {
     assert!(matches!(machine.state(), State::Open { name } if name == "a.parquet"));
     // It is no other file's: nothing is said over the one shown.
     assert_eq!(machine.beside_line(), None);
-    let out = machine.handle(listed(number), &UP);
+    let out = machine.handle(marched(number), &UP);
     assert_eq!(out[0], Effect::ClearNotice);
     assert!(out.contains(&Effect::Replace { again: true }));
     assert!(out.contains(&Effect::Keep {
@@ -1524,6 +1559,36 @@ fn a_sheet_of_the_workbook_shown_takes_its_place_once_its_start_is_read() {
     );
     assert!(
         matches!(&out[..], [Effect::Show(file)] if file.what == march() && file.open == number)
+    );
+}
+
+/// A header's row that only came along, and holds nothing in this file, is
+/// let go as the sheet is listed: it is read as its listing says, then, and
+/// not as it was asked. Held behind an export's question, it is asked again
+/// whole.
+#[test]
+fn a_sheet_is_read_as_its_listing_says() {
+    let found = ("March".to_owned(), Corrections::default());
+    let mut machine = open();
+    let (open_number, _) = machine.sheet(march(), 9.0);
+    let event = |open| Event::Listed {
+        open,
+        told: Ok(found.clone()),
+    };
+    machine.handle(event(open_number), &UP);
+    let read = ReadAs::Sheet(found.0.clone(), found.1.clone());
+    assert!(machine.job().unwrap().what().read == read);
+
+    let exporting = Facts {
+        exporting: true,
+        ..UP
+    };
+    let mut machine = open();
+    let (number, _) = machine.sheet(march(), 9.0);
+    let out = machine.handle(event(number), &exporting);
+    assert!(
+        matches!(&out[..], [Effect::AskExport(Again::Sheet { what, .. })] if **what == march()),
+        "{out:?}"
     );
 }
 

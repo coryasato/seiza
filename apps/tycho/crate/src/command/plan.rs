@@ -127,6 +127,9 @@ impl Numbered {
 /// (`crate::export`).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExportFacts {
+    /// What the file is named after (`crate::export::named_after`); empty
+    /// for none known, which is the view's source's name.
+    pub file: String,
     /// The view's name, the file's after its stem; empty for none known.
     pub view: String,
     /// The rows in view; none while they're counted.
@@ -162,7 +165,11 @@ impl ExportFacts {
     /// gcat-all-rows.csv · 29,118 rows · about 8 MB", each part said once
     /// it's known, and last why Tycho couldn't open it again, if so.
     pub fn saves(&self, view: &Controller, format: crate::export::Format) -> String {
-        let name = crate::export::file_name(&view.source().name, &self.view, &self.dated(), format);
+        let file = match &*self.file {
+            "" => &view.source().name,
+            file => file,
+        };
+        let name = crate::export::file_name(file, &self.view, &self.dated(), format);
         let mut words = format!("Saves {name}");
         if let Some(rows) = self.rows {
             let s = if rows == 1 { "" } else { "s" };
@@ -2428,6 +2435,7 @@ mod tests {
                     name: "quakes.csv".into(),
                     rows: 25_000,
                     read: None,
+                    sheet: None,
                 },
                 &file,
             ),
@@ -2464,6 +2472,7 @@ mod tests {
         assert_eq!(plan.steps[0].line, "export csv");
         assert_eq!(plan.steps[0].json, serde_json::json!({ "export": "csv" }));
         catalog.export = ExportFacts {
+            file: String::new(),
             view: "All rows".into(),
             rows: Some(29_118),
             estimates: Estimates {
@@ -3693,6 +3702,7 @@ mod tests {
                     name: "launches.csv".into(),
                     rows: 10,
                     read: None,
+                    sheet: None,
                 },
                 &file,
             ),
@@ -4568,6 +4578,7 @@ mod tests {
                 name: "sales.xlsx".into(),
                 rows: 96,
                 read: None,
+                sheet: None,
             },
             &columns,
         );
@@ -4944,6 +4955,7 @@ mod tests {
                     name: "quakes.parquet".into(),
                     rows: 1,
                     read: None,
+                    sheet: None,
                 },
                 plain.view.columns(),
             );
@@ -4963,6 +4975,7 @@ mod tests {
                 name: "evals.jsonl".into(),
                 rows: 1,
                 read: None,
+                sheet: None,
             },
             plain.view.columns(),
         );

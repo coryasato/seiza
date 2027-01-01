@@ -398,29 +398,29 @@ impl Workbench {
             Some(load) if load.state == super::IngestState::Loading => {
                 return Err(crate::table::still_loading("copy the SQL"));
             }
-            Some(load) if matches!(load.state, super::IngestState::Stopped(_)) => {
-                let file = match load.reading {
-                    super::LoadReading::Csv { .. } => "CSV",
-                    super::LoadReading::Lines { .. } => "JSONL file",
-                    super::LoadReading::Sheet { .. } => "sheet",
-                };
-                return Err(format!(
-                    "Tycho read only part of this {file}, so SQL over the whole file wouldn't give the view's rows."
-                ));
-            }
-            // The Parquet file it names isn't written yet
-            // (`docs/DECISIONS.md`, "Scope", 2026-12-30, "\"Copy as SQL\" on a
-            // workbook…").
-            Some(load) if matches!(load.reading, super::LoadReading::Sheet { .. }) => {
-                return Err("Tycho can't copy an XLSX file's view as SQL yet.".into());
-            }
-            Some(load) => match &load.reading {
-                super::LoadReading::Sheet { .. } => FileRead::Parquet,
-                super::LoadReading::Csv { reading, .. } => FileRead::Csv {
+            Some(load) => match (&load.reading, &load.state) {
+                // Over a Parquet file of the rows Tycho read, the whole
+                // sheet's or not (`docs/DECISIONS.md`, "Scope", 2026-12-30,
+                // "\"Copy as SQL\" on a workbook…").
+                (super::LoadReading::Sheet { reading }, state) => {
+                    let part =
+                        reading.totals.is_none() || matches!(state, super::IngestState::Stopped(_));
+                    FileRead::sheet(&view.source().name, &reading.sheet, part)
+                }
+                (reading, super::IngestState::Stopped(_)) => {
+                    let file = match reading {
+                        super::LoadReading::Lines { .. } => "JSONL file",
+                        _ => "CSV",
+                    };
+                    return Err(format!(
+                        "Tycho read only part of this {file}, so SQL over the whole file wouldn't give the view's rows."
+                    ));
+                }
+                (super::LoadReading::Csv { reading, .. }, _) => FileRead::Csv {
                     read: reading.copied(own.columns()),
                     unzipped: load.unzipped,
                 },
-                super::LoadReading::Lines { reading, marked } => FileRead::Jsonl {
+                (super::LoadReading::Lines { reading, marked }, _) => FileRead::Jsonl {
                     columns: reading.columns.clone(),
                     marked: *marked,
                     unzipped: load.unzipped,
@@ -640,12 +640,14 @@ impl Workbench {
             return Err(crate::table::still_loading(crate::table::ADD_A_VIEW));
         }
         let open = self.file_open();
+        let set_aside = self.set_aside();
         let Load::Open { views, .. } = &mut self.load else {
             return Err("No file is open.".into());
         };
         views.room().map_err(|why| why.to_string())?;
+        let count = views.list().len();
         // The ceiling is the workbook's: every sheet's views count.
-        if views.list().len() + self.sheets.set_aside() >= crate::views::MOST {
+        if count + set_aside >= crate::views::MOST {
             return Err(crate::views::FULL.into());
         }
         let engine = cx.global::<seiza_duckdb::Engine>().clone();

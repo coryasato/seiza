@@ -98,12 +98,12 @@ interface Cell {
   /** A shared string's own XML, given its index when the sheet is written. */
   shared?: string;
 }
-const num = (value: number | string, style?: Style): Cell => ({ style, inside: `<v>${value}</v>` });
+export const num = (value: number | string, style?: Style): Cell => ({ style, inside: `<v>${value}</v>` });
 const text = (value: string, style?: Style): Cell => ({ type: 's', style, inside: '', shared: `<t${space(value)}>${xml(value)}</t>` });
 const shared = (inside: string): Cell => ({ type: 's', inside: '', shared: inside });
 const inline = (value: string): Cell => ({ type: 'inlineStr', inside: `<is><t${space(value)}>${xml(value)}</t></is>` });
 const bool = (value: boolean): Cell => ({ type: 'b', inside: `<v>${value ? 1 : 0}</v>` });
-const error = (code: string): Cell => ({ type: 'e', inside: `<v>${code}</v>` });
+export const error = (code: string): Cell => ({ type: 'e', inside: `<v>${code}</v>` });
 /** A formula and its saved result, of `type`; none saved without `value`. */
 const formula = (source: string, value?: number | string, type?: 'str' | 'b' | 'e', style?: Style): Cell => ({ type, style, inside: `<f>${xml(source)}</f>${value === undefined ? '' : `<v>${xml(String(value))}</v>`}` });
 /** A cell with a style and nothing in it. */

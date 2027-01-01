@@ -205,6 +205,8 @@ struct Seen {
     cancel_due: bool,
     /// What it must say of its values written as text.
     texts: Texts,
+    /// What it must say of the cells its file's reading emptied.
+    emptied: Vec<String>,
 }
 
 impl Seen {
@@ -565,6 +567,13 @@ impl Model {
                 _ => Pick::Canceled,
             }),
             Await::Admit if ok => Event::Admitted(Ok(Admission {
+                emptied: {
+                    let emptied = vec![format!("{id:?} emptied")];
+                    if let Some(seen) = self.seen.get_mut(&id) {
+                        seen.emptied.clone_from(&emptied);
+                    }
+                    emptied
+                },
                 count: {
                     let count = [Count::Read, Count::None, Count::LeftOut][(id.0 as usize) % 3];
                     if count == Count::LeftOut
@@ -830,8 +839,11 @@ impl Model {
                         | Said::Unmeasured { .. }
                         | Said::Changed { .. }
                 );
-                if let Said::Saved { texts, .. } | Said::Sent { texts, .. } = &said {
+                if let Said::Saved { texts, emptied, .. } | Said::Sent { texts, emptied, .. } =
+                    &said
+                {
                     assert_eq!(*texts, seen.texts, "{owner:?} says what wasn't counted");
+                    assert_eq!(*emptied, seen.emptied, "{owner:?} says another's cells");
                 }
                 if seen.finals > 0 {
                     assert!(

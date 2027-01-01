@@ -1552,7 +1552,7 @@ async function outside(run: Run): Promise<void> {
     ...[0.1, 0.5, 0.9].map((part) => ({ what: `cut short at ${Math.round(part * 100)}%`, fragment: good.slice(0, Math.max(8, Math.floor(good.length * part))), expect: 'unreadable' as const })),
     { what: 'cut short by one character', fragment: good.slice(0, -1), expect: 'unreadable' },
     { what: "a later version's letter", fragment: pack(view1(), 'b'), expect: 'newer' },
-    { what: 'a later version', fragment: pack(JSON.stringify({ v: 2, source: { kind: 'sample', name: SAMPLE }, computed: [{ sql: '1' }] })), expect: 'newer' },
+    { what: 'a later version', fragment: pack(JSON.stringify({ v: 3, source: { kind: 'sample', name: SAMPLE }, computed: [{ sql: '1' }] })), expect: 'newer' },
     { what: 'one holding "export"', fragment: pack(view1({ export: 'csv' })), expect: 'unreadable' },
     { what: 'one holding a URL in its source', fragment: pack(view1({}, { kind: 'url', name: 'x.parquet', url: 'https://example.com/x.parquet' })), expect: 'unreadable' },
     { what: 'one holding a field no state has', fragment: pack(view1({ computed: [{ name: 'x', sql: 'SELECT 1' }] })), expect: 'unreadable' },

@@ -256,10 +256,14 @@ pub enum Event {
         told: Result<Kind, String>,
         corrections: Corrections,
     },
-    /// A workbook's sheets listed: the one it opens at, or why it doesn't.
+    /// A workbook's sheets listed: the one it opens at, and how the visitor
+    /// reads it (a link's sheet and corrections, or the kept ones), or why
+    /// it doesn't open. One asked for by its name says the same: as it was
+    /// asked, or without a header's row that holds nothing and that the
+    /// visitor didn't ask for now.
     Listed {
         open: u64,
-        told: Result<String, crate::xlsx::Refused>,
+        told: Result<(String, Corrections), crate::xlsx::Refused>,
     },
     /// The sample's row pressed.
     Sample {
@@ -966,7 +970,7 @@ impl Machine {
     fn listed(
         &mut self,
         open: u64,
-        told: Result<String, crate::xlsx::Refused>,
+        told: Result<(String, Corrections), crate::xlsx::Refused>,
         facts: &Facts,
         out: &mut Out,
     ) {
@@ -991,12 +995,18 @@ impl Machine {
             (Ok(_), Some(what)) if facts.exporting => {
                 out.push(Effect::AskExport(Again::Sheet { open, what, at }));
             }
-            (Ok(_), Some(what)) => {
+            // Read as its listing says: a header's row nobody asks for now
+            // may have been let go.
+            (Ok((sheet, corrections)), Some(what)) => {
                 out.push(Effect::ClearNotice);
-                self.begin(Job::new(number, *what, at), facts, out);
+                let what = What {
+                    read: ReadAs::Sheet(sheet, corrections),
+                    ..*what
+                };
+                self.begin(Job::new(number, what, at), facts, out);
             }
-            (Ok(sheet), None) => {
-                let read = ReadAs::Sheet(sheet, Corrections::default());
+            (Ok((sheet, corrections)), None) => {
+                let read = ReadAs::Sheet(sheet, corrections);
                 self.take_place(number, name, read, more, from, at, asks, facts, out);
             }
             (Err(why), _) => {

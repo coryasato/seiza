@@ -600,7 +600,16 @@ impl Model {
             Await::List => {
                 use crate::xlsx::Refused as Why;
                 let told = match how % 4 {
-                    0 | 1 => Ok("Orders".to_owned()),
+                    0 => Ok(("Orders".to_owned(), Corrections::default())),
+                    // A link's sheet, or a kept one, read its own way.
+                    1 => {
+                        let header = Some((how % 5) as u32);
+                        let read = Corrections {
+                            header,
+                            ..Corrections::default()
+                        };
+                        Ok(("March".to_owned(), read))
+                    }
                     2 => Err(Why::Password),
                     _ => Err(Why::Unfetched),
                 };

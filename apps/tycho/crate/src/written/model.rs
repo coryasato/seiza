@@ -210,10 +210,26 @@ impl Rng {
                 "name": if self.one_in(3) { self.hostile() } else { "gcat.parquet".into() },
             },
         });
+        // A workbook's, its sheet's name and its corrections anyone's; now
+        // and then one that isn't says a sheet too.
+        let workbook = self.one_in(5);
+        if workbook {
+            state["v"] = json!(2 - u32::from(self.one_in(20)));
+            state["source"]["kind"] = json!("xlsx");
+            if self.one_in(3) {
+                state["source"]["read"] = json!({
+                    "as_dates": [self.column(file)],
+                    "header": self.below(5),
+                });
+            }
+        }
+        if workbook != self.one_in(40) {
+            state["source"]["sheet"] = json!(self.hostile());
+        }
         if self.one_in(3) {
             state["name"] = json!(self.hostile());
         }
-        if self.one_in(8) {
+        if !workbook && self.one_in(8) {
             state["source"]["read"] = json!({
                 "as_text": [self.column(file)],
                 "numbers": "decimal comma",
@@ -329,6 +345,8 @@ fn code(sql: &str) -> String {
 #[derive(Debug, Default)]
 struct Tally {
     read: u64,
+    /// Opened over a workbook's sheet.
+    sheets: u64,
     opened: u64,
     rows: u64,
     groupings: u64,
@@ -383,11 +401,13 @@ fn hold(text: &str, file: &[ColumnInfo], tally: &mut Tally) -> Result<(), String
         }
     };
     tally.opened += 1;
+    tally.sheets += u64::from(written.source.sheet.is_some());
     let source = SourceView {
         kind: written.source.kind,
         name: written.source.name.clone(),
         rows: 1_000,
         read: None,
+        sheet: written.source.sheet.clone(),
     };
     let mut view = opening.made(source);
     if opening.is_pivot() {
@@ -542,6 +562,7 @@ fn no_written_state_names_anything_but_the_files_columns_and_literals() {
     if count >= COUNT {
         let Tally {
             read,
+            sheets,
             opened,
             rows,
             groupings,
@@ -555,6 +576,7 @@ fn no_written_state_names_anything_but_the_files_columns_and_literals() {
         assert!(opened > count / 10, "{tally:?}");
         assert!(refused > count / 10, "{tally:?}");
         for (kind, seen) in [
+            ("sheets", sheets),
             ("rows", rows),
             ("groupings", groupings),
             ("pivots", pivots),

@@ -15,6 +15,12 @@
 //!   didn't fit is carried as it was written, opened or not.
 //! - **All rows is a view like another,** first, under [`ALL_ROWS_ID`]:
 //!   two tabs' All rows are one view.
+//! - **A workbook is one entry** ([`Where::Workbook`]), each view naming
+//!   its sheet (`docs/DECISIONS.md`, "Scope", 2026-12-30, "A workbook is
+//!   kept as one entry…"): every sheet kept has an All rows of its own,
+//!   before its other views, under an id its sheet's name makes
+//!   ([`all_rows_id`]), so two tabs' All rows of one sheet are one view and
+//!   of two are two. The caps count every sheet's views together.
 //! - **The caps:** [`super::VIEW_MOST`] a view, [`ENTRY_MOST`] an entry,
 //!   [`FILES_MOST`] files, each in UTF-8 bytes of the text stored
 //!   ([`Entry::fits`], [`List::room_for`]). A size is [`Entry::size`], and
@@ -32,18 +38,24 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{AT_MOST, From, Unread, VIEW_MOST, Written, is_id, read_value};
+use super::{AT_MOST, From, Unread, VIEW_MOST, Written, is_id, read_value, version_of};
+use crate::read::Corrections;
 use crate::table::Density;
 use crate::view::SourceKind;
 
 #[cfg(test)]
 pub(crate) mod tests;
 
-/// An entry's version, a file's and the settings' alike: a build reads its
+/// A file's entry's version: a build reads its
 /// own and every earlier one, and leaves a later one as it is. It goes up
 /// with [`super::VERSION`], and whenever an entry gains what an earlier
-/// build would lose by writing it back.
-pub const ENTRY_VERSION: u32 = 1;
+/// build would lose by writing it back. An entry is written at its file's
+/// kind's version ([`version_of`]), as its views are.
+pub const ENTRY_VERSION: u32 = 2;
+
+/// The settings' version: they gained nothing at 2, so an older build's
+/// tab still reads and writes them.
+pub const SETTINGS_VERSION: u32 = 1;
 
 /// The most a file's entry holds, in UTF-8 bytes of its text.
 pub const ENTRY_MOST: usize = 256 * 1024;
@@ -69,9 +81,34 @@ pub const SETTINGS_KEY: &str = "tycho:settings";
 /// What a file's key starts with, before where it's from and its name.
 const VIEWS: &str = "tycho:views:";
 
-/// All rows' kept id, in every tab and every file. No made id is this
-/// short.
+/// All rows' kept id, in every tab and every file but a workbook
+/// ([`all_rows_id`]). No made id is this short.
 pub const ALL_ROWS_ID: &str = "all";
+
+/// All rows' kept id where it is of `sheet`, a workbook's: "all-" and the
+/// name's FNV-1a hash, so every tab and every visit gives one sheet's the
+/// same. An id holds too few characters, and no made one a `-`, for the
+/// name itself. None: [`ALL_ROWS_ID`].
+pub fn all_rows_id(sheet: Option<&str>) -> String {
+    let Some(sheet) = sheet else {
+        return ALL_ROWS_ID.to_owned();
+    };
+    let hash = sheet.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("{ALL_ROWS_ID}-{hash:016x}")
+}
+
+/// Whether `id` is an All rows', of a file or of a sheet.
+pub fn is_all_rows(id: &str) -> bool {
+    id.strip_prefix(ALL_ROWS_ID)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+}
+
+/// The id of the All rows beside `view`: its file's, or its sheet's.
+pub fn all_rows_beside(view: &Written) -> String {
+    all_rows_id(view.source.sheet.as_deref())
+}
 
 /// The most the settings' text holds: a few words, so anything longer is
 /// not Tycho's.
@@ -85,6 +122,10 @@ pub enum Where {
     /// The visitor's device: a Parquet file, a CSV, or a JSON Lines file,
     /// told apart by their names.
     Device,
+    /// A workbook from the visitor's device, its views each of a sheet: a
+    /// key of its own, since one under a CSV's name opens too, and a file
+    /// of no sheet must never take its entry.
+    Workbook,
     /// A host's address. Only its name is kept, never the address.
     Url,
 }
@@ -93,9 +134,8 @@ impl Where {
     pub fn of(kind: SourceKind) -> Self {
         match kind {
             SourceKind::Sample => Self::Sample,
-            SourceKind::Parquet | SourceKind::Csv | SourceKind::Jsonl | SourceKind::Xlsx => {
-                Self::Device
-            }
+            SourceKind::Parquet | SourceKind::Csv | SourceKind::Jsonl => Self::Device,
+            SourceKind::Xlsx => Self::Workbook,
             SourceKind::Url => Self::Url,
         }
     }
@@ -104,6 +144,7 @@ impl Where {
         match self {
             Self::Sample => "sample",
             Self::Device => "device",
+            Self::Workbook => "workbook",
             Self::Url => "url",
         }
     }
@@ -153,7 +194,8 @@ pub struct Entry {
     /// it; none reads as All rows.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub front: Option<String>,
-    /// The views, All rows first, in the order of the last tab to write.
+    /// The views, All rows first (a workbook's: each sheet's before its
+    /// others), in the order of the last tab to write.
     pub views: Vec<Written>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub closed: Vec<Tombstone>,
@@ -163,7 +205,6 @@ pub struct Entry {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Parsed {
-    #[allow(dead_code)]
     v: u32,
     kind: SourceKind,
     name: String,
@@ -188,7 +229,7 @@ impl Entry {
     /// A file's entry with nothing in it yet.
     pub fn new(kind: SourceKind, name: &str, opened: u64) -> Self {
         Self {
-            v: ENTRY_VERSION,
+            v: version_of(kind),
             kind,
             name: name.to_owned(),
             opened,
@@ -245,6 +286,22 @@ impl Entry {
             .and_then(|id| self.view(id))
             .or_else(|| self.views.first())
     }
+
+    /// The sheet a workbook opens at, its view in front's, and how the
+    /// visitor reads it: its All rows' (every view of a sheet has one
+    /// reading). None for any other file.
+    pub fn opens_at(&self) -> Option<(String, Corrections)> {
+        let sheet = self.in_front()?.source.sheet.clone()?;
+        let read = self.read_of(Some(&sheet));
+        Some((sheet, read))
+    }
+
+    /// How the visitor reads the file, or `sheet` of a workbook.
+    pub fn read_of(&self, sheet: Option<&str>) -> Corrections {
+        self.view(&all_rows_id(sheet))
+            .and_then(|all| all.source.read.clone())
+            .unwrap_or_default()
+    }
 }
 
 /// What a key's text turned out to be.
@@ -258,14 +315,15 @@ pub enum Found<T> {
 }
 
 /// The text's version, read before anything else, so a later build's new
-/// field reads as its version and not as a field no entry has.
-fn versioned<T>(text: &str, most: usize) -> Result<serde_json::Value, Found<T>> {
+/// field reads as its version and not as a field no entry has: past
+/// `newest`, a later build's.
+fn versioned<T>(text: &str, most: usize, newest: u32) -> Result<serde_json::Value, Found<T>> {
     if text.len() > most {
         return Err(Found::Unreadable);
     }
     let value: serde_json::Value = serde_json::from_str(text).map_err(|_| Found::Unreadable)?;
     match value.get("v").and_then(serde_json::Value::as_u64) {
-        Some(version) if version > u64::from(ENTRY_VERSION) => Err(Found::Newer),
+        Some(version) if version > u64::from(newest) => Err(Found::Newer),
         Some(version) if version >= 1 => Ok(value),
         _ => Err(Found::Unreadable),
     }
@@ -274,19 +332,20 @@ fn versioned<T>(text: &str, most: usize) -> Result<serde_json::Value, Found<T>> 
 /// `text`, stored under `key`, read as a file's entry: within its cap, of
 /// a version this build reads, no time past [`AT_MOST`], every view read
 /// as a kept one
-/// ([`super::read`]) and within a view's cap, All rows first, no id twice,
-/// each view of this file, and the whole under the key its own name and
-/// kind make. Storage is input from outside: an extension, the browser's
-/// tools, or another build can have written it.
+/// ([`super::read`]) and within a view's cap, All rows first (each sheet's
+/// before its others), no id twice, each view of this file, and the whole
+/// under the key its own name and kind make. Storage is input from outside:
+/// an extension, the browser's tools, or another build can have written it.
 pub fn read(key: &str, text: &str) -> Found<Entry> {
-    let value = match versioned(text, ENTRY_MOST) {
+    let value = match versioned(text, ENTRY_MOST, ENTRY_VERSION) {
         Ok(value) => value,
         Err(found) => return found,
     };
     let Ok(parsed) = serde_json::from_value::<Parsed>(value) else {
         return Found::Unreadable;
     };
-    if self::key(parsed.kind, &parsed.name) != key
+    if parsed.v < version_of(parsed.kind)
+        || self::key(parsed.kind, &parsed.name) != key
         || parsed.name.is_empty()
         || parsed.name.contains('/')
         || parsed.opened > AT_MOST
@@ -310,9 +369,18 @@ pub fn read(key: &str, text: &str) -> Found<Entry> {
         if again || view.source.name != parsed.name || Where::of(view.source.kind) != from {
             return Found::Unreadable;
         }
+        // The first view of the file, or of a sheet, is its All rows, and
+        // no other view has such an id.
+        let first = views
+            .iter()
+            .all(|before| before.source.sheet != view.source.sheet);
+        let id = view.id.as_deref().unwrap_or_default();
+        if first != (id == all_rows_beside(&view)) || !first && is_all_rows(id) {
+            return Found::Unreadable;
+        }
         views.push(view);
     }
-    if views.first().and_then(|view| view.id.as_deref()) != Some(ALL_ROWS_ID) {
+    if views.is_empty() {
         return Found::Unreadable;
     }
     if parsed.front.as_deref().is_some_and(|id| !is_id(id))
@@ -332,7 +400,7 @@ pub fn read(key: &str, text: &str) -> Found<Entry> {
         .collect();
     bound(&mut closed, 0);
     Found::Read(Entry {
-        v: ENTRY_VERSION,
+        v: version_of(parsed.kind),
         kind: parsed.kind,
         name: parsed.name,
         opened: parsed.opened,
@@ -408,7 +476,7 @@ impl Default for Settings {
     /// A first visit's: the system's theme, Comfortable, both panels open.
     fn default() -> Self {
         Self {
-            v: ENTRY_VERSION,
+            v: SETTINGS_VERSION,
             theme: None,
             density: Density::Comfortable,
             left: true,
@@ -425,13 +493,13 @@ impl Settings {
 
     /// `text`, stored under [`SETTINGS_KEY`], read.
     pub fn read(text: &str) -> Found<Self> {
-        let value = match versioned(text, SETTINGS_MOST) {
+        let value = match versioned(text, SETTINGS_MOST, SETTINGS_VERSION) {
             Ok(value) => value,
             Err(found) => return found,
         };
         match serde_json::from_value::<Self>(value) {
             Ok(settings) => Found::Read(Self {
-                v: ENTRY_VERSION,
+                v: SETTINGS_VERSION,
                 ..settings
             }),
             Err(_) => Found::Unreadable,

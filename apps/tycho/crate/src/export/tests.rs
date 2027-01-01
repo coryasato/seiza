@@ -20,6 +20,7 @@ fn source(kind: SourceKind, name: &str) -> SourceView {
         name: name.into(),
         rows: 100,
         read: None,
+        sheet: None,
     }
 }
 
@@ -479,6 +480,75 @@ fn room_is_the_estimate_against_whats_free_or_the_cap() {
     );
 }
 
+/// A workbook of several sheets names an export after the sheet too.
+#[test]
+fn an_export_is_named_after_its_sheet_where_there_are_several() {
+    let name = |sheet| {
+        let after = named_after("Sales-2026.xlsx", sheet);
+        file_name(&after, "All rows", &Dated::No, Format::Csv)
+    };
+    assert_eq!(name(None), "sales-2026-all-rows.csv");
+    assert_eq!(name(Some("Orders")), "sales-2026-orders-all-rows.csv");
+    // Its own dots, and what a file's name can't hold.
+    assert_eq!(name(Some("v1.2 / Q3\n")), "sales-2026-v1.2-q3-all-rows.csv");
+    assert_eq!(named_after("book", Some("A")), "book A.xlsx");
+}
+
+/// The file's columns an export's values come of: those drawn, or a
+/// grouping's keys, its spread, and what it summarizes, each once.
+#[test]
+fn an_exports_sources_are_the_files_columns_it_holds() {
+    let mut view = rows_view();
+    view.hide(1).unwrap();
+    assert_eq!(sources(&view), ["name", "mass_kg", "orbit"]);
+    let read = |text| crate::group::Summary::read(text).unwrap();
+    let mut grouping = pivot();
+    assert_eq!(sources(&grouped(grouping.clone())), ["name", "orbit"]);
+    grouping.across = None;
+    grouping.summaries = vec![
+        read("sum(mass_kg)"),
+        read("max(mass_kg)"),
+        crate::group::Summary::Count,
+    ];
+    assert_eq!(sources(&grouped(grouping)), ["name", "mass_kg"]);
+}
+
+/// A sheet's SQL is over a Parquet file the visitor exports first, which the
+/// comment above it says, on lines of its own whatever the sheet is called.
+#[test]
+fn a_sheets_sql_reads_the_parquet_file_its_comment_says_to_export() {
+    let sheet = Controller::of_file(source(SourceKind::Xlsx, "Sales 2026.xlsx"), &file());
+    let read = FileRead::sheet("Sales 2026.xlsx", "Orders", false);
+    assert_eq!(
+        as_sql(&sheet, &file(), &read).unwrap(),
+        "-- This reads a Parquet file of the sheet \"Orders\" of \"Sales 2026.xlsx\", which you export first.\n\
+         -- In Tycho: New view of all rows, then Export as Parquet. Name that file sales-2026-orders.parquet.\n\
+         SELECT \"name\", \"launch_date\", \"mass_kg\", \"orbit\" FROM read_parquet('sales-2026-orders.parquet')"
+    );
+    // A line end, or anything else, in a name never ends the comment.
+    for odd in [
+        "A\nSELECT 1; --",
+        "A\r\nB",
+        "A\u{2028}B",
+        "*/ B",
+        "x'); DROP",
+    ] {
+        let read = FileRead::sheet("b.xlsx", odd, true);
+        let sql = as_sql(&sheet, &file(), &read).unwrap();
+        let lines: Vec<&str> = sql.split(['\n', '\r', '\u{2028}']).collect();
+        assert_eq!(lines.len(), 4, "{sql}");
+        assert!(
+            lines[..3].iter().all(|line| line.starts_with("-- ")),
+            "{sql}"
+        );
+        assert_eq!(
+            lines[2],
+            "-- Tycho read only part of this sheet, so that file holds the rows it read."
+        );
+        assert!(lines[3].starts_with("SELECT \"name\""), "{sql}");
+    }
+}
+
 #[test]
 fn the_view_as_sql_reads_the_file_by_its_name() {
     // The file's rows, filtered and sorted, a column hidden.
@@ -874,6 +944,7 @@ fn an_exports_entry_says_each_turn() {
         bytes: 8_100_000,
         copy: Copy::Kept,
         texts: Texts::None,
+        emptied: Vec::new(),
     };
     assert_eq!(
         downloaded.words(),
@@ -884,6 +955,7 @@ fn an_exports_entry_says_each_turn() {
         bytes: 8_100_000,
         copy: Copy::Gone,
         texts: Texts::None,
+        emptied: Vec::new(),
     };
     assert_eq!(
         gone.words(),
@@ -895,6 +967,7 @@ fn an_exports_entry_says_each_turn() {
         bytes: 8_100_000,
         copy: Copy::None,
         texts: Texts::None,
+        emptied: Vec::new(),
     };
     assert_eq!(picked.words(), r#"Saved "launches.csv" · 8.1 MB"#);
     assert_eq!(Said::Stopped.words(), "Stopped. Nothing was saved.");
@@ -1341,6 +1414,7 @@ fn an_exports_end_is_said_in_the_notice_but_for_a_stop() {
         bytes: 20_606_496,
         copy: Copy::Kept,
         texts: Texts::None,
+        emptied: Vec::new(),
     };
     assert_eq!(
         saved.notice().as_deref(),
@@ -1352,6 +1426,7 @@ fn an_exports_end_is_said_in_the_notice_but_for_a_stop() {
         bytes: 1_200,
         copy: Copy::None,
         texts: Texts::None,
+        emptied: Vec::new(),
     };
     assert_eq!(
         picked.notice().as_deref(),
@@ -1574,6 +1649,7 @@ fn save_again_failing_is_said_after_its_entrys_words() {
         bytes: 8_100_000,
         copy: Copy::Kept,
         texts: Texts::None,
+        emptied: Vec::new(),
     };
     assert_eq!(
         save_again_failed(&sent, "the stored file is gone."),

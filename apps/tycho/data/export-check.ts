@@ -13,6 +13,10 @@
 //   name, against the same rows: the same multiset, and the same order
 //   where the view's order is total (`total`; a sort of a file's rows
 //   leaves its ties in no promised order);
+//   A workbook's sheet's (`sheet.parquet`, its kinds of column) reads a
+//   Parquet file that its comment says to export first: written by the
+//   crate's own `COPY` (`exported`) under the name the SQL reads, for a
+//   sheet named with a line's end and a pattern's brackets;
 // - the estimate against the size written (`sample` and `header` for a
 //   CSV; `footer`'s kept columns by the share of rows for a Parquet file of
 //   a Parquet file's own rows): printed for every case, and failed outside
@@ -129,6 +133,19 @@ await connection.run(`COPY (
 end", "day", "at", zoned, "clock", bytes, uuid, "é, 😀", made)
 ) TO ${literal(TYPES)} (FORMAT parquet)`);
 
+// The kinds of column a workbook's sheet has, each with an empty cell, an
+// empty text beside one.
+const SHEET = join(dir, 'sheet.parquet');
+await connection.run(`COPY (
+  SELECT * FROM (VALUES
+    ('North', DATE '2026-01-05', 120.5::DOUBLE, 4::BIGINT, TIME '08:30:00', INTERVAL '26 hours 5 minutes', TIMESTAMP '2026-01-05 08:30:00', true),
+    ('South', DATE '2026-01-06', -0.25, 7, TIME '08:30:00', INTERVAL '45 minutes', TIMESTAMP '2026-01-06 00:00:00', false),
+    ('', DATE '2026-01-07', NULL, -9007199254740991, TIME '23:59:59.5', NULL, NULL, NULL),
+    ('West', DATE '2026-01-08', 1e15, 0, NULL, INTERVAL '1 second', TIMESTAMP '1905-04-30 12:00:00.25', true),
+    (NULL, NULL, 42, NULL, TIME '00:00:00', INTERVAL '90 minutes', TIMESTAMP '2026-01-09 10:00:00', false)
+  ) AS t(region, due, amount, units, "at", took, seen, ok)
+) TO ${literal(SHEET)} (FORMAT parquet)`);
+
 /** A file's columns and rows, as `DESCRIBE` and a count read them. */
 async function describe(from: string): Promise<{ columns: [string, string][]; rows: number }> {
   const columns = (await rows(`DESCRIBE SELECT * FROM ${from}`)).map((row) => [String(row[0]), String(row[1])] as [string, string]);
@@ -164,6 +181,7 @@ const files = {
   lines_text: await jsonlFile(join(JSONL, 'nested-text.jsonl')),
   lines_lists: await jsonlFile(join(JSONL, 'nested-lists.jsonl')),
   types: { path: TYPES, ...(await describe(`read_parquet(${literal(TYPES)})`)) },
+  sheet: { path: SHEET, ...(await describe(`read_parquet(${literal(SHEET)})`)) },
   ...Object.fromEntries(
     await Promise.all(
       Object.entries(NESTED).map(async ([key, name]) => {
@@ -201,6 +219,8 @@ interface Case {
   labels: string[];
   types: string[];
   as_sql: string;
+  /** The `COPY` of the Parquet file a sheet's SQL reads, run before it; null for any other file's. */
+  exported: string | null;
   total: boolean;
   sample: string;
   header: number;
@@ -380,8 +400,10 @@ for (const [at, c] of cases.entries()) {
   pages.push({ types: c.types, labels: c.labels, rows: (await connection.runAndReadAll(c.page)).getRows() as Cell[][] });
   sizes.push({ rows: viewRows, bytes: jsonlBytes });
 
-  // The copied SQL, over the source file by its name.
+  // The copied SQL, over the source file by its name; a sheet's, over the
+  // Parquet file its comment says to export first.
   try {
+    if (c.exported) await connection.run(c.exported);
     const copied = Number(await one(`SELECT count(*) FROM (${c.as_sql})`));
     if (copied !== viewRows) fail(`${c.case}: the copied SQL gives ${copied} rows, the view ${viewRows}`);
     const ordered = c.total ? asText(c.as_sql, n) : `SELECT 0 AS i, * EXCLUDE (i) FROM (${asText(c.as_sql, n)})`;
@@ -390,7 +412,7 @@ for (const [at, c] of cases.entries()) {
     if (left || right) fail(`${c.case}: the copied SQL's rows differ from the view's${c.total ? ' (in order)' : ''} (${left} only in the view, ${right} only in the copy)`);
     if (!c.total) {
       // A sort's column in the same order, its ties aside.
-      const sortOrder = async (sql: string): Promise<string> => JSON.stringify(await rows(`SELECT v FROM (SELECT row_number() OVER () AS i, ${c.as_sql.match(/ORDER BY "([^"]+)"/)?.[1] ? `"${c.as_sql.match(/ORDER BY "([^"]+)"/)?.[1]}"` : 'NULL'} AS v FROM (${sql})) ORDER BY i`));
+      const sortOrder = async (sql: string): Promise<string> => JSON.stringify(await rows(`SELECT v::VARCHAR FROM (SELECT row_number() OVER () AS i, ${c.as_sql.match(/ORDER BY "([^"]+)"/)?.[1] ? `"${c.as_sql.match(/ORDER BY "([^"]+)"/)?.[1]}"` : 'NULL'} AS v FROM (${sql})) ORDER BY i`));
       if ((await sortOrder(c.as_sql)) !== (await sortOrder(`SELECT * EXCLUDE (i) FROM ${expected} ORDER BY i`))) fail(`${c.case}: the copied SQL's sort column runs in another order`);
     }
   } catch (error) {

@@ -231,6 +231,19 @@ impl Corrections {
         (!self.is_empty()).then_some(self)
     }
 
+    /// Whether these are only what a sheet takes (`workbook`), or only what
+    /// a CSV does.
+    pub fn fits(&self, workbook: bool) -> bool {
+        if workbook {
+            self.delimiter.is_none()
+                && self.first_row.is_none()
+                && self.dates.is_none()
+                && self.numbers.is_none()
+        } else {
+            self.as_dates.is_empty() && self.header.is_none()
+        }
+    }
+
     /// Whether going from `self` to `other` makes new columns, so the file
     /// opens anew: another delimiter, or the first row read otherwise.
     pub fn opens_anew(&self, other: &Self) -> bool {

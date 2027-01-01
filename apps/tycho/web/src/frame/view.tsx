@@ -753,7 +753,7 @@ const Haze = () => (
       <Icon name="file" size={26} />
     </span>
     <span className="mt-1 text-[22px] leading-7 font-semibold tracking-[-0.015em] text-[var(--haze-foreground)]">Drop to open</span>
-    <span className="text-[13.5px] text-[var(--haze-foreground-muted)]">CSV, JSONL, or Parquet</span>
+    <span className="text-[13.5px] text-[var(--haze-foreground-muted)]">CSV, XLSX, JSONL, or Parquet</span>
   </div>
 );
 

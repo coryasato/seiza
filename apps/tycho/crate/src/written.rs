@@ -5,8 +5,9 @@
 //! matched by its name, then checked by its columns…").
 //!
 //! - **The form** ([`Written`]) says what the visitor did, never the file:
-//!   a version, the view's name, the source (its kind, its name, a CSV's
-//!   corrections; no row count), only the columns given a width, a
+//!   a version, the view's name, the source (its kind, its name, a
+//!   workbook's sheet, a CSV's or a sheet's corrections; no row count),
+//!   only the columns given a width, a
 //!   format, or hidden, an `order` only where a column moved or the pin
 //!   changed, and the filters, sort, grouping, and shade. What Tycho set
 //!   by itself as the view opened is left out
@@ -36,7 +37,10 @@
 //! the device, [`entry`]; and how two tabs' are one set, [`merge`]. **A
 //! field added to a view's state later** is added here too, read when
 //! missing as the earlier builds meant it, or [`VERSION`] goes up, and
-//! [`entry::ENTRY_VERSION`] with it.
+//! [`entry::ENTRY_VERSION`] with it. **A view is written at the version of
+//! the first build that reads its kind** ([`version_of`]): a workbook's at
+//! 2, every other file's at 1, so a tab or a link's reader of an older
+//! build still reads those, and says a workbook's is a newer Tycho's.
 
 use std::fmt;
 
@@ -66,7 +70,20 @@ pub(crate) mod tests;
 
 /// The form's version: a build reads its own and every earlier one, and
 /// says a later one as made by a newer Tycho.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
+
+/// The version a view of a file of `kind` is written at: the first that
+/// reads it. 2 added a workbook, and its sheet.
+pub fn version_of(kind: SourceKind) -> u32 {
+    match kind {
+        SourceKind::Xlsx => 2,
+        SourceKind::Sample
+        | SourceKind::Parquet
+        | SourceKind::Csv
+        | SourceKind::Jsonl
+        | SourceKind::Url => 1,
+    }
+}
 
 /// The most a view's written text holds, in UTF-8 bytes: a link's after it
 /// is inflated and a kept view's alike. The one cap, in place of a count
@@ -159,6 +176,10 @@ pub struct Source {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read: Option<Corrections>,
+    /// The workbook's sheet the view is of, by the workbook's own name for
+    /// it: every view of one names it, and no other file's does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet: Option<String>,
 }
 
 /// What a view says of one column.
@@ -313,7 +334,7 @@ impl Written {
         };
         let source = view.source();
         Self {
-            v: VERSION,
+            v: version_of(source.kind),
             name,
             id: None,
             at: None,
@@ -324,6 +345,7 @@ impl Written {
                 kind: source.kind,
                 name: source.name.clone(),
                 read: source.read.clone(),
+                sheet: source.sheet.clone(),
             },
             columns,
             order,
@@ -403,13 +425,16 @@ pub enum Why {
     Stamp,
     /// A source's name that is empty or holds `/`: no file's name does.
     SourceName,
+    /// A workbook's view that names no sheet, or another file's that does.
+    Sheet,
     /// A width that isn't a length, or is past the table's widest.
     Width,
     /// A suffix Tycho doesn't write, or decimals past their bound.
     Format,
     /// More pinned than `order` names.
     Pinned,
-    /// A CSV's corrections naming a column twice, in one list or both.
+    /// Corrections naming a column twice, in one list or two, or one the
+    /// file's kind doesn't take: a sheet's in a CSV, a CSV's in a sheet.
     Corrections,
     /// How it rides an address: not base64url, not deflate, no version's
     /// letter (`address`).
@@ -500,9 +525,22 @@ pub(crate) fn read_value(value: serde_json::Value, from: From) -> Result<Written
     if from == From::Link {
         written.source.name = shown;
     }
+    // No build before a kind's first wrote one of it.
+    if version < u64::from(version_of(written.source.kind)) {
+        return Err(unreadable(Why::Version));
+    }
+    // A sheet's name is matched with the workbook's, so it stays as it was
+    // written, and is cleaned where it's said.
+    let workbook = written.source.kind == SourceKind::Xlsx;
+    if workbook != written.source.sheet.is_some() || written.source.sheet.as_deref() == Some("") {
+        return Err(unreadable(Why::Sheet));
+    }
     // A column is corrected one way, once, as a `read` leaves it
     // (`Corrections::found`): what reads the file counts on it.
     if let Some(read) = &written.source.read {
+        if !read.fits(workbook) {
+            return Err(unreadable(Why::Corrections));
+        }
         let names: Vec<&String> = read.columns().collect();
         if (1..names.len()).any(|at| names[..at].contains(&names[at])) {
             return Err(unreadable(Why::Corrections));
@@ -565,6 +603,9 @@ impl Use {
 /// and the view stays as written for a file it fits.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Misfit {
+    /// The workbook has no such sheet, or none with cells to read: known
+    /// before any column is ([`Written::over`] never says it).
+    Sheet(String),
     /// Columns the view chooses or orders its rows by that the file
     /// doesn't have: every one, each with the first thing it's needed for.
     Missing(Vec<(String, Use)>),
@@ -592,6 +633,11 @@ pub const OPEN_AS_ALL_ROWS: &str = "It's open as All rows.";
 impl fmt::Display for Misfit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Sheet(sheet) => write!(
+                f,
+                "This file doesn't have the sheet {}, or it has no cells.",
+                said(sheet)
+            ),
             Self::Missing(needed) => match needed.as_slice() {
                 [(column, by)] => write!(
                     f,
@@ -837,7 +883,7 @@ impl Written {
             .source
             .read
             .iter()
-            .flat_map(|read| read.as_text.iter().chain(&read.as_numbers))
+            .flat_map(Corrections::columns)
             .filter(|name| !has(name))
             .cloned()
             .collect();
@@ -861,6 +907,7 @@ impl Written {
             name: self.source.name.clone(),
             rows: 0,
             read: None,
+            sheet: self.source.sheet.clone(),
         });
         opening.settle(&mut tried)?;
         Ok(opening)

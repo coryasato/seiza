@@ -92,6 +92,34 @@ struct Case {
     view: Controller,
     /// The order is total: `as_sql`'s rows come in the same order.
     total: bool,
+    /// The file stands for the rows of a workbook's sheet of this name: its
+    /// SQL reads a Parquet file of them, exported first ([`exported`]).
+    sheet: Option<&'static str>,
+}
+
+/// The `COPY` of "New view of all rows" of the sheet `case` is of, where its
+/// SQL says to write it first, and how that SQL reads it.
+fn exported(case: &Case, file: &File) -> Option<(Json, FileRead)> {
+    let FileRead::Exported { name, note } = FileRead::sheet("Sales 2026.xlsx", case.sheet?, false)
+    else {
+        unreachable!("a sheet's");
+    };
+    let folder = std::path::Path::new(&file.path).parent().unwrap();
+    let path = folder.join(name).to_str().unwrap().to_owned();
+    let every = Controller::of_file(source_view(file, SourceKind::Xlsx), &infos(file));
+    let whole = format!(
+        "SELECT * FROM read_parquet({})",
+        string_literal(file.read())
+    );
+    let copy = copy_sql(
+        &whole,
+        &columns(&every),
+        Format::Parquet,
+        &path,
+        Target::Memory,
+        None,
+    );
+    Some((json!(copy), FileRead::Exported { name: path, note }))
 }
 
 fn filter(column: &str, op: Op, value: Values) -> Filter {
@@ -135,6 +163,7 @@ fn source_view(file: &File, kind: SourceKind) -> SourceView {
         name: file.path.clone(),
         rows: file.rows,
         read: None,
+        sheet: None,
     }
 }
 
@@ -198,7 +227,15 @@ fn cases(files: &BTreeMap<String, File>) -> Vec<Case> {
         source: Source::Parquet,
         view,
         total,
+        sheet: None,
     };
+    // A sheet's kinds of column; its name ends a line, and holds what DuckDB
+    // reads in a path as a pattern.
+    let sheet = |name, view, total| Case {
+        sheet: Some("Q1 [all]\nSELECT 1; --"),
+        ..parquet(name, "sheet", view, total)
+    };
+    let of_sheet = &files["sheet"];
     let payloads = || filter("object_type", Op::Eq, text("Payload"));
     let mut cases = vec![
         parquet(
@@ -368,6 +405,39 @@ fn cases(files: &BTreeMap<String, File>) -> Vec<Case> {
             rows_view(odd, SourceKind::Parquet, Vec::new(), None, |_| {}),
             true,
         ),
+        sheet(
+            "a sheet, all rows",
+            rows_view(of_sheet, SourceKind::Xlsx, Vec::new(), None, |_| {}),
+            true,
+        ),
+        sheet(
+            "a sheet, filtered by a date and a text and sorted by a length of time",
+            rows_view(
+                of_sheet,
+                SourceKind::Xlsx,
+                vec![
+                    filter("due", Op::Ge, text("2026-01-06")),
+                    filter("region", Op::Ne, text("West")),
+                ],
+                Some(("took", Direction::Desc)),
+                |state| state.columns[2].hidden = true,
+            ),
+            false,
+        ),
+        sheet(
+            "a sheet, grouped by a time of day with a sum",
+            grouped_view(
+                of_sheet,
+                Grouping::new(
+                    vec![Key::column("at")],
+                    vec![Summary::read("sum(amount)").unwrap()],
+                    Vec::<Filter>::new(),
+                ),
+                Vec::new(),
+                None,
+            ),
+            false,
+        ),
         // Every type a JSONL line writes its own way, under names that need
         // escapes; a `JSON` column pretty-printed; and nested values.
         parquet(
@@ -490,6 +560,7 @@ fn cases(files: &BTreeMap<String, File>) -> Vec<Case> {
         Case {
             name,
             file,
+            sheet: None,
             source: Source::Csv(dialect),
             view: rows_view(source, SourceKind::Csv, Vec::new(), sort, |_| {}),
             total: sort.is_none(),
@@ -542,6 +613,7 @@ fn cases(files: &BTreeMap<String, File>) -> Vec<Case> {
         Case {
             name,
             file,
+            sheet: None,
             source: Source::Lines(columns),
             view,
             total: sort.is_none(),
@@ -788,6 +860,10 @@ fn print_export_checks() {
                 unzipped: None,
             },
         };
+        let (exported, read) = match exported(case, file) {
+            Some((copy, read)) => (copy, read),
+            None => (Json::Null, read),
+        };
         let copies: BTreeMap<&str, String> = Format::ALL
             .into_iter()
             .map(|format| {
@@ -811,6 +887,7 @@ fn print_export_checks() {
                 "labels": columns.iter().map(|c| &c.label).collect::<Vec<_>>(),
                 "types": columns.iter().map(|c| &c.data_type).collect::<Vec<_>>(),
                 "as_sql": as_sql(&case.view, &file_columns(case, file), &read).unwrap(),
+                "exported": exported,
                 "total": case.total,
                 "sample": csv_sample_sql(&whole, &columns),
                 "header": header_bytes(&columns),
@@ -847,6 +924,7 @@ pub(crate) fn copied_over(
         name: path.to_str().expect("a path of text").to_owned(),
         rows: 0,
         read: None,
+        sheet: None,
     };
     let view = Controller::of_file(source, columns);
     as_sql(&view, columns, read).expect("the copied SQL")

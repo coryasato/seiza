@@ -852,7 +852,18 @@ impl Workbench {
             estimate,
             room: storage,
             count: machine::Count::of(holds, fetches),
+            emptied: self.emptied_lines(view),
         })
+    }
+
+    /// What a file of view `view` says of the cells the open sheet's reading
+    /// emptied, in the columns it holds; nothing of any other file.
+    fn emptied_lines(&self, view: ViewId) -> Vec<String> {
+        let (Some(reading), Some((_, view))) = (self.sheet_read(), self.view_parts(view)) else {
+            return Vec::new();
+        };
+        let sources = export::sources(view);
+        reading.emptied_lines(sources.iter().map(String::as_str))
     }
 
     /// Its size read, for its rows as they stood at its turn, as the shown
@@ -1262,16 +1273,29 @@ impl Workbench {
     /// What the name of a file saved of view `view` is made of
     /// (`export::file_name`): the open file's name and the view's.
     fn export_named(&self, view: ViewId) -> (String, String) {
-        let file = match &self.load {
-            Load::Open { view: shown, .. } => shown.source().name.clone(),
-            _ => String::new(),
-        };
+        let file = self.export_file();
         let named = self
             .views()
             .and_then(|views| views.get(view))
             .map(|view| view.name.text())
             .unwrap_or_default();
         (file, named)
+    }
+
+    /// What an export's file is named after: the open file, and its sheet
+    /// where the workbook has others with cells.
+    fn export_file(&self) -> String {
+        let Load::Open { view, .. } = &self.load else {
+            return String::new();
+        };
+        let several = self
+            .book_sheets()
+            .iter()
+            .filter(|sheet| sheet.cells)
+            .count()
+            > 1;
+        let sheet = self.open_sheet_name().filter(|_| several);
+        export::named_after(&view.source().name, sheet)
     }
 
     /// The view's rows as one relation, and the columns written: what
@@ -1836,6 +1860,7 @@ impl Workbench {
             _ => Estimates::default(),
         };
         ExportFacts {
+            file: self.export_file(),
             view: self
                 .views()
                 .and_then(|views| views.get(view))

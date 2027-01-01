@@ -19,7 +19,10 @@
 //!   only to that file. Over an open file (an address pasted into the bar)
 //!   it's offered in the notice with a press ([`Workbench::link_take`]),
 //!   never applied by itself; its CSV corrections aren't taken there, and
-//!   that is said.
+//!   that is said. **A view of another sheet of the open workbook** is
+//!   offered with "Open it there" (Excel 9), which opens that sheet with
+//!   the view to come; one of a sheet the workbook lacks is said, with
+//!   nothing to press.
 //! - **Applied when the file's columns are known** ([`Workbench::link_ready`],
 //!   after the kept views come back): checked against the file
 //!   (`Written::over`), made as a kept view is (`Workbench::kept_view`,
@@ -31,6 +34,9 @@
 //! - **A CSV's corrections:** a link's view of a CSV reads the file it is
 //!   followed with from the first chunk, over a kept entry's (the owner's
 //!   form; [`Workbench::link_corrections`]).
+//! - **A workbook opens at the link's view's sheet,** read as the link
+//!   reads it ([`Workbench::link_opens_at`]); where it has no such sheet,
+//!   at another, without the view, and that is said.
 
 use std::cell::RefCell;
 
@@ -40,7 +46,7 @@ use super::{About, Load, Notice, Workbench};
 use crate::log::Origin;
 use crate::remote::Address;
 use crate::written::address::{self, NoLink};
-use crate::written::link::{self, CopyLinkView, LinkView};
+use crate::written::link::{self, CopyLinkView, LinkView, OnSheet};
 use crate::written::{Unread, Written};
 
 /// The workbench's links.
@@ -65,7 +71,7 @@ pub(super) struct Linking {
 }
 
 /// A link's view, read.
-struct Linked {
+pub(super) struct Linked {
     /// The page's address after its `#` as the link brought it.
     fragment: String,
     written: Box<Written>,
@@ -96,9 +102,7 @@ impl Workbench {
         let Load::Open { view, views, .. } = &self.load else {
             return None;
         };
-        if view.source().kind == crate::view::SourceKind::Xlsx {
-            return Some(Err(NoLink::Sheet));
-        }
+
         // All rows' link opens a view beside All rows, named as a new one
         // is: its own name would make two "All rows".
         let shown = views.shown();
@@ -135,6 +139,14 @@ impl Workbench {
             Some(Ok(link)) => Ok(link),
             Some(Err(why)) => Err(why.to_string()),
             None => Err("No file is open.".into()),
+        }
+    }
+
+    /// What the copy says once the clipboard took it.
+    pub(crate) fn link_copied(&self) -> &'static str {
+        match self.open_sheet_name() {
+            Some(_) => link::COPIED_SHEET,
+            None => link::COPIED,
         }
     }
 
@@ -203,12 +215,24 @@ impl Workbench {
             return;
         };
         let name = link::name(&linked.written);
-        self.kept_notice(Notice::new(
-            link::offer(&name, &file).into(),
-            false,
-            About::Link(true),
-        ));
-        self.linking.offered = Some(linked);
+        let sheet = linked.written.source.sheet.as_deref().unwrap_or_default();
+        let (line, error, about) = match self.link_on_sheet(&linked.written) {
+            OnSheet::Here => (link::offer(&name, &file), false, About::Link(true)),
+            OnSheet::There => (link::offer_there(&name, sheet), false, About::LinkThere),
+            // Nothing to press: the link is let go as it's said.
+            OnSheet::Nowhere => {
+                let line = link::no_sheet(&name, sheet, &file);
+                (line, true, About::Link(false))
+            }
+        };
+        self.kept_notice(Notice::new(line.into(), error, about));
+        self.linking.offered = (about != About::Link(false)).then_some(linked);
+    }
+
+    /// Where a link's view `written` opens over the open file.
+    fn link_on_sheet(&self, written: &Written) -> OnSheet {
+        let shown = self.open_sheet_name().unwrap_or_default();
+        link::on_sheet(written, self.book_sheets(), shown)
     }
 
     /// What is held over the open file (an offer, or a line that couldn't
@@ -218,7 +242,7 @@ impl Workbench {
         if self.notice_is_link() {
             self.linking.unread = None;
         }
-        self.clear_notice_about(&[About::Link(true), About::Link(false)]);
+        self.clear_notice_about(&[About::Link(true), About::Link(false), About::LinkThere]);
     }
 
     /// The notice is a link's: an offer, or a line that couldn't be read.
@@ -226,7 +250,7 @@ impl Workbench {
         // One joined to others leads them (`Notice::joined`).
         self.notice
             .as_ref()
-            .is_some_and(|notice| matches!(notice.about, About::Link(_)))
+            .is_some_and(|notice| matches!(notice.about, About::Link(_) | About::LinkThere))
     }
 
     /// The open file's kind and name.
@@ -246,6 +270,32 @@ impl Workbench {
     pub(crate) fn link_take(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.linking.offered.is_none() || self.refused_down(cx) {
             return;
+        }
+        // Of another sheet of the open workbook: that sheet opens, as a
+        // press of its name does, the view to come once it's read.
+        let there = self
+            .linking
+            .offered
+            .take_if(|linked| linked.written.source.sheet.is_some());
+        if let Some(linked) = there {
+            if self.link_on_sheet(&linked.written) == OnSheet::There {
+                self.clear_notice_about(&[About::LinkThere]);
+                let source = &linked.written.source;
+                let sheet = source.sheet.clone().unwrap_or_default();
+                // Read as it was here; the link's way, where it never was.
+                let asked = super::sheets::Asked {
+                    read: self
+                        .kept_reading(&sheet)
+                        .unwrap_or_else(|| source.read.clone().unwrap_or_default()),
+                    sheet,
+                    anew: false,
+                    step: None,
+                    ask: 0,
+                    link: Some(linked),
+                };
+                return self.open_sheet(asked, cx);
+            }
+            self.linking.offered = Some(linked);
         }
         if let Load::Open {
             csv: Some(load), ..
@@ -268,14 +318,19 @@ impl Workbench {
         self.apply_link(&linked.written, not_read, window, cx);
     }
 
-    /// What is said where `written`, a link's view of a CSV, reads the open
-    /// file otherwise than it's read now; none where it doesn't.
+    /// What is said where `written`, a link's view of a CSV or of the sheet
+    /// shown, reads the open file otherwise than it's read now; none where
+    /// it doesn't.
     fn not_read_now(&self, written: &Written) -> Option<String> {
+        use crate::view::SourceKind;
+
         let Load::Open { view, .. } = &self.load else {
             return None;
         };
-        if written.source.kind != crate::view::SourceKind::Csv
-            || view.source().kind != crate::view::SourceKind::Csv
+        let source = view.source();
+        if written.source.kind != source.kind
+            || written.source.sheet != source.sheet
+            || !matches!(source.kind, SourceKind::Csv | SourceKind::Xlsx)
         {
             return None;
         }
@@ -314,6 +369,24 @@ impl Workbench {
             return None;
         }
         linked.written.source.read.clone()
+    }
+
+    /// The sheet a workbook chosen while a link's view of one waits opens
+    /// at, and the corrections the link's view reads it with, if any; none
+    /// where no such link waits.
+    pub(super) fn link_opens_at(&self) -> Option<(String, Option<crate::read::Corrections>)> {
+        let linked = self.linking.waiting.as_ref()?;
+        if linked.address.is_some() {
+            return None;
+        }
+        let source = &linked.written.source;
+        Some((source.sheet.clone()?, source.read.clone()))
+    }
+
+    /// The sheet a link's view is of was opened for it: the view waits for
+    /// the sheet's rows, as one waits for its file.
+    pub(super) fn link_comes(&mut self, linked: Linked) {
+        self.linking.waiting = Some(linked);
     }
 
     /// What the frame says of a link: the first screen's block, or the
@@ -358,8 +431,38 @@ impl Workbench {
         {
             return;
         }
+        match self.link_on_sheet(&linked.written) {
+            OnSheet::Here => {}
+            // The workbook was on its way in as the link came.
+            OnSheet::There => {
+                self.linking.over = Some(self.file_open());
+                return self.link_offer(linked);
+            }
+            OnSheet::Nowhere => return self.link_nowhere(&linked.written, cx),
+        }
         let not_read = self.not_read_now(&linked.written);
         self.apply_link(&linked.written, not_read, window, cx);
+    }
+
+    /// The workbook just opened has no such sheet as `written`, a link's
+    /// view, is of: it's open without the view, said in the notice and the
+    /// log.
+    fn link_nowhere(&mut self, written: &Written, cx: &mut Context<Self>) {
+        let Some((_, file)) = self.open_source_name() else {
+            return;
+        };
+        let sheet = written.source.sheet.as_deref().unwrap_or_default();
+        let line = link::no_sheet(&link::name(written), sheet, &file);
+        let line = format!("{line} {}", crate::written::OPEN_AS_ALL_ROWS);
+        self.log.note(
+            None,
+            line.clone(),
+            crate::log::Reply::Answer(String::new()),
+            Origin::Link,
+            crate::log::now(),
+        );
+        self.opening_notice(Notice::new(line.into(), true, About::File));
+        cx.notify();
     }
 
     /// `written`, a link's view, checked against the open file and opened

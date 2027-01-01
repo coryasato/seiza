@@ -36,6 +36,7 @@ fn source(kind: SourceKind, name: &str, rows: u64) -> SourceView {
         name: name.into(),
         rows,
         read: None,
+        sheet: None,
     }
 }
 
@@ -122,7 +123,13 @@ fn workbook() -> Catalog {
         _ => (0, 0),
     });
     Catalog {
-        view: Controller::of_file(source(SourceKind::Xlsx, "sales.xlsx", 25_000), &columns),
+        view: Controller::of_file(
+            SourceView {
+                sheet: Some("Orders".into()),
+                ..source(SourceKind::Xlsx, "sales.xlsx", 25_000)
+            },
+            &columns,
+        ),
         reading: Some(ReadFacts {
             sheet: Some(crate::command::plan::SheetFacts {
                 name: "Orders".into(),

@@ -104,6 +104,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, firefox, webkit, type Browser, type BrowserContext, type BrowserType, type Page } from '@playwright/test';
+import { num, workbook } from '../data/xlsx_files.ts';
 import { panel } from './panels.ts';
 
 const require = createRequire(join(import.meta.dirname, '../data/package.json'));
@@ -204,6 +205,13 @@ const writeOrders = (path: string, rows: Order[]) =>
 const ORDERS_ROWS = orders(1500);
 const ORDERS = join(dir, 'orders.csv');
 writeOrders(ORDERS, ORDERS_ROWS);
+/** A workbook the examples of `read` for one run on: a column of dates with a
+ *  text in it, a fourth row that can name the columns, and a second sheet. */
+const BOOK = join(dir, 'book.xlsx');
+writeFileSync(BOOK, workbook([
+  { name: 'Orders', rows: [['order', 'due'], [1, num(46_000, 'date')], [2, 'TBD'], ['three', num(46_002, 'date')], [4, num(46_003, 'date')]] },
+  { name: 'March', rows: [['order'], [5]] },
+]));
 /** Several 1 MiB chunks: a load a check can hold part way. */
 const BIG = join(dir, 'orders-big.csv');
 writeOrders(BIG, orders(120_000));
@@ -297,7 +305,7 @@ const hostAddress = (file: string) => `http://${HOST}/${file}`;
 // --------------------------------------------------------------- the page
 
 interface ViewState {
-  source: { kind: string; name: string; rows: number; read?: Record<string, unknown> };
+  source: { kind: string; name: string; rows: number; sheet?: string; read?: { as_dates?: string[]; header?: number } & Record<string, unknown> };
   columns: { name: string; hidden?: boolean }[];
   pinned?: number;
   filters?: { column: string; op?: string }[];
@@ -1037,10 +1045,20 @@ const scenarios: Record<string, (run: Run) => Promise<void>> = {
       await until('the CSV read', () => workbench(page), (w) => w?.ingest === 'done', TIMEOUT);
       const failed: string[] = [];
       let highlighted: string | null = null;
+      let onBook = false;
       for (const example of examples) {
         const spec = EXAMPLES[example];
         if (!spec || (ONLY_EXAMPLE && !ONLY_EXAMPLE.test(example))) continue;
         try {
+          // A workbook of its own for each that reads one, then the orders again.
+          if (spec.book || onBook) {
+            onBook = !!spec.book;
+            // One of the name already open is told by its being shown again.
+            const shown = await page.evaluate(() => performance.getEntriesByName('tycho:file-shown').length);
+            await dropFile(page, onBook ? BOOK : ORDERS);
+            await page.waitForFunction((shown) => performance.getEntriesByName('tycho:file-shown').length > shown, shown, { timeout: TIMEOUT });
+            await until('the file read', () => workbench(page), (w) => w?.ingest === 'done', TIMEOUT);
+          }
           for (const line of spec.setup ?? []) {
             await send(page, line);
             await answered(page, line, TIMEOUT);
@@ -1072,6 +1090,7 @@ const scenarios: Record<string, (run: Run) => Promise<void>> = {
             await page.keyboard.press('Escape');
           }
           await escapeBar(page);
+          if (spec.book) continue;
           for (const line of spec.after ?? []) {
             await send(page, line);
             await answered(page, line, TIMEOUT);
@@ -1086,6 +1105,7 @@ const scenarios: Record<string, (run: Run) => Promise<void>> = {
           await escapeBar(page).catch(() => {});
           if (failed.length > 3) break;
           // A fresh page for the next one.
+          onBook = false;
           await load(run);
           await dropFile(page, ORDERS);
           await until('the CSV read', () => workbench(page), (w) => w?.ingest === 'done', TIMEOUT);
@@ -1518,6 +1538,8 @@ interface Example {
   after?: string[];
   /** Logs no entry of its own: its kept reply, read instead. */
   unlogged?: RegExp;
+  /** Run on a workbook, dropped for it. */
+  book?: true;
 }
 const filtered = (column: string) => (v: ViewState) => (v.filters ?? []).some((f) => f.column === column);
 const grouping = (v: ViewState) => !!v.of && 'grouping' in v.of;
@@ -1557,6 +1579,9 @@ const EXAMPLES: Record<string, Example> = {
   '{"read": {"columns": [{"column": "order_id", "as": "text"}]}}': { expect: (v) => !!v.source.read, after: ['read as found'] },
   '{"read": {"dates": "day first"}}': { expect: (v) => !!v.source.read, after: ['read as found'] },
   '{"read": "as found"}': { setup: ['read dates day first'], expect: (v) => !v.source.read },
+  '{"read": {"columns": [{"column": "due", "as": "dates"}]}}': { book: true, expect: (v) => !!v.source.read?.as_dates?.includes('due') },
+  '{"read": {"header": 4}}': { book: true, expect: (v) => v.source.read?.header === 4 && v.columns.length === 2 },
+  '{"read": {"sheet": "March"}}': { book: true, expect: (v) => v.source.sheet === 'March' },
 };
 
 // ---------------------------------------------------------------- the run

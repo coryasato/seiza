@@ -150,13 +150,15 @@ impl Gone {
 }
 
 /// What its admission found: its estimate for its rows as they stand at
-/// its turn, where one is known for them, the storage as it is, and what
-/// becomes of the count of its values written as text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// its turn, where one is known for them, the storage as it is, what
+/// becomes of the count of its values written as text, and what it will say
+/// of the cells its file's reading emptied (`crate::xlsx`).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Admission {
     pub estimate: Option<Estimate>,
     pub room: Storage,
     pub count: Count,
+    pub emptied: Vec<String>,
 }
 
 /// Whether an export counts the values it writes as text
@@ -452,6 +454,8 @@ pub struct Machine {
     count: Count,
     /// What it says of them.
     texts: Texts,
+    /// What it says of the cells its file's reading emptied.
+    emptied: Vec<String>,
     /// Ends with a down failure: DuckDB's stop's notice names it.
     down: bool,
     /// What its entry said as it ended.
@@ -481,6 +485,7 @@ impl Machine {
             read: None,
             count: Count::None,
             texts: Texts::None,
+            emptied: Vec::new(),
             down: false,
             last: None,
         };
@@ -692,6 +697,7 @@ impl Machine {
             (Stage::Admitting, Event::Admitted(Ok(admission))) => {
                 self.room = Some(admission.room);
                 self.count = admission.count;
+                self.emptied = admission.emptied;
                 if self.storage && admission.room == Storage::None {
                     return self.end(Ending::Failed(NO_STORAGE.into()), out);
                 }
@@ -877,6 +883,7 @@ impl Machine {
             Event::Saved(Ok(bytes)) => {
                 let name = self.name.clone();
                 let texts = self.texts.clone();
+                let emptied = self.emptied.clone();
                 let said = match (&self.picked, self.stored) {
                     (Some(picked), stored) => {
                         out.extend(stored.map(Effect::Remove));
@@ -886,6 +893,7 @@ impl Machine {
                             bytes,
                             copy: Copy::None,
                             texts,
+                            emptied,
                         }
                     }
                     // A download's copy is kept for "Save again", but
@@ -899,6 +907,7 @@ impl Machine {
                             bytes,
                             copy: Copy::Kept,
                             texts,
+                            emptied,
                         }
                     }
                     (None, stored) => {
@@ -908,6 +917,7 @@ impl Machine {
                             bytes,
                             copy: Copy::None,
                             texts,
+                            emptied,
                         }
                     }
                 };
@@ -1349,12 +1359,17 @@ impl Exports {
         effects.push((id, Effect::Remove(kept.stored)));
         let said = match kept.said {
             Said::Sent {
-                name, bytes, texts, ..
+                name,
+                bytes,
+                texts,
+                emptied,
+                ..
             } => Said::Sent {
                 name,
                 bytes,
                 copy: Copy::Gone,
                 texts,
+                emptied,
             },
             said => said,
         };

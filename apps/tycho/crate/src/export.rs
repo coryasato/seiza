@@ -135,6 +135,42 @@ pub fn columns(view: &Controller) -> Vec<Column> {
         .collect()
 }
 
+/// The file's columns whose values the view's file holds, each once: those
+/// drawn, or, of a grouping, the ones it groups by, spreads across, and
+/// summarizes.
+pub fn sources(view: &Controller) -> Vec<String> {
+    let Some(Of::Grouping(grouping)) = view.of() else {
+        return columns(view).into_iter().map(|column| column.sql).collect();
+    };
+    let keys = grouping.keys.iter().map(|key| key.column.as_str());
+    let across = grouping.across.iter().map(|across| across.column.as_str());
+    let summaries = grouping
+        .summaries
+        .iter()
+        .filter_map(crate::group::Summary::column);
+    let mut sources: Vec<String> = Vec::new();
+    for column in keys.chain(across).chain(summaries) {
+        if !sources.iter().any(|source| source == column) {
+            sources.push(column.to_owned());
+        }
+    }
+    sources
+}
+
+/// What an export's file is named after: the open file, and of a workbook
+/// of several sheets its `sheet` too (`docs/DECISIONS.md`, "Scope",
+/// 2026-12-30, "What the forms left…", (6)): `sales-2026.xlsx`'s sheet
+/// Orders saves `sales-2026-orders-all-rows.csv`.
+pub fn named_after(file: &str, sheet: Option<&str>) -> String {
+    match sheet {
+        None => file.to_owned(),
+        Some(sheet) => {
+            let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+            format!("{stem} {sheet}.xlsx")
+        }
+    }
+}
+
 /// The columns [`columns`] writes, by their place in the view's pages.
 pub fn shown(view: &Controller) -> Vec<usize> {
     view.order()
@@ -817,6 +853,10 @@ impl Room {
 pub enum FileRead {
     /// A Parquet file.
     Parquet,
+    /// A Parquet file of a workbook's sheet, which the visitor exports
+    /// first ([`FileRead::sheet`]): its name, and the comment's lines above
+    /// the SQL that say so.
+    Exported { name: String, note: Vec<String> },
     /// A CSV, with `read_csv`'s options as Tycho ended with them: its
     /// dialect, the visitor's corrections, and each column's type, or the
     /// casts to it (`crate::read::Reading::copied` over the file's columns
@@ -840,10 +880,40 @@ pub enum FileRead {
 }
 
 impl FileRead {
+    /// A view of `sheet`, of the workbook `file`, as SQL over a Parquet file
+    /// of the sheet's rows (`docs/DECISIONS.md`, "Scope", 2026-12-30, "\"Copy
+    /// as SQL\" on a workbook…"): the steps that write it in a comment, and
+    /// the name to give it, since a download's ends in its date. `part`, the
+    /// sheet was read in part. A name here is text from outside, and a line
+    /// end in one would end the comment: each is said as a reply says one,
+    /// or is a file's name, which holds none.
+    pub fn sheet(file: &str, sheet: &str, part: bool) -> Self {
+        use crate::command::said;
+
+        let name = file_name(file, sheet, &Dated::No, Format::Parquet);
+        let mut note = vec![
+            format!(
+                "-- This reads a Parquet file of the sheet {} of {}, which you export first.",
+                said(sheet),
+                said(file)
+            ),
+            format!(
+                "-- In Tycho: New view of all rows, then Export as Parquet. Name that file {name}."
+            ),
+        ];
+        if part {
+            note.push(
+                "-- Tycho read only part of this sheet, so that file holds the rows it read."
+                    .into(),
+            );
+        }
+        Self::Exported { name, note }
+    }
+
     /// What the load knows of a compressed file; none of any other.
     fn unzipped(&self) -> Option<Unzipped> {
         match self {
-            Self::Parquet => None,
+            Self::Parquet | Self::Exported { .. } => None,
             Self::Csv { unzipped, .. } | Self::Jsonl { unzipped, .. } => *unzipped,
         }
     }
@@ -896,12 +966,17 @@ pub fn as_sql(
     file: &[ColumnInfo],
     read: &FileRead,
 ) -> Result<String, Unwritten> {
-    let (name, note) = bracketed(&view.source().name);
+    let (name, note) = bracketed(match read {
+        FileRead::Exported { name, .. } => name,
+        _ => &view.source().name,
+    });
     let name = &name;
     let unzipped = read.unzipped();
     let compression = compression(name, unzipped.is_some());
     let from = match read {
-        FileRead::Parquet => format!("read_parquet({})", string_literal(name)),
+        FileRead::Parquet | FileRead::Exported { .. } => {
+            format!("read_parquet({})", string_literal(name))
+        }
         FileRead::Csv { read, .. } => {
             let options = &read.options;
             let from = format!("read_csv({}, {options}{compression})", string_literal(name));
@@ -914,7 +989,7 @@ pub fn as_sql(
     };
     let rows = view.source().rows;
     let scan = || match read {
-        FileRead::Parquet => Scan::parquet(name, rows),
+        FileRead::Parquet | FileRead::Exported { .. } => Scan::parquet(name, rows),
         FileRead::Csv { .. } | FileRead::Jsonl { .. } => {
             Scan::relation(&format!("SELECT * FROM {from}"), rows)
         }
@@ -988,6 +1063,12 @@ pub fn as_sql(
         (relation, String::new())
     };
     let mut sql = note.map(|note| format!("{note}\n")).unwrap_or_default();
+    if let FileRead::Exported { note, .. } = read {
+        for line in note {
+            sql.push_str(line);
+            sql.push('\n');
+        }
+    }
     if matches!(read, FileRead::Jsonl { marked: true, .. }) {
         sql.push_str(crate::jsonl::MARK_NOTE);
         sql.push('\n');
@@ -1158,6 +1239,9 @@ pub enum Said {
         bytes: u64,
         copy: Copy,
         texts: Texts,
+        /// What it says of cells the file's reading emptied, a line a
+        /// column (`crate::xlsx::Reading::emptied_lines`).
+        emptied: Vec<String>,
     },
     Stopped,
     /// It failed, `why`; the entry names its file as the notice does
@@ -1193,6 +1277,8 @@ pub enum Said {
         bytes: u64,
         copy: Copy,
         texts: Texts,
+        /// As [`Said::Saved`]'s.
+        emptied: Vec<String>,
     },
     /// Its size couldn't be measured: nothing was written.
     Unmeasured {
@@ -1329,10 +1415,18 @@ impl Said {
     }
 
     /// The entry's lines under its reply, kept through "Save again": the
-    /// values the file has written as text ([`Texts::lines`]).
+    /// values the file has written as text ([`Texts::lines`]), then the cells
+    /// it holds as empty that the file doesn't, the first [`texts::MOST_LINES`]
+    /// columns' each.
     pub fn lines(&self) -> Vec<String> {
         match self {
-            Said::Saved { texts, .. } | Said::Sent { texts, .. } => texts.lines(),
+            Said::Saved { texts, emptied, .. } | Said::Sent { texts, emptied, .. } => {
+                let mut lines = texts.lines();
+                lines.extend(emptied.iter().take(texts::MOST_LINES).cloned());
+                let more = emptied.len().saturating_sub(texts::MOST_LINES);
+                lines.extend(texts::more(more).map(|more| format!("and {more}")));
+                lines
+            }
             _ => Vec::new(),
         }
     }

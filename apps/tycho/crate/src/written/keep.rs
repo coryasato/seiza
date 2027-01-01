@@ -216,7 +216,7 @@ pub struct KeepView {
 fn again(kind: SourceKind, name: &str) -> String {
     match Where::of(kind) {
         Where::Sample => "Open the sample again and they come back.".into(),
-        Where::Device => format!(
+        Where::Device | Where::Workbook => format!(
             "Drop {} here again and they come back.",
             crate::remote::shown_name(name)
         ),
@@ -226,12 +226,17 @@ fn again(kind: SourceKind, name: &str) -> String {
 
 /// The note, the switch on: `count` views kept of the file `name`.
 pub fn note(count: usize, kind: SourceKind, name: &str) -> String {
+    let workbook = kind == SourceKind::Xlsx;
     let what = if count == 1 {
-        "This view is kept in this browser. Its name, filters, sort, and hidden columns.".to_owned()
-    } else {
+        let sheet = if workbook { " sheet," } else { "" };
         format!(
-            "These {} views are kept in this browser. Their names, filters, sorts, and hidden \
-             columns.",
+            "This view is kept in this browser. Its name,{sheet} filters, sort, and hidden columns."
+        )
+    } else {
+        let sheets = if workbook { " sheets," } else { "" };
+        format!(
+            "These {} views are kept in this browser. Their names,{sheets} filters, sorts, and \
+             hidden columns.",
             format_count(count as u64)
         )
     };
@@ -269,23 +274,6 @@ pub fn keep_view(
         error: failed.is_some_and(Failed::is_error),
         held: failed == Some(&Failed::Newer),
         room: room.filter(|_| on).map(str::to_owned),
-    }
-}
-
-/// The keep row of a workbook, whose views can't be kept yet: the switch
-/// takes no press, and says so.
-pub fn not_kept_yet() -> KeepView {
-    KeepView {
-        on: false,
-        label: KEEP,
-        size: String::new(),
-        note: None,
-        limit: LIMIT,
-        line: Some("An XLSX file's views can't be kept yet.".into()),
-        head: Some("Not for XLSX files yet"),
-        error: false,
-        held: true,
-        room: None,
     }
 }
 
@@ -391,7 +379,8 @@ pub struct ListView {
 fn word(kind: SourceKind) -> &'static str {
     match Where::of(kind) {
         Where::Sample => "sample",
-        Where::Device => "device",
+        // A workbook is the device's too: the file dialog.
+        Where::Device | Where::Workbook => "device",
         Where::Url => "url",
     }
 }
@@ -503,6 +492,29 @@ pub fn dropped(keys: &[String]) -> Option<String> {
 /// it stays kept until it's changed here, and there's nothing to forget.
 pub fn all_rows_unfit(why: &str) -> String {
     format!("All rows opened without what was kept of it. {why}")
+}
+
+/// What the log says where the sheet a workbook's kept views were last in
+/// front on is gone, and another opened: the entry, and its reply.
+pub fn sheet_gone(sheet: &str) -> (String, String) {
+    (
+        format!("The sheet {} isn't in this file", said(sheet)),
+        "Its kept views were the last in front. They stay kept, and another sheet opened.".into(),
+    )
+}
+
+/// The same where the header's row kept for `sheet`, `row`, names nothing in
+/// this file.
+pub fn header_gone(sheet: &str, row: u32) -> (String, String) {
+    (
+        format!(
+            "Row {} of the sheet {} holds nothing in this file",
+            format_count(row.into()),
+            said(sheet)
+        ),
+        "It named the columns when this sheet was read last, so the header row is found again."
+            .into(),
+    )
 }
 
 /// The notice for kept views the file doesn't fit, each its name and

@@ -243,7 +243,7 @@ fn the_letter_says_how_the_view_is_packed() {
         }) => view,
         other => panic!("{other:?}"),
     };
-    assert_eq!(view(r#"{"v":2,"new":true}"#), Err(Unread::Newer));
+    assert_eq!(view(r#"{"v":3,"new":true}"#), Err(Unread::Newer));
     assert!(matches!(
         view(r#"{"v":1,"source":{"kind":"parquet","name":"x"},"export":"csv"}"#),
         Err(Unread::Unreadable(Why::Form(_)))

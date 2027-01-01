@@ -2305,10 +2305,11 @@ mod web {
             window
                 .update(&mut app, |_, _, cx| {
                     let workbench = workbench.upgrade()?;
-                    Some(match workbench.read(cx).copy_link() {
+                    let workbench = workbench.read(cx);
+                    Some(match workbench.copy_link() {
                         Ok(text) => Answer::Link {
                             text,
-                            confirmation: crate::written::link::COPIED.into(),
+                            confirmation: workbench.link_copied().into(),
                             unwritten: crate::written::link::UNWRITTEN.into(),
                         },
                         Err(why) => Answer::Refused(why),
@@ -2911,6 +2912,7 @@ mod tests {
             name: "chats.parquet".into(),
             rows: 3,
             read: None,
+            sheet: None,
         };
         for (data_type, why) in [
             (
@@ -3015,6 +3017,7 @@ mod tests {
                 name: "gcat.parquet".into(),
                 rows: 71_431,
                 read: None,
+                sheet: None,
             },
             &[
                 ColumnInfo::new("mass_kg", "DOUBLE"),

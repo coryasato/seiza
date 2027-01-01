@@ -15,11 +15,19 @@
 //! has no lock across tabs). The clock stands still between some steps,
 //! so two changes share a time, and is set back now and then.
 //!
+//! **Every other seed's file is a workbook of two sheets,** the tabs opened
+//! on one each: every step above is of the sheet a tab shows, and a tab also
+//! goes to the other sheet (some of its steps passing while that sheet's
+//! views aren't made, when it can only sync), and reads its sheet with
+//! another header's row, which closes that sheet's views.
+//!
 //! **What is held:**
 //!
 //! - every entry written is one the reader reads back as it is, All rows
-//!   first, no id twice (`tests::Storage::sync`), and a tab that isn't
-//!   keeping writes nothing;
+//!   first (each sheet's before its others), no id twice
+//!   (`tests::Storage::sync`), and a tab that isn't keeping writes nothing;
+//! - **a view goes only by a close:** a tab on one sheet never costs the
+//!   other sheet's views, which the next rule holds;
 //! - **what is stored of a view never goes back** but by a stale write:
 //!   each other write leaves every view at the version stored before or
 //!   a later one, so a copy a tab holds is never written over a newer
@@ -45,9 +53,10 @@
 
 use std::collections::BTreeMap;
 
-use super::tests::{Storage, named, stale};
+use super::tests::{Storage, named, on, stale};
 use super::*;
-use crate::written::entry::tests::view;
+use crate::read::Corrections;
+use crate::written::entry::tests::{sheet_all_rows, view};
 
 /// The seeds an ordinary run tries.
 const COUNT: u64 = 3_000;
@@ -56,6 +65,18 @@ const COUNT: u64 = 3_000;
 const STEPS: usize = 80;
 
 const NAME: &str = "gcat.parquet";
+
+/// The workbook's sheets, and the file's name.
+const SHEETS: [&str; 2] = ["Orders", "March"];
+const BOOK: &str = "book.xlsx";
+
+/// The view `id` saying `name`, of `sheet` or of the file.
+fn says(sheet: Option<&str>, id: &str, name: &str) -> Written {
+    match sheet {
+        Some(sheet) => on(sheet, id, name),
+        None => named(id, name),
+    }
+}
 
 struct Rng(u64);
 
@@ -91,24 +112,53 @@ struct Steps {
 struct Side {
     tab: Tab,
     steps: BTreeMap<String, Steps>,
+    /// The sheet shown, whose views aren't made while `reading`.
+    sheet: Option<&'static str>,
+    reading: bool,
+    /// The header's row the sheets were last read with here.
+    header: u32,
 }
 
 impl Side {
-    fn new(id: &str, storage: &Storage, now: u64) -> Self {
-        let tab = match &storage.entry {
-            Some(entry) => Tab::back(id, entry, now),
-            None => Tab::new(id, SourceKind::Parquet, NAME, view(ALL_ROWS_ID, 0), now),
+    fn new(id: &str, storage: &Storage, sheet: Option<&'static str>, now: u64) -> Self {
+        let mut tab = match (&storage.entry, sheet) {
+            (Some(entry), _) => Tab::back(id, entry, now),
+            (None, None) => Tab::new(id, SourceKind::Parquet, NAME, view(ALL_ROWS_ID, 0), now),
+            (None, Some(sheet)) => Tab::new(id, SourceKind::Xlsx, BOOK, sheet_all_rows(sheet), now),
         };
+        if let Some(sheet) = sheet {
+            tab.show_sheet(sheet_all_rows(sheet), None);
+        }
         let steps = tab
             .ids()
             .into_iter()
             .map(|id| (id.to_owned(), Steps::default()))
             .collect();
-        Self { tab, steps }
+        Self {
+            tab,
+            steps,
+            sheet,
+            reading: false,
+            header: 0,
+        }
     }
 
+    /// The views of the file, or of the sheet shown: what the page lists.
     fn ids(&self) -> Vec<String> {
-        self.tab.ids().into_iter().map(str::to_owned).collect()
+        let views = self.tab.of_sheet(self.sheet);
+        views.iter().map(|view| id_of(view).to_owned()).collect()
+    }
+
+    /// Each view of the sheet shown starts again here, as one brought back.
+    fn start_sheet(&mut self) {
+        for id in self.ids() {
+            self.steps.insert(id, Steps::default());
+        }
+    }
+
+    /// All rows of the file, or of the sheet shown.
+    fn all(&self) -> String {
+        all_rows_id(self.sheet)
     }
 
     fn says(&self, id: &str) -> String {
@@ -194,6 +244,9 @@ struct Tally {
     healed: u64,
     removed: u64,
     refused: u64,
+    switched: u64,
+    read_anew: u64,
+    elsewhere: u64,
 }
 
 /// Storage after a write, held to "never goes back": `latest` is each
@@ -289,7 +342,12 @@ fn run(seed: u64, tally: &mut Tally, trace: &mut Vec<String>) -> Result<(), Stri
     let mut rng = Rng::new(seed);
     let mut storage = Storage::default();
     let mut now = 1_000;
-    let mut sides = [Side::new("a", &storage, now), Side::new("b", &storage, now)];
+    let workbook = seed.is_multiple_of(2);
+    let sheet = |at: usize| workbook.then_some(SHEETS[at]);
+    let mut sides = [
+        Side::new("a", &storage, sheet(0), now),
+        Side::new("b", &storage, sheet(1), now),
+    ];
     let mut latest: BTreeMap<String, Stamp> = BTreeMap::new();
     let mut ever = Ever::default();
     let mut made = 0;
@@ -311,22 +369,36 @@ fn run(seed: u64, tally: &mut Tally, trace: &mut Vec<String>) -> Result<(), Stri
         let ids = side.ids();
         let front = side.tab.front().to_owned();
         let any = ids[rng.below(ids.len())].clone();
-        let roll = rng.below(100);
+        let (at, all) = (side.sheet, side.all());
+        // While a sheet is read none of its views is made: it is, or the
+        // tab syncs.
+        let roll = match (side.reading, workbook) {
+            (true, _) => [100, 0][rng.below(2)],
+            (false, true) => match rng.below(108) {
+                100.. => 101 + rng.below(8).min(1),
+                roll => roll,
+            },
+            (false, false) => rng.below(100),
+        };
         let writes = storage.writes;
         let previous = storage.entry.clone();
         // All rows is never closed: in place of its close, a write fails.
-        let refused = matches!(roll, 63..=69) && any == ALL_ROWS_ID;
-        let read = refused || matches!(roll, 0..=29 | 95);
+        let refused = matches!(roll, 63..=69) && any == all;
+        let read = refused || matches!(roll, 0..=29 | 95 | 101);
         let step = match roll {
             // Syncs: a change's write, or the other tab's write heard.
             0..=29 => {
                 let does = storage.sync(&mut side.tab, now);
                 side.carry(&does, tally);
-                // A view that arrived doesn't always fit this tab's file.
+                // A view that arrived doesn't always fit this tab's file,
+                // which is known as it's made: of the sheet shown, read.
                 for does in &does {
-                    if let Does::Add(written) = does
-                        && rng.below(8) == 0
-                    {
+                    let Does::Add(written) = does else {
+                        continue;
+                    };
+                    if written.source.sheet.as_deref() != at {
+                        tally.elsewhere += 1;
+                    } else if !side.reading && !is_all_rows(id_of(written)) && rng.below(8) == 0 {
                         let id = written.id.as_deref().unwrap();
                         side.tab.unopened(id);
                         side.steps.remove(id);
@@ -340,16 +412,16 @@ fn run(seed: u64, tally: &mut Tally, trace: &mut Vec<String>) -> Result<(), Stri
             30..=39 => {
                 made += 1;
                 let id = format!("v{made}");
-                side.tab.made(named(&id, &format!("made {made}")), now);
+                side.tab.made(says(at, &id, &format!("made {made}")), now);
                 side.steps.insert(id.clone(), Steps::default());
                 format!("make {id}")
             }
             40..=62 => {
                 made += 1;
                 let before = side.says(&any);
-                let mut written = named(&any, &format!("says {made}"));
+                let mut written = says(at, &any, &format!("says {made}"));
                 // A rename is a change with the name the visitor's.
-                written.renamed = any != ALL_ROWS_ID && roll >= 58;
+                written.renamed = any != all && roll >= 58;
                 if !side.tab.changed(written, now) {
                     return Err(format!("a change of {any} was no change"));
                 }
@@ -357,7 +429,7 @@ fn run(seed: u64, tally: &mut Tally, trace: &mut Vec<String>) -> Result<(), Stri
                 steps.before.push((before, steps.taken));
                 format!("change {any}")
             }
-            63..=69 if any != ALL_ROWS_ID => {
+            63..=69 if any != all => {
                 side.tab.closed(&any, now);
                 side.steps.remove(&any);
                 let order = side.ids();
@@ -379,11 +451,7 @@ fn run(seed: u64, tally: &mut Tally, trace: &mut Vec<String>) -> Result<(), Stri
             75..=81 => {
                 side.leave(&front);
                 let order = side.ids();
-                let to = if order.contains(&any) {
-                    any
-                } else {
-                    ALL_ROWS_ID.to_owned()
-                };
+                let to = if order.contains(&any) { any } else { all };
                 side.arrange(&order, &to);
                 format!("show {to}, leaving {front}")
             }
@@ -406,7 +474,7 @@ fn run(seed: u64, tally: &mut Tally, trace: &mut Vec<String>) -> Result<(), Stri
                                 "undo in {front} restores a state from before another tab's change"
                             ));
                         }
-                        let mut written = named(&front, &before);
+                        let mut written = says(at, &front, &before);
                         if before.is_empty() {
                             written.name = None;
                         }
@@ -444,8 +512,59 @@ fn run(seed: u64, tally: &mut Tally, trace: &mut Vec<String>) -> Result<(), Stri
             95 => {
                 let does = storage.sync(&mut side.tab, now);
                 side.carry(&does, tally);
-                *side = Side::new(tab_id, &storage, now);
+                // A workbook, at the sheet it was last in front on.
+                let kept = storage.entry.as_ref().and_then(Entry::opens_at);
+                let on = match (at, kept) {
+                    (Some(_), Some((kept, _))) => SHEETS.into_iter().find(|has| *has == kept),
+                    _ => at,
+                };
+                *side = Side::new(tab_id, &storage, on, now);
                 "closed and opened again".to_owned()
+            }
+            // The sheet on its way in is read: its views are made.
+            100 => {
+                side.tab.made_again();
+                side.reading = false;
+                side.start_sheet();
+                format!("{at:?} is read")
+            }
+            // To the other sheet: what this one has written as it goes, the
+            // view it shows there its first or its last.
+            101 => {
+                tally.switched += 1;
+                side.tab.leave_sheet();
+                let does = storage.sync(&mut side.tab, now);
+                side.carry(&does, tally);
+                let to = SHEETS[usize::from(at == Some(SHEETS[0]))];
+                let there = side.tab.of_sheet(Some(to));
+                let last = there.last().map(|view| id_of(view).to_owned());
+                let front = last.filter(|_| rng.below(2) == 0);
+                side.tab.show_sheet(sheet_all_rows(to), front.as_deref());
+                side.sheet = Some(to);
+                side.reading = true;
+                format!("to {to}, {front:?} in front")
+            }
+            // The sheet shown, under another header's row: its views close.
+            102 => {
+                tally.read_anew += 1;
+                let sheet = at.unwrap_or_default();
+                side.tab.leave_sheet();
+                side.tab.close_sheet(sheet, now);
+                side.header += 1;
+                let mut anew = sheet_all_rows(sheet);
+                anew.source.read = Some(Corrections {
+                    header: Some(side.header * 2 + which as u32),
+                    ..Corrections::default()
+                });
+                side.tab.changed(anew.clone(), now);
+                side.tab.show_sheet(anew, None);
+                side.tab.made_again();
+                side.steps.retain(|id, _| side.tab.view(id).is_some());
+                side.start_sheet();
+                if side.ids() != [all] {
+                    return Err(format!("{sheet} read anew lists {:?}", side.ids()));
+                }
+                format!("{sheet} under another header")
             }
             // A stale write: this tab merges with storage as it was before
             // the other tab's last write, which it read last and hasn't
@@ -524,7 +643,7 @@ fn run(seed: u64, tally: &mut Tally, trace: &mut Vec<String>) -> Result<(), Stri
             let mut unique = ids.clone();
             unique.sort();
             unique.dedup();
-            if ids.first().map(String::as_str) != Some(ALL_ROWS_ID)
+            if ids.first() != Some(&side.all())
                 || unique.len() != ids.len()
                 || !ids.iter().any(|id| id == side.tab.front())
             {
@@ -626,6 +745,9 @@ fn random_sequences_hold_what_must_always_hold() {
             healed,
             removed,
             refused,
+            switched,
+            read_anew,
+            elsewhere,
         } = tally;
         for (what, times) in [
             ("a view added", added),
@@ -645,6 +767,9 @@ fn random_sequences_hold_what_must_always_hold() {
             ("a stale write healed", healed),
             ("a stale write over an off removed", removed),
             ("a write that failed", refused),
+            ("a tab to the other sheet", switched),
+            ("a sheet under another header", read_anew),
+            ("a view added on a sheet not shown", elsewhere),
         ] {
             assert!(times >= 20, "{what}: {times} times in {count} seeds");
         }

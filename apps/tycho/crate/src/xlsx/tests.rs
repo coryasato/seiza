@@ -942,6 +942,76 @@ fn a_column_read_as_the_visitor_said_says_what_it_emptied() {
     assert_eq!(read.emptied("nothing", ColumnRead::Dates), None);
 }
 
+/// An export says of each of the file's columns it holds what the reading
+/// left empty there: a stray of one read as numbers or dates, an error of one
+/// that isn't text. One it doesn't hold isn't named, and a sheet read in part
+/// counted none.
+#[test]
+fn an_export_says_which_of_its_columns_cells_were_read_as_empty() {
+    let mut asked = Corrections::default();
+    asked.read_as_numbers("amount");
+    asked.read_as_dates("due");
+    asked.read_as_dates("note");
+    asked.read_as_text("seen");
+    let mut read = reading_as("mixed.xlsx", &asked);
+    let due = r#""due": 1 cell of the file was read as empty ("TBD")"#;
+    assert_eq!(read.emptied_lines(["due", "seen", "gone"]), [due]);
+    assert_eq!(
+        read.emptied_lines(["note", "amount"]),
+        [
+            r#""note": 1,999 cells of the file were read as empty ("note 2", "note 3", "note 4", and 1,996 more)"#,
+            r#""amount": 1 cell of the file was read as empty ("n/a")"#,
+        ]
+    );
+    let errors = reading("errors.xlsx");
+    let all: Vec<String> = errors
+        .columns
+        .iter()
+        .map(|column| column.name.clone())
+        .collect();
+    assert_eq!(
+        errors.emptied_lines(all.iter().map(String::as_str)),
+        [r#""amount": 1 cell of the file was read as empty (#N/A)"#]
+    );
+    // Read as numbers, all it holds are: the error alone is quoted.
+    let mut asked = Corrections::default();
+    asked.read_as_numbers("amount");
+    assert_eq!(
+        reading_as("errors.xlsx", &asked).emptied_lines(["amount"]),
+        [r#""amount": 1 cell of the file was read as empty (#N/A)"#]
+    );
+    // Both in one column, each quoted.
+    let mut both = errors.clone();
+    both.read.read_as_dates("amount");
+    both.columns
+        .iter_mut()
+        .for_each(|column| column.kinds = Kinds::of("d"));
+    let line = &both.emptied_lines(["amount"])[0];
+    assert!(
+        line.contains("cells of the file were read as empty ("),
+        "{line}"
+    );
+    assert!(line.ends_with("; #N/A)"), "{line}");
+    // As found, nothing was emptied.
+    assert_eq!(
+        reading("mixed.xlsx").emptied_lines(["due", "amount"]),
+        [] as [&str; 0]
+    );
+
+    read.totals = None;
+    let part = "some cells of the file were read as empty, not counted: the sheet was read in part";
+    assert_eq!(
+        read.emptied_lines(["due", "seen"]),
+        [format!("\"due\": {part}")]
+    );
+    let mut errors = errors;
+    errors.totals = None;
+    assert_eq!(
+        errors.emptied_lines(all.iter().map(String::as_str)),
+        [format!("\"amount\": {part}")]
+    );
+}
+
 #[test]
 fn zeros_errors_and_what_the_workbook_hides_and_merges() {
     let types = reading("types.xlsx");

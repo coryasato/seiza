@@ -883,14 +883,14 @@ impl Notice {
     fn joined(mut parts: Vec<Self>, id: u32) -> Option<Self> {
         parts.sort_by_key(|part| match part.about {
             About::Ended => 0,
-            About::Link(_) => 2,
+            About::Link(_) | About::LinkThere => 2,
             _ => 1,
         });
         if parts.len() < 2 {
             return parts.pop().map(|part| Self { id, ..part });
         }
         let leads = |is: fn(&Self) -> bool| parts.iter().find(|part| is(part));
-        let lead = leads(|part| matches!(part.about, About::Link(_)))
+        let lead = leads(|part| matches!(part.about, About::Link(_) | About::LinkThere))
             .or_else(|| leads(|part| part.view().button.is_some()))
             .or_else(|| leads(|part| matches!(part.about, About::Down | About::Recovered)))
             .or(parts.last())?
@@ -935,6 +935,7 @@ impl Notice {
                 || matches!(
                     part.about,
                     About::Link(_)
+                        | About::LinkThere
                         | About::Held(_)
                         | About::Kept(_)
                         | About::Down
@@ -1032,6 +1033,8 @@ impl Notice {
                 Some(crate::written::keep::SHOW_THAT_VERSION.into())
             } else if self.about == About::Link(true) {
                 Some(crate::written::link::OPEN_THE_VIEW.into())
+            } else if self.about == About::LinkThere {
+                Some(crate::written::link::OPEN_IT_THERE.into())
             } else if restart {
                 Some(crate::recovery::words::RESTART.into())
             } else {
@@ -1045,7 +1048,7 @@ impl Notice {
             probe: self.about == About::Probe,
             forget: matches!(self.about, About::Kept(_)),
             held: self.about == About::Held(true),
-            link: matches!(self.about, About::Link(_)),
+            link: matches!(self.about, About::Link(_) | About::LinkThere),
             read: self.about == About::Header,
             quiet: self.quiet,
         }
@@ -1153,6 +1156,9 @@ enum About {
     /// lets the link go (`Workbench::link_dismiss`): cleared by either, or
     /// the next notice, with which the link leaves the page's address.
     Link(bool),
+    /// A view's link of another sheet of the open workbook, offered with
+    /// "Open it there" (Excel 9): cleared as [`About::Link`] is.
+    LinkThere,
 }
 
 /// The group editor's read of a spread's values, out (`Workbench::spread_values`).

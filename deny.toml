@@ -12,6 +12,8 @@ all-features = true
 #   { id = "RUSTSEC-YYYY-NNNN", reason = "…, read YYYY-MM-DD" },
 ignore = [
   { id = "RUSTSEC-2026-0724", reason = "zbus 5, a Linux desktop dependency of the gpui family's that no wasm holds; its crates require version 5, read 2026-12-27" },
+  { id = "RUSTSEC-2026-0751", reason = "zvariant, a dependency of the gpui family's Linux desktop side, which no wasm holds, read 2026-12-31" },
+  { id = "RUSTSEC-2026-0752", reason = "zbus 5 and 6, dependencies of the gpui family's Linux desktop side, which no wasm holds, read 2026-12-31" },
 ]
 # A yanked crate warns: yanking isn't an advisory, and the gpui family's lock
 # holds some (the toolchain rule says how that lock is bumped).

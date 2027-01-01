@@ -25,6 +25,15 @@
 //!   and can't have (a build failed, or stopped) are kept all the same,
 //!   until the visitor changes the view ([`Workbench::close_unopened`],
 //!   `crate::written::lost`).
+//! - **A workbook's kept state is one for all its sheets** (`docs/DECISIONS.md`,
+//!   "Scope", 2026-12-31, "A workbook's sheets are one tab's views…"), made
+//!   as its first sheet is shown ([`Workbench::kept_opened`]) and lasting
+//!   over a switch: what is a sheet's alone here (its views' ids, what
+//!   waits for them) goes as it's left ([`Workbench::kept_sheet_left`]),
+//!   its views staying in the [`Tab`]; the next's are made from there once
+//!   it's read to its end ([`Workbench::sheet_ready`]), and until then
+//!   nothing of the page is given to the tab ([`Kept::unmade`]). What
+//!   another tab does on a sheet not shown is the tab's alone.
 //! - **A file opened again under its views** (the recovery's, a
 //!   correction's read) keeps its kept state; views that didn't survive it
 //!   are closes ([`Workbench::kept_opened`]).
@@ -188,6 +197,9 @@ pub(super) struct Kept {
     kind: SourceKind,
     name: String,
     tab: Tab,
+    /// The workbook's sheet shown has views to make once it's read to its
+    /// end: what the page shows of it meanwhile isn't given to the tab.
+    unmade: bool,
     /// Each open view's kept id.
     ids: Vec<(ViewId, String)>,
     /// The open views that came from what is kept, here or by another tab:
@@ -229,6 +241,57 @@ pub(super) struct Kept {
 }
 
 impl Kept {
+    /// The kept state of the file `name`, `tab` its views and `all_rows`
+    /// its All rows as Tycho opened it.
+    fn new(kind: SourceKind, name: &str, tab: Tab, all_rows: Written) -> Self {
+        let mut kept = Self {
+            key: entry::key(kind, name),
+            kind,
+            name: name.to_owned(),
+            count: tab.ids().len(),
+            tab,
+            unmade: false,
+            ids: Vec::new(),
+            brought: Vec::new(),
+            fed: Vec::new(),
+            unfit: Vec::new(),
+            spread: Vec::new(),
+            frozen: Vec::new(),
+            failed: None,
+            stored: None,
+            lost: LostRows::default(),
+            pending: Vec::new(),
+            estimate: 0,
+            room: None,
+        };
+        kept.shows(all_rows);
+        // The row's estimate from the first frame it's drawn in, before any
+        // change feeds the tab.
+        kept.estimate = kept.estimate(0).size();
+        kept
+    }
+
+    /// The file, or a sheet of it, is shown with All rows alone, as Tycho
+    /// opened it (`all_rows`): what was held of the views of the one before
+    /// goes, the tab's own staying.
+    fn shows(&mut self, all_rows: Written) {
+        let id = all_rows.id.clone().unwrap_or_default();
+        self.ids = vec![(ALL_ROWS, id.clone())];
+        self.fed = vec![(id, all_rows)];
+        self.brought.clear();
+        self.unfit.retain(Self::of_no_sheet);
+        self.spread.clear();
+        self.frozen.clear();
+        self.pending.clear();
+        self.lost = LostRows::default();
+    }
+
+    /// Whether a view that isn't open is of a sheet the workbook lacks:
+    /// true of it whichever sheet is shown.
+    fn of_no_sheet((_, _, why): &(String, String, Misfit)) -> bool {
+        matches!(why, Misfit::Sheet(_))
+    }
+
     fn id_of(&self, view: ViewId) -> Option<&str> {
         self.ids
             .iter()
@@ -336,13 +399,6 @@ impl Workbench {
         let Some((kind, name)) = self.open_source() else {
             return;
         };
-        // A workbook's views aren't kept ([`Workbench::kept_ready`]), but a
-        // link waiting for a new file is still opened over it, or let go.
-        if kind == SourceKind::Xlsx {
-            self.keeping.file = None;
-            self.keeping.pending = std::mem::take(&mut self.keeping.fresh);
-            return;
-        }
         let key = entry::key(kind, &name);
         let again = !self.keeping.fresh
             && self
@@ -350,6 +406,15 @@ impl Workbench {
                 .file
                 .as_ref()
                 .is_some_and(|kept| kept.key == key);
+        if kind == SourceKind::Xlsx {
+            if !again {
+                self.keeping.file = self.all_rows_written().map(|all_rows| {
+                    let (kept, _) = self.kept_of(kind, &name, all_rows);
+                    kept
+                });
+            }
+            return self.kept_sheet_shown(None, false);
+        }
         if !again {
             self.keeping.fresh = false;
             self.keeping.file = None;
@@ -376,6 +441,204 @@ impl Workbench {
             kept.spread.retain(|(view, _)| open.contains(view));
         }
         self.keeping.due = true;
+    }
+
+    /// The open file's All rows as it is now, as it's kept.
+    fn all_rows_written(&self) -> Option<Written> {
+        let (_, all) = self.view_parts(ALL_ROWS)?;
+        let name = crate::views::Name::written("All rows", false, false)?;
+        let id = entry::all_rows_id(all.source().sheet.as_deref());
+        Some(Written::kept(all, &name, &id, 0))
+    }
+
+    /// The kept state of the file just opened, and what is stored of it, if
+    /// this build reads it.
+    fn kept_of(&self, kind: SourceKind, name: &str, all_rows: Written) -> (Kept, Option<Entry>) {
+        let (key, at) = (entry::key(kind, name), now());
+        let new = || Tab::new(&self.keeping.tab, kind, name, all_rows.clone(), at);
+        let found = stored_entry(&key).ok().flatten();
+        match (entry::keeps(found.as_ref()), found) {
+            (Keeps::Yes, Some(Found::Read(entry))) => {
+                let tab = Tab::back(&self.keeping.tab, &entry, at);
+                let mut kept = Kept::new(kind, name, tab, all_rows);
+                kept.stored = read_key(&key).ok().flatten().map(|text| text.len());
+                (kept, Some(entry))
+            }
+            (keeps, _) => {
+                let mut kept = Kept::new(kind, name, new(), all_rows);
+                kept.failed = (keeps == Keeps::Newer).then_some(Failed::Newer);
+                (kept, None)
+            }
+        }
+    }
+
+    // ---------- A workbook's sheets ----------
+
+    /// What is stored of the workbook `name`, if it's kept.
+    pub(super) fn kept_entry(&self, name: &str) -> Option<Entry> {
+        match stored_entry(&entry::key(SourceKind::Xlsx, name)) {
+            Ok(Some(Found::Read(entry))) => Some(entry),
+            _ => None,
+        }
+    }
+
+    /// How `sheet` of the open workbook is read by what this tab has of its
+    /// views; none where it has none.
+    pub(super) fn kept_reading(&self, sheet: &str) -> Option<crate::read::Corrections> {
+        let kept = self.keeping.file.as_ref()?;
+        let all = kept.tab.view(&entry::all_rows_id(Some(sheet)))?;
+        Some(all.source.read.clone().unwrap_or_default())
+    }
+
+    /// How many views this tab has of `sheet`, All rows with them.
+    pub(super) fn sheet_views(&self, sheet: &str) -> usize {
+        self.keeping.file.as_ref().map_or(0, |kept| {
+            let views = kept.tab.views();
+            views
+                .filter(|view| view.source.sheet.as_deref() == Some(sheet))
+                .count()
+        })
+    }
+
+    /// Whether the sheet shown has views still to be made, once it's read.
+    pub(super) fn sheet_unmade(&self) -> bool {
+        self.keeping.file.as_ref().is_some_and(|kept| kept.unmade)
+    }
+
+    /// The sheet shown closes for another of its workbook: its views are
+    /// given to the tab, which keeps them, and what another tab did to one
+    /// meanwhile is taken. The view in front, by its kept id; none where its
+    /// views weren't made yet, which the tab has as they were.
+    pub(super) fn kept_sheet_left(&mut self) -> Option<String> {
+        self.feed_tab();
+        let read = self.recovering.corrections().stored();
+        let kept = self.keeping.file.as_mut()?;
+        if std::mem::replace(&mut kept.unmade, true) {
+            // A correction made while its views waited is the sheet's all
+            // the same: only what this tab changed of it is given.
+            let opened = kept.fed.first().map(|(_, all)| all.source.clone());
+            if let Some(opened) = opened.filter(|opened| opened.read != read) {
+                kept.tab.read_as(opened.sheet.as_deref(), read, now());
+            }
+            return None;
+        }
+        kept.tab.leave_sheet();
+        // One closed in another tab, held as it was shown, is gone: the
+        // tab's front is then its sheet's All rows.
+        Some(kept.tab.front().to_owned())
+    }
+
+    /// A sheet of the workbook is shown with All rows alone: what the tab
+    /// has of its views waits for its rows ([`Workbench::sheet_ready`]), the
+    /// one under the kept id `front` in front. `anew`: read with another
+    /// header's row than they were, so they close.
+    pub(super) fn kept_sheet_shown(&mut self, front: Option<&str>, anew: bool) {
+        self.keeping.fresh = false;
+        self.keeping.pending = true;
+        self.keeping.due = true;
+        let Some(all_rows) = self.all_rows_written() else {
+            return;
+        };
+        let at = now();
+        let Some(kept) = &mut self.keeping.file else {
+            return;
+        };
+        kept.shows(all_rows.clone());
+        let sheet = all_rows.source.sheet.clone().unwrap_or_default();
+        if anew {
+            kept.tab.close_sheet(&sheet, at);
+            kept.tab.changed(all_rows.clone(), at);
+        } else {
+            // Opened otherwise than it was kept (a link's way, or a header's
+            // row found again): that is how it's read from here.
+            let read = all_rows.source.read.clone();
+            kept.tab.read_as(Some(&sheet), read, at);
+        }
+        kept.tab.show_sheet(all_rows.clone(), front);
+        // Nothing to bring back: the page's own from here.
+        let views = kept.tab.of_sheet(Some(&sheet));
+        kept.unmade = !matches!(views.as_slice(), [all] if same(all, &all_rows));
+        if kept.unmade {
+            kept.tab.leave_sheet();
+        } else {
+            kept.tab.made_again();
+        }
+        kept.estimate = kept.estimate(0).size();
+        if !kept.tab.keeping() {
+            kept.count = kept.tab.ids().len();
+        }
+    }
+
+    /// The sheet shown is read to its end: the views the tab has of it are
+    /// made, the one in front shown; and on the workbook's first, the kept
+    /// views of a sheet this file doesn't have are said.
+    fn sheet_ready(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sheet) = self.open_sheet_name().map(str::to_owned) else {
+            return;
+        };
+        let missing = self.kept_missing();
+        let back = self.sheets.been_to(&sheet);
+        if let Some(kept) = &mut self.keeping.file {
+            let unmade = std::mem::replace(&mut kept.unmade, false);
+            kept.tab.made_again();
+            // With none waiting, those another tab made while it was read.
+            let mut views = kept.tab.of_sheet(Some(&sheet));
+            views.retain(|view| {
+                let id = view.id.as_deref().unwrap_or_default();
+                unmade || kept.view_of(id).is_none()
+            });
+            if unmade {
+                // What another tab did since is in these already.
+                self.keeping
+                    .does
+                    .retain(|does| matches!(does, Does::SwitchOff | Does::SwitchOn | Does::Remove));
+            }
+            // A sheet's own views, back as this tab left them, are no news.
+            if !views.is_empty() {
+                self.bring_back(&views, !back, window, cx);
+            }
+        }
+        if let Some(kept) = &mut self.keeping.file
+            && !missing.is_empty()
+        {
+            kept.unfit.extend(missing);
+            self.say_unfit(None);
+        }
+        self.keeping.due = true;
+        self.keep_soon(cx);
+        cx.notify();
+    }
+
+    /// The kept views of a sheet the open workbook doesn't have, or of one
+    /// with no cells, All rows of it left out: kept, and not open. Each is
+    /// told once.
+    fn kept_missing(&mut self) -> Vec<(String, String, Misfit)> {
+        let sheets: Vec<String> = self
+            .book_sheets()
+            .iter()
+            .filter(|sheet| sheet.cells)
+            .map(|sheet| sheet.name.clone())
+            .collect();
+        let Some(kept) = &mut self.keeping.file else {
+            return Vec::new();
+        };
+        let missing: Vec<(String, String, Misfit)> = kept
+            .tab
+            .views()
+            .filter_map(|view| {
+                let (id, sheet) = (view.id.clone()?, view.source.sheet.clone()?);
+                if sheets.contains(&sheet) || entry::is_all_rows(&id) {
+                    return None;
+                }
+                let name = view.name(From::Kept).map(|name| name.text());
+                let name = name.unwrap_or_else(|| "a view".into());
+                Some((id, name, Misfit::Sheet(sheet)))
+            })
+            .collect();
+        for (id, _, _) in &missing {
+            kept.tab.unopened(id);
+        }
+        missing
     }
 
     /// The open file's kind and name.
@@ -440,71 +703,28 @@ impl Workbench {
         let Some((kind, name)) = self.open_source() else {
             return;
         };
-        // The store takes one sheet's views for the whole file's, and would
-        // lose another's: a workbook's aren't kept until it learns of sheets.
-        // What the sheet shown was left with in this tab comes back.
+        // A workbook's kept state is there already, as its sheet was shown.
         if kind == SourceKind::Xlsx {
-            self.sheet_ready(window, cx);
-            return;
+            return self.sheet_ready(window, cx);
         }
-        let Some((_, all)) = self.view_parts(ALL_ROWS) else {
+        let Some(all_rows) = self.all_rows_written() else {
             return;
         };
-        let key = entry::key(kind, &name);
-        let at = now();
-        let all_rows = Written::kept(
-            all,
-            &crate::views::Name::written("All rows", false, false).expect("a name"),
-            ALL_ROWS_ID,
-            0,
-        );
-        let found = stored_entry(&key).ok().flatten();
-        let mut kept = Kept {
-            key,
-            kind,
-            name: name.clone(),
-            tab: Tab::new(&self.keeping.tab, kind, &name, all_rows.clone(), at),
-            ids: vec![(ALL_ROWS, ALL_ROWS_ID.to_owned())],
-            fed: vec![(ALL_ROWS_ID.to_owned(), all_rows)],
-            unfit: Vec::new(),
-            spread: Vec::new(),
-            frozen: Vec::new(),
-            brought: Vec::new(),
-            lost: LostRows::default(),
-            pending: Vec::new(),
-            failed: None,
-            stored: None,
-            estimate: 0,
-            count: 1,
-            room: None,
-        };
-        // The row's estimate from the first frame it's drawn in, before any
-        // change feeds the tab.
-        kept.estimate = kept.estimate(0).size();
-        match (entry::keeps(found.as_ref()), found) {
-            (Keeps::Newer, _) => kept.failed = Some(Failed::Newer),
-            (Keeps::Yes, Some(Found::Read(entry))) => {
-                kept.tab = Tab::back(&self.keeping.tab, &entry, at);
-                kept.stored = read_key(&kept.key).ok().flatten().map(|text| text.len());
-                self.keeping.file = Some(kept);
-                self.bring_back(&entry, true, window, cx);
-                self.keeping.due = true;
-                self.keep_soon(cx);
-                return;
-            }
-            _ => {}
-        }
+        let (kept, entry) = self.kept_of(kind, &name, all_rows);
         self.keeping.file = Some(kept);
+        if let Some(entry) = entry {
+            self.bring_back(&entry.views, true, window, cx);
+        }
         self.keeping.due = true;
         self.keep_soon(cx);
     }
 
-    /// `entry`'s views made over the open file: each checked against its
+    /// `views`, kept, made over the open file: each checked against its
     /// columns, made parked, its start in the log; the one in front shown;
     /// one the file doesn't fit kept unopened, and said.
-    pub(super) fn bring_back(
+    fn bring_back(
         &mut self,
-        entry: &Entry,
+        views: &[Written],
         say: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -519,10 +739,11 @@ impl Workbench {
         // All rows is open whatever it was kept as: where what was kept of
         // it doesn't fit, that is said, with nothing to forget.
         let mut all_rows = None;
-        for written in &entry.views {
+        for written in views {
             let Some(id) = written.id.clone() else {
                 continue;
             };
+            let is_all_rows = entry::is_all_rows(&id);
             let name = written
                 .name(From::Kept)
                 .map(|name| name.text())
@@ -534,7 +755,7 @@ impl Workbench {
             });
             let (opening, view) = match opened {
                 Ok(made) => made,
-                Err(why) if id == ALL_ROWS_ID => {
+                Err(why) if is_all_rows => {
                     all_rows = Some(keep::all_rows_unfit(&why.to_string()));
                     continue;
                 }
@@ -543,7 +764,7 @@ impl Workbench {
                     continue;
                 }
             };
-            if id == ALL_ROWS_ID {
+            if is_all_rows {
                 match self.kept_all_rows(view, window, cx) {
                     Ok(true) => brought += 1,
                     Ok(false) => {}
@@ -572,11 +793,13 @@ impl Workbench {
         }
         // Each view the file didn't fit stays kept and unopened, and is
         // said; All rows is open whatever it was kept as.
+        let any_unfit = !unfit.is_empty();
         if let Some(kept) = &mut self.keeping.file {
             for (id, _, _) in &unfit {
                 kept.tab.unopened(id);
             }
-            kept.unfit = unfit;
+            kept.unfit.retain(Kept::of_no_sheet);
+            kept.unfit.extend(unfit);
         }
         // The one in front, in front.
         let front = self
@@ -600,7 +823,9 @@ impl Workbench {
                 crate::log::now(),
             );
         }
-        self.say_unfit(all_rows);
+        if any_unfit || all_rows.is_some() {
+            self.say_unfit(all_rows);
+        }
         self.publish_views();
         cx.notify();
     }
@@ -766,14 +991,6 @@ impl Workbench {
             (None, None) => return,
         };
         self.opening_notice(notice);
-    }
-
-    /// A sheet of the workbook that was shown is shown: what it was left
-    /// with waits for its rows, as a kept file's views do.
-    pub(super) fn sheet_coming(&mut self) {
-        self.keeping.file = None;
-        self.keeping.fresh = false;
-        self.keeping.pending = true;
     }
 
     /// A pivot brought back whose values were just read: what was written
@@ -993,6 +1210,10 @@ impl Workbench {
     /// one changed, a closed one closed; then the list's order and the
     /// view in front.
     fn feed_tab(&mut self) {
+        // A sheet's views wait for its rows: the tab's are what is kept.
+        if self.sheet_unmade() {
+            return;
+        }
         let at = now();
         let Some(views) = self.views() else {
             return;
@@ -1065,7 +1286,8 @@ impl Workbench {
             .filter_map(|(view, _)| kept.id_of(*view).map(str::to_owned))
             .collect();
         let order: Vec<&str> = order.iter().map(String::as_str).collect();
-        let front = kept.id_of(current).unwrap_or(ALL_ROWS_ID).to_owned();
+        let front = kept.id_of(current).or(kept.id_of(ALL_ROWS));
+        let front = front.unwrap_or(ALL_ROWS_ID).to_owned();
         kept.tab.arrange(&order, &front);
         kept.estimate = kept.estimate(0).size();
         if !kept.tab.keeping() {
@@ -1379,7 +1601,13 @@ impl Workbench {
     ) -> Option<Result<String, ()>> {
         let id = written.id.clone()?;
         let kept = self.keeping.file.as_ref()?;
-        if kept.view_of(&id).is_some() {
+        // One of a sheet not shown is the tab's alone, and so is one of a
+        // sheet still being read, which takes no view yet: both are made
+        // once it's read (`sheet_ready`).
+        if kept.view_of(&id).is_some()
+            || self.keeping.pending
+            || written.source.sheet.as_deref() != kept.tab.sheet()
+        {
             return None;
         }
         let (source, file) = self.file_parts(cx)?;
@@ -1899,12 +2127,6 @@ impl Workbench {
 
     /// The keep row, with a file open whose views can be kept.
     pub(super) fn keep_view(&self) -> Option<KeepView> {
-        if self
-            .open_source()
-            .is_some_and(|(kind, _)| kind == SourceKind::Xlsx)
-        {
-            return Some(keep::not_kept_yet());
-        }
         let kept = self.keeping.file.as_ref()?;
         let stored = kept.tab.keeping().then_some(kept.stored).flatten();
         Some(keep::keep_view(

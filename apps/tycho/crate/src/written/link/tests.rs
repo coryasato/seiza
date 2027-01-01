@@ -118,6 +118,66 @@ fn the_block_names_the_file_as_a_hint_and_its_presses_by_where_it_came_from() {
     assert_eq!(name(&unnamed), "A view");
 }
 
+/// A view of a workbook's sheet: the block names the sheet beside the file,
+/// and a view of every row says whose.
+#[test]
+fn a_sheets_view_names_its_sheet() {
+    let written = sheet("March \"26\"");
+    let block = LinkView::read("#view=a", &written).block.unwrap();
+    assert_eq!(block.file.as_deref(), Some("book.xlsx"));
+    assert_eq!(
+        block.hint.as_deref(),
+        Some(
+            r#", its sheet "March ""26""": choose that file or drop it here, or one with the same columns."#
+        )
+    );
+    assert_eq!(block.what, "All of the sheet's rows, as it has them.");
+    assert_eq!((block.from, block.choose), ("device", Some(CHOOSE)));
+}
+
+fn sheet(name: &str) -> Written {
+    let mut written = crate::written::entry::tests::sheet_all_rows("x");
+    written.source.sheet = Some(name.into());
+    written
+}
+
+/// Over an open workbook a link's view opens on its own sheet: the one shown,
+/// another, or none of it. A file with no sheets, or a view of none, is the
+/// columns' to settle.
+#[test]
+fn a_links_sheet_is_here_there_or_nowhere() {
+    let listed = |name: &str, cells| crate::xlsx::Sheet {
+        name: name.into(),
+        hidden: false,
+        chart: !cells,
+        cells,
+    };
+    let sheets = [
+        listed("Orders", true),
+        listed("March", true),
+        listed("Chart", false),
+    ];
+    for (name, on) in [
+        ("Orders", OnSheet::Here),
+        ("March", OnSheet::There),
+        ("Chart", OnSheet::Nowhere),
+        ("march", OnSheet::Nowhere),
+        ("May", OnSheet::Nowhere),
+    ] {
+        assert_eq!(on_sheet(&sheet(name), &sheets, "Orders"), on, "{name}");
+        assert_eq!(on_sheet(&sheet(name), &[], ""), OnSheet::Here, "{name}");
+    }
+    assert_eq!(on_sheet(&launches(), &sheets, "Orders"), OnSheet::Here);
+    assert_eq!(
+        offer_there("region = North", "Returns"),
+        r#"The link's view "region = North" is of the sheet "Returns"."#
+    );
+    assert_eq!(
+        no_sheet("region = North", "May", "budget.xlsx"),
+        r#"The link's view "region = North" is of the sheet "May", and budget.xlsx has no cells on a sheet of that name."#
+    );
+}
+
 #[test]
 fn a_link_that_cant_be_read_is_one_line_and_no_block() {
     let link = LinkView::unread("#view=a!!", crate::written::UNREADABLE);
@@ -163,6 +223,34 @@ fn a_links_corrections_over_an_open_csv_are_said_where_they_differ() {
             r#"The link's view reads "orbit" as text, dates day first. This file stays as it's read now."#
         )
     );
+}
+
+/// A sheet's: its dates and its header's row, each only where it differs.
+#[test]
+fn a_links_reading_of_a_sheet_is_said_where_it_differs() {
+    let mut file = Corrections {
+        header: Some(4),
+        ..Corrections::default()
+    };
+    file.read_as_dates("due");
+    assert_eq!(not_read(&file, &file), None);
+    assert_eq!(not_read(&Corrections::default(), &file), None);
+    let said = |link: &Corrections| {
+        let said = not_read(link, &file).unwrap();
+        let said = said.strip_prefix("The link's view reads ").unwrap();
+        said.strip_suffix(". This file stays as it's read now.")
+            .unwrap()
+            .to_owned()
+    };
+    let mut dates = file.clone();
+    dates.read_as_dates("paid");
+    assert_eq!(said(&dates), r#""paid" as dates"#);
+    let header = |header| Corrections {
+        header: Some(header),
+        ..file.clone()
+    };
+    assert_eq!(said(&header(2)), "the header in row 2");
+    assert_eq!(said(&header(0)), "no header row");
 }
 
 #[test]

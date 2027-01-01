@@ -59,11 +59,30 @@
 // 12. `stopped` (the full sheet): a correction's read stopped by the visitor,
 //    its rows kept, and "Read the whole file" after it.
 //
+// 13. `kept`: a workbook's views kept as one entry, each of its sheet; opened
+//    again at the sheet last in front, its header's row and its dates read as
+//    they were, another sheet's views when it is pressed; a second tab on
+//    another sheet closing nothing and adding its own; the same file without
+//    a sheet, and without the header's row, said and opened.
+// 14. `links`: a view's link naming its sheet: followed to its file, offered
+//    over the workbook open on another sheet ("Open it there"), and a workbook
+//    without that sheet opened without the view, said.
+// 15. `saves`: an export named after its sheet, its entry saying which cells
+//    the reading emptied in the columns it holds and nothing of a column left
+//    out; the SQL over a Parquet file, its comment first.
+//
+// 16. `rereads`: how a sheet is read next, kept: a header's row kept that holds
+//    nothing in this file found again as its sheet is pressed, and said once; a
+//    link's header's row kept with its view for the next visit; a sheet left,
+//    read under another header's row in a second tab, opened that way with that
+//    tab's view; and a view another tab makes while a sheet still loads there
+//    once it's read.
+//
 // Against the preview by default (`just tycho preview`).
 // Usage: node apps/tycho/perf/xlsx.ts [url] [--only cases,…] [--browsers chromium,…] [--files 10,…]
 
 import { execFile } from 'node:child_process';
-import { closeSync, copyFileSync, existsSync, ftruncateSync, mkdtempSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, copyFileSync, existsSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -72,7 +91,7 @@ import { chromium, firefox, webkit, type BrowserType, type Page } from '@playwri
 import { waitMark } from '../../../shared-web/perf/harness.ts';
 import { EXPECTED } from '../data/xlsx-expected.ts';
 import { same, tableOf } from '../data/xlsx-table.ts';
-import { workbook, zip } from '../data/xlsx_files.ts';
+import { error, num, workbook, zip } from '../data/xlsx_files.ts';
 import { answerTo } from './answers.ts';
 import { uncompressed } from './compressed.ts';
 
@@ -773,6 +792,328 @@ async function sheets(page: Page, check: Check): Promise<void> {
   await nothingHeld(page, check, 'after the sheets');
 }
 
+
+/** A workbook as a team keeps one: Orders under a line of title, a cell of
+ *  each column that isn't of its kind, and March. `without` a sheet, or with
+ *  its rows `short`, as next month's may be. */
+const budget = (folder: string, o: { without?: string; short?: boolean } = {}) => {
+  const rows = (o.short ? ['North'] : ['North', 'South', 'North', 'West', 'North']).map((region, y) => [region, y === 3 ? 'TBD' : num(46_000 + y, 'date'), y === 1 ? error('#N/A') : (y + 1) * 10]);
+  const sheets = [
+    { name: 'Orders', rows: [...(o.short ? [] : [['Budget, all regions'], null]), ['region', 'due', 'amount'], ...rows] },
+    { name: 'March', rows: [['region', 'units'], ['North', 4], ['South', 7], ['East', 9]] },
+    { name: 'Notes', rows: [['note'], ['plain']] },
+  ];
+  mkdirSync(join(scratch, folder), { recursive: true });
+  return write(`${folder}/budget.xlsx`, workbook(sheets.filter((sheet) => sheet.name !== o.without)));
+};
+const KEY = 'tycho:views:workbook:budget.xlsx';
+interface KeptEntry { v: number; kind: string; front?: string; views: { v: number; id: string; name?: string; source: { sheet: string; read?: { header?: number; as_dates?: string[] } }; filters?: unknown }[]; closed?: unknown[] }
+const keptEntry = (page: Page) => page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? 'null') as KeptEntry | null, KEY);
+const sheetOf = async (page: Page) => (await page.locator('[data-sheet-control]:visible').innerText({ timeout: STEP })).trim();
+// A number a new view takes is drawn apart from its name, and is in the name of one brought back.
+const viewNames = (page: Page) => page.evaluate(() => [...document.querySelectorAll('[data-view-name]')].map((name) => (name.textContent ?? '').replace(/(\S)\s*(\d+)$/, '$1 $2')));
+const shownRows = (page: Page) => page.evaluate(() => (globalThis as { __tychoTable?: { rows: number } }).__tychoTable?.rows ?? null);
+const typeOf = async (page: Page, column: string) => (await typesOf(page))[column];
+/** What the sheets' list says beside each. */
+async function sheetNotes(page: Page): Promise<Record<string, string>> {
+  await page.click('[data-sheet-control]:visible');
+  await page.waitForSelector('[data-sheets]', { timeout: STEP });
+  const notes = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll('[data-sheets] [data-sheet]')].map((row) => [row.getAttribute('data-sheet')!, row.querySelector('span:last-child')?.textContent ?? ''])));
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('[data-sheets]', { state: 'detached', timeout: STEP });
+  return notes;
+}
+/** The workbook dropped on a page of its own beside `page`. */
+async function beside(page: Page, file: string, hash = ''): Promise<Page> {
+  const other = await page.context().newPage();
+  await other.goto(`${url.href}${hash}`);
+  await open(other, file);
+  return other;
+}
+const logged = (page: Page) => page.evaluate(() => document.querySelector('#log')?.textContent?.replace(/\s+/g, ' ') ?? '');
+
+async function keptSheets(page: Page, check: Check): Promise<void> {
+  const file = budget('this');
+  await open(page, file);
+  await answerTo(page, 'filter region = North', LONG);
+  await reads(page, 'read due as dates');
+  await answerTo(page, 'group region', LONG);
+  await settled(page);
+  // A pivot with a filter on a column its values make, left and come back to.
+  await page.locator('[data-view-name]').first().click();
+  await answerTo(page, 'group due across region', LONG);
+  await settled(page);
+  await answerTo(page, 'filter North > 0', LONG);
+  await settled(page);
+  const pivot = await shownRows(page);
+  await reads(page, 'read sheet March', true);
+  await reads(page, 'read sheet Orders', true);
+  const back = await until(() => shownRows(page), (rows) => rows === pivot, page);
+  const filters = await page.evaluate(() => JSON.stringify((globalThis as { __tychoView?: { filters?: unknown } }).__tychoView?.filters ?? null));
+  check("a pivot left with its sheet comes back with its filter on a value's column", pivot === 3 && back === pivot && filters.includes('North'), `${back} of ${pivot} groups, ${filters}`);
+  const row = page.locator('#views li[data-view]', { hasText: 'across' });
+  await row.hover();
+  // WebKit can take a press before its hover lands: two frames first
+  // (`.claude/rules/perf-harness.md`, "What every app's scripts meet").
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await row.locator('[data-view-menu]').click();
+  await page.waitForSelector('[data-row-menu][data-open]', { timeout: STEP });
+  await page.locator('[data-row-menu] [role=menuitem]', { hasText: 'Close' }).first().click();
+  await until(() => viewNames(page), (names) => names.length === 2, page);
+  await page.locator('[data-view-name]').nth(1).click();
+  await settled(page);
+  await reads(page, 'read sheet March', true);
+  await answerTo(page, 'filter units > 5', LONG);
+  await settled(page);
+  await page.click('[data-keep-switch]');
+  const kept = await until(() => keptEntry(page), (entry) => entry?.views.length === 3, page);
+  const of = (entry: KeptEntry | null) => (entry?.views ?? []).map((view) => view.source.sheet).sort().join();
+  check('the switch keeps every sheet\'s views as one entry, each naming its sheet', kept?.v === 2 && kept.kind === 'xlsx' && of(kept) === 'March,Orders,Orders', JSON.stringify(kept?.views.map((view) => [view.v, view.id, view.name, view.source])));
+  check('All rows of each sheet has an id of its own', new Set(kept?.views.map((view) => view.id)).size === 3 && kept!.views.filter((view) => view.id.startsWith('all-')).length === 2, JSON.stringify(kept?.views.map((view) => view.id)));
+
+  // Another visit: at the sheet last in front, then the other's.
+  const again = await beside(page, file);
+  let rows = await until(() => shownRows(again), (rows) => rows === 2, again);
+  check('opened again at the sheet last in front, its view as it was', (await sheetOf(again)) === 'March' && rows === 2, `${await sheetOf(again)}, ${rows} rows`);
+  const notes = await sheetNotes(again);
+  check("the other sheet's kept views are counted in the list", notes.Orders === '2 views', JSON.stringify(notes));
+  await reads(again, 'read sheet Orders', true);
+  let names = await until(() => viewNames(again), (names) => names.length === 2, again);
+  check('pressed, its views come back, read as they were', names.length === 2 && (await typeOf(again, 'region')) !== undefined, JSON.stringify(names));
+  await again.locator('[data-view-name]').first().click();
+  rows = await until(() => shownRows(again), (rows) => rows === 3, again);
+  check('its All rows filtered, and due read as dates', rows === 3 && (await typeOf(again, 'due')) === 'DATE', `${rows} rows, due ${await typeOf(again, 'due')}`);
+
+  // A tab on each sheet: neither closes the other's, and each adds its own.
+  const made = (await newView(again)).at(-1)!;
+  const after = await until(() => keptEntry(again), (entry) => entry?.views.length === 4, again);
+  check('a view made on one sheet is kept beside the other sheet\'s', of(after) === 'March,Orders,Orders,Orders' && !after?.closed?.length, `${of(after)}, ${after?.closed?.length ?? 0} closed`);
+  const heard = await until(() => sheetNotes(page), (notes) => notes.Orders === '3 views', page);
+  check('the tab on March counts it and shows its own sheet still', heard.Orders === '3 views' && (await sheetOf(page)) === 'March' && (await viewNames(page)).length === 1, `${JSON.stringify(heard)}, ${JSON.stringify(await viewNames(page))}`);
+  await answerTo(page, 'filter region = East', LONG);
+  await settled(page);
+  const both = await until(() => keptEntry(page), (entry) => JSON.stringify(entry?.views.find((view) => view.source.sheet === 'March')).includes('East'), page);
+  check('a change on March leaves the views of Orders kept', of(both) === 'March,Orders,Orders,Orders' && !both?.closed?.length, `${of(both)}, ${both?.closed?.length ?? 0} closed`);
+  await reads(page, 'read sheet Orders', true);
+  names = await until(() => viewNames(page), (names) => names.length === 3, page);
+  check('the view the other tab made is there as its sheet is opened', names.includes(made), JSON.stringify(names));
+  // A new header's row closes that sheet's views alone.
+  await reads(page, 'read header row 1', true);
+  const anew = await until(() => keptEntry(page), (entry) => entry?.views.length === 2, page);
+  check("another header's row closes that sheet's views, and is kept", of(anew) === 'March,Orders' && anew?.views.find((view) => view.source.sheet === 'Orders')?.source.read?.header === 1, JSON.stringify(anew?.views.map((view) => view.source)));
+  await reads(page, 'read header row 3', true);
+  await until(() => keptEntry(page), (entry) => entry?.views.find((view) => view.source.sheet === 'Orders')?.source.read?.header === 3, page);
+  await again.close();
+
+  // The same name next month: no March, and nothing in row 3 of Orders.
+  await reads(page, 'read sheet March', true);
+  await newView(page);
+  await until(() => keptEntry(page), (entry) => entry?.views.length === 3, page);
+  const less = await beside(page, budget('next', { without: 'March', short: true }));
+  const log = await until(() => logged(less), (log) => /isn't in this file/.test(log), less);
+  const notice = await until(() => noticeOf(less), (notice) => /isn't open/.test(notice), less);
+  check('a file without the sheet opens at another, and the log says so', (await sheetOf(less)) === 'Orders' && /The sheet "March" isn't in this file/.test(log), `${await sheetOf(less)} · ${log.slice(0, 300)}`);
+  check("the sheet's view is said, and can be forgotten", /^The kept view ".+" isn't open\. This file doesn't have the sheet "March", or it has no cells\.$/.test(notice), notice);
+  check("a header's row that holds nothing is found again, never a refusal", /Row 3 of the sheet "Orders" holds nothing in this file/.test(log) && (await facts(less))['Header row']?.startsWith('1') === true, `${JSON.stringify(await facts(less))}`);
+  await less.click('[data-notice-button]');
+  const forgot = await until(() => keptEntry(less), (entry) => entry?.views.length === 2, less);
+  check('"Forget it" forgets that view alone', of(forgot) === 'March,Orders' && forgot?.closed?.length !== 0, `${of(forgot)}`);
+  // Off, nothing of the workbook stays.
+  await less.click('[data-keep-switch]');
+  const off = await until(() => keptEntry(less), (entry) => entry === null, less);
+  check('the switch off forgets every sheet\'s', off === null, JSON.stringify(off)?.slice(0, 200) ?? 'nothing');
+  await nothingHeld(less, check, 'after the kept views');
+}
+/** "New view of all rows" pressed: the names then. */
+async function newView(page: Page): Promise<string[]> {
+  const count = (await viewNames(page)).length;
+  await page.locator('[data-new-view]:visible').click();
+  await page.locator('[data-plus-menu] [role=menuitem]').nth(3).click();
+  const names = await until(() => viewNames(page), (names) => names.length === count + 1, page);
+  await settled(page);
+  return names;
+}
+
+/** Share's Copy link: the link, and what its line says once it's copied. */
+async function linkOf(page: Page): Promise<{ hash: string; line: string }> {
+  const before = await page.evaluate(() => (globalThis as G).__checkCopied!.length);
+  await page.click('[data-share-open]');
+  await page.click('#share [data-share=link]');
+  const link = await until(() => page.evaluate((before) => (globalThis as G).__checkCopied![before], before), Boolean, page);
+  const line = await page.locator('#share [data-share=link]').innerText();
+  await page.keyboard.press('Escape');
+  return { hash: link?.slice(link.indexOf('#')) ?? '', line: line.replace(/\s+/g, ' ') };
+}
+async function links(page: Page, check: Check): Promise<void> {
+  const file = budget('this');
+  await open(page, file);
+  await reads(page, 'read sheet March', true);
+  await answerTo(page, 'filter units > 5', LONG);
+  await settled(page);
+  const { hash, line } = await linkOf(page);
+  check("a sheet's view has a link, which says what it holds", hash.startsWith('#view=') && /and the file's and the sheet's names\. Never the file\./.test(line), line);
+
+  const followed = await page.context().newPage();
+  await followed.goto(`${url.href}${hash}`);
+  await followed.waitForSelector('[data-link-block]', { timeout: STEP });
+  const block = (await followed.locator('[data-link-block]').innerText()).replace(/\s+/g, ' ');
+  check('the first screen names the sheet', /budget\.xlsx, its sheet "March": choose that file/.test(block), block);
+  await open(followed, file);
+  let rows = await until(() => shownRows(followed), (rows) => rows === 2, followed);
+  let names = await until(() => viewNames(followed), (names) => names.length === 2, followed);
+  check('its file opens at that sheet, the view in front', (await sheetOf(followed)) === 'March' && rows === 2 && names.length === 2, `${await sheetOf(followed)}, ${rows} rows, ${JSON.stringify(names)}`);
+
+  // Over the workbook open on another sheet.
+  const over = await beside(page, file);
+  check('opened plainly, it is on its first sheet', (await sheetOf(over)) === 'Orders', await sheetOf(over));
+  await over.evaluate((hash) => void (location.hash = hash), hash);
+  const offer = await until(() => noticeOf(over), (notice) => /is of the sheet/.test(notice), over);
+  const button = (await over.locator('[data-notice-button]').innerText()).trim();
+  check('over another sheet it is offered, never applied', /^The link's view ".+" is of the sheet "March"\.$/.test(offer) && button === 'Open it there' && (await sheetOf(over)) === 'Orders', `${offer} [${button}]`);
+  const shown = await over.evaluate(() => performance.getEntriesByName('tycho:file-shown').length);
+  await over.click('[data-notice-button]');
+  await over.waitForFunction((shown) => performance.getEntriesByName('tycho:file-shown').length > shown, shown, { timeout: LONG });
+  await waitProbe(over, "w.state === 'open' && w.ingest !== 'loading'");
+  rows = await until(() => shownRows(over), (rows) => rows === 2, over);
+  names = await until(() => viewNames(over), (names) => names.length === 2, over);
+  check('"Open it there" opens the sheet with the view in front', (await sheetOf(over)) === 'March' && rows === 2 && names.length === 2, `${await sheetOf(over)}, ${rows} rows, ${JSON.stringify(names)}`);
+  check('the link leaves the address', (await until(() => over.evaluate(() => location.hash), (hash) => !hash.includes('view='), over)).includes('view=') === false, await over.evaluate(() => location.hash));
+
+  // A workbook without the sheet: open without the view, and said; over one
+  // open, said with nothing to press.
+  const less = budget('next', { without: 'March' });
+  const lacks = await beside(page, less, hash);
+  let notice = await until(() => noticeOf(lacks), (notice) => /no cells on a sheet of that name/.test(notice), lacks);
+  check('a workbook without the sheet opens without the view, and says so', /is of the sheet "March", and budget\.xlsx has no cells on a sheet of that name\. It's open as All rows\./.test(notice) && (await viewNames(lacks)).length === 1, notice);
+  await lacks.evaluate(() => void (location.hash = ''));
+  await lacks.evaluate((hash) => void (location.hash = hash), hash);
+  notice = await until(() => noticeOf(lacks), (notice) => /of that name\.$/.test(notice), lacks);
+  check('over it open, the same is said, with no press', /of that name\.$/.test(notice) && (await lacks.locator('[data-notice-button]').count()) === 0, notice);
+
+  // Another header's row rides in the link.
+  await reads(page, 'read header none', true);
+  const none = await linkOf(page);
+  const headless = await beside(page, file, none.hash);
+  const columns = await headless.evaluate(() => (globalThis as G).__tychoView!.columns.map((column) => column.name));
+  check("the header's row comes with the link", (await sheetOf(headless)) === 'March' && columns.join() === 'column0,column1', `${await sheetOf(headless)}: ${columns.join()}`);
+  await nothingHeld(headless, check, 'after the links');
+}
+
+const columnsOf = (page: Page) => page.evaluate(() => (globalThis as G).__tychoView!.columns.map((column) => column.name).join());
+async function rereads(page: Page, check: Check): Promise<void> {
+  const file = budget('this');
+  await open(page, file);
+  await page.click('[data-keep-switch]');
+  await reads(page, 'read header row 1', true);
+  await reads(page, 'read header row 3', true);
+  await reads(page, 'read sheet March', true);
+  await until(() => keptEntry(page), (entry) => entry?.views.some((view) => view.source.read?.header === 3) === true && entry.views.length === 2, page);
+  // Next month's: March is there, and Orders has two rows, so nothing in row 3.
+  const short = budget('next', { short: true });
+  let next = await beside(page, short);
+  check('next month\'s file opens at the sheet last in front', (await sheetOf(next)) === 'March', await sheetOf(next));
+  await reads(next, 'read sheet Orders', true);
+  const gone = /Row 3 of the sheet "Orders" holds nothing in this file/;
+  check("a kept header's row that holds nothing is found again as its sheet is pressed", (await sheetOf(next)) === 'Orders' && gone.test(await logged(next)) && (await columnsOf(next)) === 'region,due,amount', `${await sheetOf(next)}: ${await columnsOf(next)}`);
+  const row = await answerTo(next, 'read header row 9', LONG);
+  check('one asked for now is refused still', /so row 9 can't name the columns/.test(row), row);
+  await until(() => keptEntry(next), (entry) => entry?.views.every((view) => !view.source.read) === true, next);
+  await next.close();
+  next = await beside(page, short);
+  check('said once: the next visit reads it as it was found', (await sheetOf(next)) === 'Orders' && !gone.test(await logged(next)), `${await sheetOf(next)}`);
+
+  // Left here, then read under another header's row, with a view, there.
+  await reads(next, 'read sheet March', true);
+  await reads(page, 'read sheet Orders', true);
+  await reads(page, 'read header none', true);
+  const made = (await newView(page)).at(-1)!;
+  await until(() => keptEntry(next), (entry) => entry?.views.some((view) => view.source.read?.header === 0) === true && entry.views.length === 3, next);
+  await until(() => sheetNotes(next), (notes) => notes.Orders === '2 views', next);
+  await reads(next, 'read sheet Orders', true);
+  const names = await until(() => viewNames(next), (names) => names.length === 2, next);
+  check("a sheet left opens as the other tab read it since, with that tab's view", (await columnsOf(next)) === 'column0,column1,column2' && names.includes(made) && !/isn't open/.test(await noticeOf(next)), `${await columnsOf(next)}, ${JSON.stringify(names)}, ${await noticeOf(next)}`);
+  await next.click('[data-keep-switch]');
+  await until(() => keptEntry(next), (entry) => entry === null, next);
+  await next.close();
+
+  // A link's header's row, followed to a file kept under the one found; the
+  // first tab on another file, or it would keep its own views of this one.
+  await open(page, join(CASES, 'text-only.xlsx'));
+  const linker = await beside(page, file);
+  await reads(linker, 'read header none', true);
+  await answerTo(linker, 'filter column0 = North', LONG);
+  await settled(linker);
+  const { hash } = await linkOf(linker);
+  await linker.close();
+  let kept = await beside(page, file);
+  await kept.click('[data-keep-switch]');
+  await until(() => keptEntry(kept), (entry) => entry?.views.length === 1, kept);
+  await kept.close();
+  kept = await beside(page, file, hash);
+  await until(() => viewNames(kept), (names) => names.length === 2, kept);
+  await until(() => keptEntry(kept), (entry) => entry?.views.length === 2, kept);
+  await kept.close();
+  kept = await beside(page, file);
+  const back = await until(() => viewNames(kept), (names) => names.length === 2, kept);
+  check("a link's header's row is kept with its view", (await columnsOf(kept)) === 'column0,column1,column2' && back.length === 2 && !/isn't open/.test(await noticeOf(kept)), `${await columnsOf(kept)}, ${JSON.stringify(back)}, ${await noticeOf(kept)}`);
+  await kept.close();
+
+  // A view made in one tab while another still loads the sheet.
+  const text = 'a text long enough to fill a piece of the sheet, and another '.repeat(3);
+  const long = write('long.xlsx', workbook([{ name: 'Long', rows: [['id', 'text'], ...Array.from({ length: 30_000 }, (_, y) => [y, `${text}${y}`])] }, { name: 'March', rows: [['id'], [1]] }]));
+  await open(page, long);
+  await page.click('[data-keep-switch]');
+  await until(() => page.evaluate(() => localStorage.getItem('tycho:views:workbook:long.xlsx')), Boolean, page);
+  const loading = await page.context().newPage();
+  await loading.goto(url.href);
+  await waitMark(loading, 'tycho:engine-locked', 0, LONG);
+  await loading.evaluate(() => void ((globalThis as G).__checkSlow = 1_200));
+  await choose(loading, long, 'drop');
+  await waitProbe(loading, "w.state === 'open' && w.ingest === 'loading'");
+  await newView(page);
+  const heard = await until(() => loading.evaluate(() => JSON.parse(localStorage.getItem('tycho:views:workbook:long.xlsx')!).views.length as number), (count) => count === 2, loading);
+  const still = (await probe(loading)).ingest;
+  await loading.evaluate(() => void ((globalThis as G).__checkSlow = 0));
+  await waitProbe(loading, "w.ingest !== 'loading'");
+  const both = await until(() => viewNames(loading), (names) => names.length === 2, loading);
+  check('a view another tab makes while the sheet loads is there once it is read', heard === 2 && still === 'loading' && both.length === 2, `${heard} kept while ${still}, then ${JSON.stringify(both)}`);
+  await nothingHeld(loading, check, 'after the readings');
+}
+
+async function saves(page: Page, check: Check): Promise<void> {
+  await page.evaluate(() => Object.defineProperty(globalThis, 'showSaveFilePicker', { value: undefined, configurable: true }));
+  await open(page, budget('this'));
+  await reads(page, 'read due as dates');
+  const save = async (line: string) => {
+    const [download] = await Promise.all([page.waitForEvent('download', { timeout: LONG }), answerTo(page, line, LONG)]);
+    const entry = await until(() => logged(page), (log) => log.includes(`Sent "${download.suggestedFilename()}"`), page);
+    return { name: download.suggestedFilename(), text: readFileSync((await download.path())!, 'utf8'), entry };
+  };
+  const due = '"due": 1 cell of the file was read as empty ("TBD")';
+  const amount = '"amount": 1 cell of the file was read as empty (#N/A)';
+  let saved = await save('export csv');
+  check("the file is named after its sheet", /^budget-orders-all-rows-.*\.csv$/.test(saved.name), saved.name);
+  check('its entry says what was read as empty, a line a column', saved.entry.includes(due) && saved.entry.includes(amount), saved.entry.slice(-400));
+  check('and the file holds those cells empty', /West,,40/.test(saved.text) && /South,2025-12-10,\r?\n|South,[0-9-]+,\r?\n/.test(saved.text), saved.text);
+  await answerTo(page, 'hide due', LONG);
+  await settled(page);
+  const before = (await logged(page)).split(due).length;
+  saved = await save('export jsonl');
+  const log = await logged(page);
+  check('a column left out is not said, in any format', /\.jsonl$/.test(saved.name) && before === 2 && log.split(due).length === 2 && log.split(amount).length === 3, `${saved.name}: due ${log.split(due).length - 1} time(s), amount ${log.split(amount).length - 1}`);
+
+  await page.click('[data-share-open]');
+  const item = (await page.locator('#share [data-share=sql]').innerText()).replace(/\s+/g, ' ');
+  check('Copy as SQL says the step it needs first', item.includes('One SELECT over a Parquet file of this sheet, which you export first.'), item);
+  const copies = await page.evaluate(() => (globalThis as G).__checkCopied!.length);
+  await page.click('#share [data-share=sql]');
+  const sql = (await until(() => page.evaluate((copies) => (globalThis as G).__checkCopied![copies], copies), Boolean, page)) ?? '';
+  const lines = sql.split('\n');
+  check('the SQL: its comment, then one SELECT over that file', lines.length === 3 && lines[0] === '-- This reads a Parquet file of the sheet "Orders" of "budget.xlsx", which you export first.' && lines[1]!.endsWith('Name that file budget-orders.parquet.') && lines[2]!.startsWith('SELECT "region", "amount" FROM read_parquet(\'budget-orders.parquet\')'), sql);
+  await page.keyboard.press('Escape');
+  await nothingHeld(page, check, 'after the exports');
+}
+
 async function stopped(page: Page, check: Check): Promise<void> {
   await open(page, full('10'));
   const rows = (await probe(page)).rows!;
@@ -794,7 +1135,7 @@ async function stopped(page: Page, check: Check): Promise<void> {
   await nothingHeld(page, check, 'after the stopped read');
 }
 
-const SCENARIOS: Record<string, (page: Page, check: Check, browser: string) => Promise<void>> = { cases, refusals, lies, unfetched, held, linked, load, stops, said: saidOf, corrects, sheets, stopped, full: fullSheets };
+const SCENARIOS: Record<string, (page: Page, check: Check, browser: string) => Promise<void>> = { cases, refusals, lies, unfetched, held, linked, load, stops, said: saidOf, corrects, sheets, stopped, kept: keptSheets, links, rereads, saves, full: fullSheets };
 const TYPES: Record<string, BrowserType> = { chromium, firefox, webkit };
 for (const name of only ?? []) if (!SCENARIOS[name]) throw new Error(`--only takes ${Object.keys(SCENARIOS).join(', ')}`);
 if ((!only || only.some((name) => ['load', 'stops', 'stopped'].includes(name))) && !existsSync(full('10'))) throw new Error(`${full('10')} is missing: just tycho xlsx-full-files 10`);

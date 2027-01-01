@@ -267,6 +267,7 @@ mod tests {
                 name: "launches.parquet".into(),
                 rows: 3,
                 read: None,
+                sheet: None,
             },
             &file,
         )

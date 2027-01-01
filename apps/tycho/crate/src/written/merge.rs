@@ -28,6 +28,15 @@
 //!   goes off, or on, with the file's entry.
 //! - **`undo` never goes back past another tab's change** that this tab
 //!   took: that version is the view's start here ([`Tab::undo`]).
+//! - **A workbook's tab holds every sheet's views** (`docs/DECISIONS.md`,
+//!   "Scope", 2026-12-31, "A workbook's sheets are one tab's views…"): the
+//!   sheet shown is the one of the view in front, and the others' are what
+//!   the page has set aside, or what another tab keeps on a sheet never
+//!   opened here. Nothing of a sheet not shown is held or said: a change,
+//!   a close, or a new view there is the tab's at once. So no view is ever
+//!   taken for closed because its sheet isn't open: a close is said
+//!   ([`Tab::closed`], [`Tab::close_sheet`]), never read from what is
+//!   missing. Each sheet's All rows stays before its other views.
 //! - **A stale write heals** (`localStorage` has no lock across tabs, so
 //!   a tab can merge with a copy of storage a few milliseconds old and
 //!   write over a newer entry): a tab never takes a version older than
@@ -49,8 +58,11 @@
 //! [`Tab::wrote`]. A write that failed calls nothing, and the next merge
 //! offers the same changes again.
 
-use super::entry::{ALL_ROWS_ID, ENTRY_VERSION, Entry, Tombstone, bound};
-use super::{AT_MOST, Written};
+use super::entry::{
+    ALL_ROWS_ID, Entry, Tombstone, all_rows_beside, all_rows_id, bound, is_all_rows,
+};
+use super::{AT_MOST, Written, version_of};
+use crate::read::Corrections;
 use crate::view::SourceKind;
 
 #[cfg(test)]
@@ -140,7 +152,7 @@ pub enum Held {
 pub enum Does {
     /// A view new to this tab: at its list's end, parked, checked against
     /// this tab's file as a kept view is ([`Tab::unopened`] if it doesn't
-    /// fit).
+    /// fit). One of a sheet not shown is the tab's alone until its sheet is.
     Add(Box<Written>),
     /// A parked view takes another tab's change.
     Change(Box<Written>),
@@ -204,6 +216,27 @@ impl Mine {
         self.changed || self.seen == Seen::Never
     }
 
+    /// `all_rows` as Tycho opened it: no change of the visitor's.
+    fn as_opened(all_rows: Written) -> Self {
+        Self {
+            written: Written {
+                id: Some(all_rows_beside(&all_rows)),
+                at: Some(0),
+                by: None,
+                ..all_rows
+            },
+            seen: Seen::Never,
+            changed: false,
+            held: None,
+            steps: 0,
+            foreign: false,
+        }
+    }
+
+    fn is_of(&self, sheet: Option<&str>) -> bool {
+        self.written.source.sheet.as_deref() == sheet
+    }
+
     fn taken(written: Written) -> Self {
         Self {
             seen: Seen::Version(Stamp::of(&written)),
@@ -227,10 +260,14 @@ pub struct Tab {
     keeping: bool,
     /// This tab has seen the file's entry stored.
     stored: bool,
-    /// The open views, All rows first, in the list's order.
+    /// The open views, All rows first, in the list's order; a workbook's,
+    /// every sheet's, each sheet's in its own list's order.
     views: Vec<Mine>,
-    /// The view shown, by its kept id.
+    /// The view shown, by its kept id; a workbook's sheet shown is its.
     front: String,
+    /// The sheet shown is still being read: none of its views is made, so
+    /// nothing is held for the one in front.
+    unmade: bool,
     /// The order or the view in front changed here since the last write.
     moved: bool,
     /// Closes made here and not stored yet.
@@ -251,6 +288,7 @@ impl Tab {
     /// opened it, which is no change of the visitor's (its time is 0, so
     /// any tab's change to All rows is later).
     pub fn new(id: &str, kind: SourceKind, name: &str, all_rows: Written, now: u64) -> Self {
+        let front = all_rows_beside(&all_rows);
         Self {
             id: id.to_owned(),
             kind,
@@ -258,20 +296,9 @@ impl Tab {
             opened: now.min(AT_MOST),
             keeping: false,
             stored: false,
-            views: vec![Mine {
-                written: Written {
-                    id: Some(ALL_ROWS_ID.to_owned()),
-                    at: Some(0),
-                    by: None,
-                    ..all_rows
-                },
-                seen: Seen::Never,
-                changed: false,
-                held: None,
-                steps: 0,
-                foreign: false,
-            }],
-            front: ALL_ROWS_ID.to_owned(),
+            views: vec![Mine::as_opened(all_rows)],
+            front,
+            unmade: false,
             moved: false,
             closed: Vec::new(),
             unopened: Vec::new(),
@@ -301,6 +328,7 @@ impl Tab {
             keeping: true,
             stored: true,
             front: entry.in_front().map_or(ALL_ROWS_ID, id_of).to_owned(),
+            unmade: false,
             views,
             moved: false,
             closed: Vec::new(),
@@ -323,6 +351,11 @@ impl Tab {
     /// The view shown, by its kept id.
     pub fn front(&self) -> &str {
         &self.front
+    }
+
+    /// Every view this tab has, a workbook's of every sheet.
+    pub fn views(&self) -> impl Iterator<Item = &Written> {
+        self.views.iter().map(|mine| &mine.written)
     }
 
     /// The open view kept under `id`, as this tab has it.
@@ -446,7 +479,7 @@ impl Tab {
         let Some(at) = self.views.iter().position(|mine| mine.id() == id) else {
             return;
         };
-        if id == ALL_ROWS_ID {
+        if is_all_rows(id) {
             return;
         }
         let mine = self.views.remove(at);
@@ -457,20 +490,121 @@ impl Tab {
             });
         }
         if self.front == id {
-            self.front = ALL_ROWS_ID.to_owned();
+            self.front = all_rows_beside(&mine.written);
             self.moved = true;
         }
     }
 
+    // ---------- A workbook's sheets ----------
+
+    /// The sheet shown; none for a file that isn't a workbook.
+    pub fn sheet(&self) -> Option<&str> {
+        self.mine(&self.front)?.written.source.sheet.as_deref()
+    }
+
+    /// The views of `sheet` as this tab has them, in its list's order.
+    pub fn of_sheet(&self, sheet: Option<&str>) -> Vec<Written> {
+        let of = self.views.iter().filter(|mine| mine.is_of(sheet));
+        of.map(|mine| mine.written.clone()).collect()
+    }
+
+    /// The sheet shown is left: what was held for a view of it is taken,
+    /// as leaving that view does, and nothing is held until the views of
+    /// the sheet then shown are made ([`Tab::made_again`]).
+    pub fn leave_sheet(&mut self) {
+        let held = self.views.iter().filter(|mine| mine.held.is_some());
+        let held: Vec<String> = held.map(|mine| mine.id().to_owned()).collect();
+        for id in held {
+            self.leave(&id);
+        }
+        self.unmade = true;
+    }
+
+    /// The sheet `all_rows` is of is shown, `all_rows` as Tycho opens it:
+    /// added where this tab has nothing of the sheet. In front, `front`
+    /// where it is one of the sheet's, else the view in front already if it
+    /// is, else its All rows. Each of its views starts here anew, as one
+    /// brought back does. Whether the tab had the sheet's views already.
+    pub fn show_sheet(&mut self, all_rows: Written, front: Option<&str>) -> bool {
+        let sheet = all_rows.source.sheet.clone();
+        let id = all_rows_id(sheet.as_deref());
+        let had = self.mine(&id).is_some();
+        if !had {
+            self.views.push(Mine::as_opened(all_rows));
+        }
+        for mine in &mut self.views {
+            if mine.is_of(sheet.as_deref()) {
+                mine.steps = 0;
+                mine.foreign = false;
+            }
+        }
+        let there = |id: &&str| {
+            self.mine(id)
+                .is_some_and(|mine| mine.is_of(sheet.as_deref()))
+        };
+        let front = front
+            .filter(there)
+            .or(Some(self.front.as_str()).filter(there))
+            .unwrap_or(&id)
+            .to_owned();
+        self.moved |= front != self.front;
+        self.front = front;
+        had
+    }
+
+    /// The file, or `sheet`, is read as `read` from here: its All rows says
+    /// so, the rest of it as it was, since how a sheet is read next is what
+    /// its All rows says. Nothing where it is read so already, or the tab
+    /// has nothing of it.
+    pub fn read_as(&mut self, sheet: Option<&str>, read: Option<Corrections>, now: u64) {
+        let Some(all) = self.view(&all_rows_id(sheet)) else {
+            return;
+        };
+        let mut all = all.clone();
+        all.source.read = read;
+        self.changed(all, now);
+    }
+
+    /// The views of the sheet shown are made in the page.
+    pub fn made_again(&mut self) {
+        self.unmade = false;
+    }
+
+    /// Every view of `sheet` closes but its All rows: its header's row
+    /// changed, and its columns with it.
+    pub fn close_sheet(&mut self, sheet: &str, now: u64) {
+        let ids: Vec<String> = self
+            .views
+            .iter()
+            .filter(|mine| mine.is_of(Some(sheet)))
+            .map(|mine| mine.id().to_owned())
+            .collect();
+        for id in ids {
+            self.closed(&id, now);
+        }
+    }
+
     /// The list's order and the view shown, as the workbench has them
-    /// now: the open views' kept ids, and the shown one's. Called after
+    /// now: the open views' kept ids, and the shown one's; a workbook's,
+    /// the sheet shown's, the others' staying where they are. Called after
     /// anything that makes, closes, moves, or shows a view.
     pub fn arrange(&mut self, order: &[&str], front: &str) {
         let before = (self.ids().join("\n"), self.front.clone());
-        let place = |id: &str| order.iter().position(|at| *at == id).unwrap_or(usize::MAX);
-        self.views.sort_by_key(|mine| place(mine.id()));
         if self.mine(front).is_some() {
             front.clone_into(&mut self.front);
+        }
+        let place = |id: &str| order.iter().position(|at| *at == id).unwrap_or(usize::MAX);
+        let sheet = self.sheet().map(str::to_owned);
+        let (slots, mut shown): (Vec<usize>, Vec<Mine>) = self
+            .views
+            .iter()
+            .enumerate()
+            .filter(|(_, mine)| mine.is_of(sheet.as_deref()))
+            .map(|(at, mine)| (at, mine.clone()))
+            .unzip();
+        shown.sort_by_key(|mine| place(mine.id()));
+        for (slot, mine) in slots.into_iter().zip(shown) {
+            self.views[slot] = mine;
         }
         if before != (self.ids().join("\n"), self.front.clone()) {
             self.moved = true;
@@ -486,14 +620,14 @@ impl Tab {
         let Some(at) = self.views.iter().position(|mine| mine.id() == id) else {
             return false;
         };
-        if id == ALL_ROWS_ID {
+        if is_all_rows(id) {
             return false;
         }
         let mine = self.views.remove(at);
         self.unopened
             .push((id.to_owned(), Stamp::of(&mine.written)));
         if self.front == id {
-            self.front = ALL_ROWS_ID.to_owned();
+            self.front = all_rows_beside(&mine.written);
         }
         true
     }
@@ -524,9 +658,10 @@ impl Tab {
                 mine.foreign = true;
             }
             Held::Closed { .. } => {
+                let beside = all_rows_beside(&self.mine(id)?.written);
                 self.views.retain(|mine| mine.id() != id);
                 if self.front == id {
-                    self.front = ALL_ROWS_ID.to_owned();
+                    self.front = beside;
                 }
             }
         }
@@ -561,7 +696,15 @@ impl Tab {
                         mine.held = Some(held.clone());
                     }
                 }
-                Does::Close(id) => self.views.retain(|mine| mine.id() != id),
+                // The one in front too, of a sheet still being read: its
+                // sheet's All rows takes its place.
+                Does::Close(id) => {
+                    let gone = self.mine(id).map(|mine| all_rows_beside(&mine.written));
+                    self.views.retain(|mine| mine.id() != id);
+                    if let Some(beside) = gone.filter(|_| self.front == *id) {
+                        self.front = beside;
+                    }
+                }
                 Does::SwitchOff => self.off(),
                 Does::Remove => {}
                 Does::SwitchOn => {
@@ -698,7 +841,7 @@ pub fn merge(stored: Option<&Entry>, tab: &Tab, now: u64) -> Merged {
     // This tab's views, in its order.
     for view in &tab.views {
         let id = view.id();
-        let shown = tab.front == id;
+        let shown = tab.front == id && !tab.unmade;
         let was_closed = |does: &mut Vec<Does>, at: u64| {
             does.push(if shown {
                 Does::Hold {
@@ -788,7 +931,7 @@ pub fn merge(stored: Option<&Entry>, tab: &Tab, now: u64) -> Merged {
     // What storage has and this tab doesn't have open: one it doesn't fit
     // kept at its stored place, after the view before it in storage that
     // is in the list (a visit over a file that doesn't fit a view doesn't
-    // move it).
+    // move it), one of its own sheet, whose All rows comes first.
     let mut placed: Vec<String> = views.iter().map(|view| id_of(view).to_owned()).collect();
     for (at, theirs) in stored.views.iter().enumerate() {
         let id = id_of(theirs);
@@ -823,6 +966,7 @@ pub fn merge(stored: Option<&Entry>, tab: &Tab, now: u64) -> Merged {
             let after = stored.views[..at]
                 .iter()
                 .rev()
+                .filter(|before| before.source.sheet == theirs.source.sheet)
                 .find_map(|before| placed.iter().position(|id| id == id_of(before)));
             let place = after.map_or(0, |before| before + 1);
             placed.insert(place, id.to_owned());
@@ -861,7 +1005,7 @@ pub fn merge(stored: Option<&Entry>, tab: &Tab, now: u64) -> Merged {
         .filter(|id| id != ALL_ROWS_ID);
     Merged {
         entry: Some(Entry {
-            v: ENTRY_VERSION,
+            v: version_of(tab.kind),
             kind: tab.kind,
             name: tab.name.clone(),
             opened: stored.opened.max(tab.opened),

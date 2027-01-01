@@ -171,6 +171,7 @@ fn a_saved_file_says_them_in_the_entry_the_notice_and_the_live_region() {
         bytes: 22_000_000,
         copy: Copy::None,
         texts: one.clone(),
+        emptied: Vec::new(),
     };
     // Export 16: the reply as it was, the line its own, the notice both.
     let line = "\"apogee_km\": 45 values written as text (Infinity)";
@@ -185,6 +186,7 @@ fn a_saved_file_says_them_in_the_entry_the_notice_and_the_live_region() {
         bytes: 410_000_000,
         copy,
         texts,
+        emptied: Vec::new(),
     };
     assert_eq!(
         sent(Copy::Kept, Texts::Uncounted).notice().unwrap(),

@@ -48,6 +48,7 @@ pub(super) fn source() -> SourceView {
         name: "gcat.parquet".into(),
         rows: 71_413,
         read: None,
+        sheet: None,
     }
 }
 
@@ -1019,6 +1020,7 @@ fn a_json_lines_files_view_reads_back_as_its_kind() {
             name: "evals.jsonl".into(),
             rows: 10,
             read: None,
+            sheet: None,
         },
         &file(),
     );
@@ -1044,6 +1046,7 @@ fn a_csvs_corrections_ride_in_the_source() {
             name: "orders.csv".into(),
             rows: 10,
             read: None,
+            sheet: None,
         },
         &file(),
     );
@@ -1075,6 +1078,83 @@ fn a_csvs_corrections_ride_in_the_source() {
         read(&verb, From::Link),
         Err(Unread::Unreadable(Why::Form(_)))
     ));
+}
+
+/// A view of a workbook says its sheet and how the visitor reads it, and is
+/// written at the version that first read one: every other file's stays at
+/// the first, so an older build's tab and link reader still read those.
+#[test]
+fn a_workbooks_view_names_its_sheet_at_the_version_that_reads_it() {
+    let corrections = Corrections {
+        as_dates: vec!["due".into()],
+        header: Some(4),
+        ..Corrections::default()
+    };
+    let source = SourceView {
+        kind: SourceKind::Xlsx,
+        name: "budget.xlsx".into(),
+        rows: 10,
+        read: Some(corrections.clone()),
+        sheet: Some("March\n2026".into()),
+    };
+    let view = Controller::of_file(source, &file());
+    let written = Written::linked(&view, None);
+    assert_eq!(
+        written.text(),
+        r#"{"v":2,"source":{"kind":"xlsx","name":"budget.xlsx","read":{"as_dates":["due"],"header":4},"sheet":"March\n2026"}}"#
+    );
+    // The sheet's name is the workbook's own, matched by it: never cleaned.
+    let back = read(&written.text(), From::Link).unwrap();
+    assert_eq!(back, written);
+    assert_eq!(back.over(&file()).unwrap().stray, ["due"]);
+    for kind in [
+        SourceKind::Sample,
+        SourceKind::Parquet,
+        SourceKind::Csv,
+        SourceKind::Jsonl,
+        SourceKind::Url,
+    ] {
+        assert_eq!(version_of(kind), 1, "{kind:?}");
+    }
+    assert_eq!(version_of(SourceKind::Xlsx), VERSION);
+}
+
+#[test]
+fn a_sheet_is_a_workbooks_alone_and_so_are_its_corrections() {
+    let of = |v: u32, source: &str| format!(r#"{{"v":{v},"source":{{{source}}}}}"#);
+    let sheet = r#""kind":"xlsx","name":"b.xlsx","sheet":"March""#;
+    assert!(read(&of(2, sheet), From::Link).is_ok());
+    // No build wrote one before the second version.
+    assert_eq!(unreadable(&of(1, sheet)), Why::Version);
+    for source in [
+        r#""kind":"xlsx","name":"b.xlsx""#,
+        r#""kind":"xlsx","name":"b.xlsx","sheet":"""#,
+        r#""kind":"csv","name":"b.csv","sheet":"March""#,
+        r#""kind":"parquet","name":"b.parquet","sheet":"March""#,
+    ] {
+        assert_eq!(unreadable(&of(2, source)), Why::Sheet, "{source}");
+    }
+    for (source, read_as) in [
+        (sheet, r#""delimiter":"comma""#),
+        (sheet, r#""first_row":"data""#),
+        (sheet, r#""dates":"day first""#),
+        (sheet, r#""numbers":"decimal comma""#),
+        (r#""kind":"csv","name":"b.csv""#, r#""as_dates":["due"]"#),
+        (r#""kind":"csv","name":"b.csv""#, r#""header":4"#),
+        // A column read two ways, one of them as dates.
+        (sheet, r#""as_text":["due"],"as_dates":["due"]"#),
+    ] {
+        let text = of(2, &format!(r#"{source},"read":{{{read_as}}}"#));
+        let why = unreadable(&text);
+        assert_eq!(why, Why::Corrections, "{text}");
+    }
+    let text = of(
+        2,
+        &format!(
+            r#"{sheet},"read":{{"as_text":["a"],"as_numbers":["b"],"as_dates":["c"],"header":0}}"#
+        ),
+    );
+    assert!(read(&text, From::Link).is_ok());
 }
 
 const HEAD: &str = r#""v":1,"source":{"kind":"parquet","name":"gcat.parquet"}"#;
@@ -1118,7 +1198,7 @@ fn text_that_isnt_a_view_is_unreadable() {
 fn a_later_version_is_said_as_one() {
     // Whatever else it holds: a later build's field isn't one "no state
     // has".
-    let later = r#"{"v":2,"source":{"kind":"parquet","name":"x"},"computed":[{"sql":"1"}]}"#;
+    let later = r#"{"v":3,"source":{"kind":"parquet","name":"x"},"computed":[{"sql":"1"}]}"#;
     assert_eq!(read(later, From::Link), Err(Unread::Newer));
     assert_eq!(read(r#"{"v":4000000000}"#, From::Kept), Err(Unread::Newer));
     assert_eq!(Unread::Newer.line(), "This link was made by a newer Tycho.");
@@ -1613,6 +1693,7 @@ fn a_kept_views_file_keeps_the_name_the_device_gave_it() {
                 name: name.clone(),
                 rows: 3,
                 read: None,
+                sheet: None,
             },
             &file(),
         );

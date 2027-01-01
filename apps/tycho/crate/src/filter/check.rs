@@ -66,6 +66,7 @@ fn print_value_checks() {
         name: "messy.parquet".into(),
         rows: 6000,
         read: None,
+        sheet: None,
     };
     let catalog = Catalog {
         view: Controller::of_file(source, &columns),

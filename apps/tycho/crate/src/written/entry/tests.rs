@@ -18,6 +18,109 @@ pub(crate) fn view(id: &str, at: u64) -> Written {
     .unwrap()
 }
 
+/// A kept view of `sheet` in the workbook `book.xlsx` under `id`, last
+/// changed `at`.
+pub(crate) fn sheet_view(sheet: &str, id: &str, at: u64) -> Written {
+    read_view(
+        &format!(
+            r#"{{"v":2,"id":"{id}","at":{at},"source":{{"kind":"xlsx","name":"book.xlsx","sheet":"{sheet}"}}}}"#
+        ),
+        From::Kept,
+    )
+    .unwrap()
+}
+
+/// All rows of `sheet`, as Tycho opens it.
+pub(crate) fn sheet_all_rows(sheet: &str) -> Written {
+    sheet_view(sheet, &all_rows_id(Some(sheet)), 0)
+}
+
+fn book(views: Vec<Written>) -> Entry {
+    Entry {
+        views,
+        ..Entry::new(SourceKind::Xlsx, "book.xlsx", 1_000)
+    }
+}
+
+/// A workbook is one entry, each view naming its sheet, each sheet's All rows
+/// first of its own: under a key and at a version of a workbook's own.
+#[test]
+fn a_workbook_is_one_entry_with_an_all_rows_a_sheet() {
+    let all = all_rows_id(Some("Orders"));
+    // Every build and every tab gives one name the same id.
+    assert_eq!(all, "all-e87b30a62af9f12c");
+    assert_ne!(all, all_rows_id(Some("orders")));
+    assert_eq!(all_rows_id(None), ALL_ROWS_ID);
+    assert!(is_id(&all) && is_all_rows(&all) && is_all_rows("all"));
+    assert!(!is_all_rows("allx") && !is_all_rows("k1"));
+
+    let mut kept = book(vec![
+        sheet_all_rows("Orders"),
+        sheet_view("Orders", "k1", 3),
+        sheet_all_rows("March"),
+        sheet_view("Orders", "k2", 4),
+        sheet_view("March", "k3", 5),
+    ]);
+    kept.views[2].source.read = Some(Corrections {
+        header: Some(4),
+        ..Corrections::default()
+    });
+    kept.front = Some("k3".into());
+    assert_eq!(kept.key(), "tycho:views:workbook:book.xlsx");
+    assert!(kept.text().starts_with(r#"{"v":2,"kind":"xlsx","#));
+    assert_eq!(stored(&kept), Found::Read(kept.clone()));
+    // It opens at the view in front's sheet, as that sheet's All rows is
+    // read; one with nothing kept is read as found.
+    let read_by = Corrections {
+        header: Some(4),
+        ..Corrections::default()
+    };
+    assert_eq!(kept.opens_at(), Some(("March".into(), read_by.clone())));
+    assert_eq!(kept.read_of(Some("March")), read_by);
+    assert_eq!(kept.read_of(Some("Orders")), Corrections::default());
+    assert_eq!(kept.read_of(Some("May")), Corrections::default());
+    kept.front = None;
+    assert_eq!(kept.opens_at().unwrap().0, "Orders");
+    // A file that isn't one opens at no sheet.
+    assert_eq!(entry(&[]).opens_at(), None);
+}
+
+#[test]
+fn a_workbooks_entry_out_of_its_form_is_unreadable() {
+    for (views, why) in [
+        (vec![], "no view"),
+        (
+            vec![sheet_all_rows("Orders"), sheet_view("March", "k1", 1)],
+            "a sheet with no All rows",
+        ),
+        (
+            vec![sheet_view("Orders", "k1", 1), sheet_all_rows("Orders")],
+            "All rows after another",
+        ),
+        (
+            vec![sheet_view("Orders", "all", 0)],
+            "a file's All rows, of a sheet",
+        ),
+        (
+            vec![
+                sheet_all_rows("Orders"),
+                sheet_view("Orders", &all_rows_id(Some("March")), 0),
+            ],
+            "another sheet's All rows",
+        ),
+    ] {
+        assert_eq!(stored(&book(views)), Found::Unreadable, "{why}");
+    }
+    // At the version before workbooks, and a sheet's view in a file's entry.
+    let kept = book(vec![sheet_all_rows("Orders")]);
+    let text = kept.text().replacen(r#"{"v":2,"#, r#"{"v":1,"#, 1);
+    assert_eq!(read(&kept.key(), &text), Found::Unreadable);
+    let mut mixed = entry(&[]);
+    mixed.name = "book.xlsx".into();
+    mixed.views = vec![sheet_all_rows("Orders")];
+    assert_eq!(stored(&mixed), Found::Unreadable);
+}
+
 /// An entry of [`NAME`] holding All rows and `views`.
 fn entry(views: &[Written]) -> Entry {
     let mut entry = Entry::new(SourceKind::Parquet, NAME, 1_000);
@@ -228,7 +331,7 @@ fn what_isnt_an_entry_is_unreadable() {
         assert_eq!(stored(&kept), Found::Unreadable, "{name}");
         // Its own name says so, whatever its views are: one a later
         // version's doesn't make it an entry to leave as it is.
-        let newer = kept.text().replace(r#"[{"v":1,"#, r#"[{"v":2,"#);
+        let newer = kept.text().replace(r#"[{"v":1,"#, r#"[{"v":3,"#);
         assert_ne!(newer, kept.text());
         assert_eq!(read(&kept.key(), &newer), Found::Unreadable, "{name}");
     }
@@ -496,12 +599,12 @@ fn a_later_versions_entry_is_left_as_it_is_and_never_listed() {
     // The entry's own version, with a field this build doesn't know.
     let newer = kept
         .text()
-        .replacen(r#""v":1,"#, r#""v":2,"handles":[1],"#, 1);
+        .replacen(r#""v":1,"#, r#""v":3,"handles":[1],"#, 1);
     assert_eq!(read(&kept.key(), &newer), Found::Newer);
     // A later version's view inside an entry of this version.
     let inside = kept
         .text()
-        .replace(r#"{"v":1,"id":"k1","#, r#"{"v":2,"shade":"new","id":"k1","#);
+        .replace(r#"{"v":1,"id":"k1","#, r#"{"v":3,"shade":"new","id":"k1","#);
     assert_ne!(inside, kept.text());
     assert_eq!(read(&kept.key(), &inside), Found::Newer);
 
@@ -544,7 +647,7 @@ fn whether_a_file_is_kept_is_asked_in_one_place() {
     assert_eq!(keeps(Some(&read(&kept.key(), "{"))), Keeps::No);
     // A newer Tycho's: not this build's to bring back, and never to write
     // over, so the switch is held.
-    let newer = kept.text().replacen(r#""v":1,"#, r#""v":2,"#, 1);
+    let newer = kept.text().replacen(r#""v":1,"#, r#""v":3,"#, 1);
     assert_eq!(keeps(Some(&read(&kept.key(), &newer))), Keeps::Newer);
 }
 

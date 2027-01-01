@@ -1073,6 +1073,58 @@ impl Reading {
         Some((strays, quoted(totals.strays(read), strays, false)))
     }
 
+    /// What an export says of the file's `columns` it holds, a line each
+    /// that the reading emptied cells of (`docs/DECISIONS.md`, "Scope",
+    /// 2026-12-30, "A column of mixed cells is text…"): "due: 1 cell of the
+    /// file was read as empty ("TBD")". The file's count, never the view's:
+    /// an emptied cell can't be told from an empty one once it's filtered.
+    /// Of a sheet read in part nothing was counted, and that is said.
+    pub fn emptied_lines<'a>(&self, columns: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+        let mut lines = Vec::new();
+        for name in columns {
+            let Some(at) = self.columns.iter().position(|column| column.name == *name) else {
+                continue;
+            };
+            let column = &self.columns[at];
+            let read = self.read.column(name);
+            let emptying = read.filter(|read| *read != ColumnRead::Text);
+            let shown = crate::command::said(name);
+            let Some(totals) = self.totals.as_ref().and_then(|of| of.columns.get(at)) else {
+                // A column of another kind than text shows its errors empty.
+                if emptying.is_some() || column.data_type() != "VARCHAR" && column.kinds.errors() {
+                    lines.push(format!(
+                        "{shown}: some cells of the file were read as empty, not counted: the sheet was read in part"
+                    ));
+                }
+                continue;
+            };
+            let strays = emptying.map_or(0, |read| totals.filled() - totals.count(read.kept()));
+            let errors = match column.data_type() {
+                "VARCHAR" => 0,
+                _ => totals.count("e"),
+            };
+            let mut held = Vec::new();
+            if let Some(read) = emptying.filter(|_| strays > 0) {
+                held.push(quoted(totals.strays(read), strays, false));
+            }
+            if errors > 0 {
+                held.push(totals.errors_said());
+            }
+            let held = held.join("; ");
+            match strays + errors {
+                0 => {}
+                1 => lines.push(format!(
+                    "{shown}: 1 cell of the file was read as empty ({held})"
+                )),
+                cells => lines.push(format!(
+                    "{shown}: {} cells of the file were read as empty ({held})",
+                    count64(cells)
+                )),
+            }
+        }
+        lines
+    }
+
     /// What a read again says of each column read as numbers or as dates
     /// since `before`, a line each (Excel 15's entry): "due as dates: 1 cell
     /// isn't one ("TBD") and is empty".

@@ -64,6 +64,17 @@ fn the_row_off_says_an_estimate_and_on_says_what_it_means() {
             .ends_with("Open the sample again and they come back. Turning this off forgets it.")
     );
     assert!(note(2, SourceKind::Url, "x.parquet").contains("Open its address again"));
+    // A workbook's holds its sheets' names too.
+    assert_eq!(
+        note(3, SourceKind::Xlsx, "book.xlsx"),
+        "These 3 views are kept in this browser. Their names, sheets, filters, sorts, and hidden \
+         columns. Never the file or its rows. Drop book.xlsx here again and they come back. \
+         Turning this off forgets them."
+    );
+    assert!(
+        note(1, SourceKind::Xlsx, "book.xlsx")
+            .contains("Its name, sheet, filters, sort, and hidden")
+    );
     // A file's name with hidden characters is said without them.
     assert!(note(2, SourceKind::Csv, "a\u{202e}b.csv").contains("Drop ab.csv here"));
 }
@@ -222,6 +233,48 @@ fn the_first_screen_lists_each_kept_file_with_its_count_and_its_day() {
     );
     assert_eq!(view.files[1].key, "tycho:views:device:gcat.parquet");
     assert_eq!(view.said.as_deref(), Some("said"));
+}
+
+/// A workbook is one row, its views of every sheet counted, its press the
+/// file dialog as any file of the device's.
+#[test]
+fn a_kept_workbook_is_one_row_of_the_devices() {
+    use crate::written::entry::tests::{sheet_all_rows, sheet_view};
+    let mut entry = Entry::new(SourceKind::Xlsx, "book.xlsx", NOW);
+    entry.views = vec![
+        sheet_all_rows("Orders"),
+        sheet_view("Orders", "k1", 1),
+        sheet_all_rows("March"),
+    ];
+    let (key, text) = (entry.key(), entry.text());
+    let view = list_view(&list([(key.as_str(), text.as_str())]), NOW, 0, None);
+    let [row] = &view.files[..] else {
+        panic!("{:?}", view.files);
+    };
+    assert_eq!((&*row.name, row.from), ("book.xlsx", "device"));
+    assert_eq!(row.line, "3 views · opened today");
+    assert_eq!(name_of_key(&row.key), "book.xlsx");
+}
+
+/// What a kept workbook's file lacks now: the sheet its views were last in
+/// front on, its header's row, and a view's sheet.
+#[test]
+fn what_a_kept_workbooks_file_lacks_is_said() {
+    let (words, reply) = sheet_gone("March");
+    assert_eq!(words, r#"The sheet "March" isn't in this file"#);
+    assert!(reply.contains("another sheet opened"));
+    let (words, reply) = header_gone("March", 1_204);
+    assert_eq!(
+        words,
+        r#"Row 1,204 of the sheet "March" holds nothing in this file"#
+    );
+    assert!(reply.contains("found again"));
+    let (text, button) = unfit(&[("late".into(), Misfit::Sheet("March".into()))]).unwrap();
+    assert_eq!(
+        text,
+        r#"The kept view "late" isn't open. This file doesn't have the sheet "March", or it has no cells."#
+    );
+    assert_eq!(button, FORGET_IT);
 }
 
 #[test]

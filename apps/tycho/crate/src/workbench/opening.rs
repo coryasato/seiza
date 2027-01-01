@@ -81,6 +81,9 @@ struct Run {
     sheet: Option<super::sheets::Asked>,
     /// What its read made, to be shown.
     read: Option<Read>,
+    /// What the log says of how a workbook was opened, where it isn't as it
+    /// is kept: an entry's words and its reply, each.
+    notes: Vec<(String, String)>,
 }
 
 enum Read {
@@ -270,10 +273,9 @@ impl Workbench {
                 self.file_chosen(file, at, more, Origin::Drop, cx);
             }
             (Again::File { .. }, None) => {}
-            (Again::Sheet { what, .. }, _) => {
-                let (step, ask) = self.sheets.held.take().unwrap_or_default();
-                if let ReadAs::Sheet(sheet, read) = what.read {
-                    self.open_sheet(sheet, read, step, ask, cx);
+            (Again::Sheet { .. }, _) => {
+                if let Some(asked) = self.sheets.held.take() {
+                    self.open_sheet(asked, cx);
                 }
             }
             (
@@ -432,11 +434,8 @@ impl Workbench {
                     Again::Address { .. } => None,
                 };
                 // A sheet's step is asked again with it.
-                self.sheets.held = run
-                    .as_ref()
-                    .and_then(|run| run.sheet.as_ref())
-                    .map(|asked| (asked.step.clone(), asked.ask));
-                let file = run.and_then(|run| run.file);
+                let (file, asked) = run.map_or((None, None), |run| (run.file, run.sheet));
+                self.sheets.held = asked;
                 self.hold_for_export(exporting::Held::Open { again, file }, cx);
             }
             Effect::Notice { text, error } => {
@@ -540,17 +539,42 @@ impl Workbench {
         };
         // A sheet asked for by its name: its read is started, and what it
         // says first heard, so one that can't be read ends here.
-        let asked = run
-            .sheet
-            .as_ref()
-            .map(|asked| (asked.sheet.clone(), asked.read.clone()));
+        let sheet = run.sheet.as_ref();
+        let asked = sheet.map(|asked| (asked.sheet.clone(), asked.read.clone()));
+        let anew = sheet.is_some_and(|asked| asked.anew);
         run.task = Some(cx.spawn(async move |this, cx| {
             let mut opened = crate::xlsx::Book::open(&file).await;
-            if let (Ok(book), Some((sheet, read))) = (&opened, &asked) {
-                book.read(sheet, read);
-                if let Err(why) = book.started().await {
-                    opened = Err(why);
-                }
+            // Chosen: at a link's sheet, or the one it was kept at, read as
+            // either says.
+            let (mut at, mut notes) = (asked.clone().unwrap_or_default(), Vec::new());
+            if let (Ok(book), None) = (&opened, &asked) {
+                let listed = book.listed().clone();
+                let wanted =
+                    this.update(cx, |this, _| this.book_opens_at(&file.name(), &listed));
+                (at, notes) = wanted.unwrap_or_default();
+            }
+            let start = async |book: &crate::xlsx::Book, at: &(String, Corrections)| {
+                book.read(&at.0, &at.1);
+                book.started().await
+            };
+            let starts = asked.is_some() || at.1.header.is_some();
+            let mut started = match &opened {
+                Ok(book) if starts => start(book, &at).await,
+                _ => Ok(()),
+            };
+            // A header's row that holds nothing in this file is let go,
+            // never a refusal, but where the visitor asks for it now.
+            if started == Err(crate::xlsx::Refused::NoHeader) && !anew {
+                let row = at.1.header.take().unwrap_or_default();
+                notes.push(crate::written::keep::header_gone(&at.0, row));
+                opened = crate::xlsx::Book::open(&file).await;
+                started = match &opened {
+                    Ok(book) => start(book, &at).await,
+                    Err(_) => Ok(()),
+                };
+            }
+            if let Err(why) = started {
+                opened = Err(why);
             }
             let _ = this.update(cx, |this, cx| {
                 // A sheet asked that can't be read: said under its command
@@ -570,15 +594,11 @@ impl Workbench {
                 let ask = this.opener.runs.get(&open).and_then(|run| run.sheet.as_ref());
                 let ask = ask.map_or(0, |asked| asked.ask);
                 let told = opened.map(|book| {
-                    let listed = book.listed();
-                    let sheet = match &asked {
-                        Some((sheet, _)) => sheet.clone(),
-                        None => listed.sheets[listed.first].name.clone(),
-                    };
                     if let Some(run) = this.opener.runs.get_mut(&open) {
                         run.book = Some(book);
+                        run.notes = notes;
                     }
-                    sheet
+                    at
                 });
                 let live = this.opening.beside().is_some_and(
                     |beside| matches!(beside, Beside::Listing { number, .. } if number.get() == open),
@@ -590,6 +610,42 @@ impl Workbench {
                 }
             });
         }));
+    }
+
+    /// The sheet the workbook `name`, chosen, opens at, and how it's read: a
+    /// link's view's that waits, else the one its kept views were last in
+    /// front on, else the first `listed` says. With what the log says where
+    /// the kept one is gone.
+    fn book_opens_at(
+        &self,
+        name: &str,
+        listed: &crate::xlsx::Listed,
+    ) -> ((String, Corrections), Vec<(String, String)>) {
+        let has = |sheet: &str| {
+            let mut sheets = listed.sheets.iter();
+            sheets.any(|has| has.name == sheet && has.cells)
+        };
+        let kept = self.kept_entry(name);
+        let read_as_kept = |sheet: &str| {
+            kept.as_ref()
+                .map(|entry| entry.read_of(Some(sheet)))
+                .unwrap_or_default()
+        };
+        if let Some((sheet, read)) = self.link_opens_at().filter(|(sheet, _)| has(sheet)) {
+            let read = read.unwrap_or_else(|| read_as_kept(&sheet));
+            return ((sheet, read), Vec::new());
+        }
+        let first = || {
+            let sheet = listed.sheets.get(listed.first);
+            let sheet = sheet.map(|sheet| sheet.name.clone()).unwrap_or_default();
+            let read = read_as_kept(&sheet);
+            (sheet, read)
+        };
+        match kept.as_ref().and_then(|entry| entry.opens_at()) {
+            Some((sheet, read)) if has(&sheet) => ((sheet, read), Vec::new()),
+            Some((sheet, _)) => (first(), vec![crate::written::keep::sheet_gone(&sheet)]),
+            None => (first(), Vec::new()),
+        }
     }
 
     /// The sample, downloaded whole and held in memory.
@@ -831,7 +887,9 @@ impl Workbench {
                 let source = source_of(&file.what, run.file.as_ref(), None);
                 self.show_parquet(file, source, *opened, cx);
             }
-            Some(Read::Chunked(first)) => self.show_chunked(file, *first, run.sheet, cx),
+            Some(Read::Chunked(first)) => {
+                self.show_chunked(file, *first, run.sheet, run.notes, cx);
+            }
             None => {}
         }
     }
@@ -854,7 +912,7 @@ impl Workbench {
     ) {
         let (what, open) = (file.what, file.open);
         // Nothing of a workbook shown before it stays.
-        self.sheet_shown(None);
+        self.sheets_forgotten();
         let sql_name = file.sql_name.unwrap_or_default();
         let sample = what.source == Source::Sample;
         let summary = FileSummary::parquet(&what.name, opened.summary, sample);
@@ -886,6 +944,7 @@ impl Workbench {
                 name: summary.name.clone(),
                 rows: summary.rows,
                 read: None,
+                sheet: None,
             },
             &summary.columns,
         );
@@ -941,6 +1000,7 @@ impl Workbench {
         file: File,
         first: FirstChunk,
         asked: Option<super::sheets::Asked>,
+        notes: Vec<(String, String)>,
         cx: &mut Context<Self>,
     ) {
         let FirstChunk {
@@ -990,6 +1050,10 @@ impl Workbench {
                 name: summary.name.clone(),
                 rows: summary.rows,
                 read,
+                sheet: match &reading {
+                    LoadReading::Sheet { reading } => Some(reading.sheet.clone()),
+                    _ => None,
+                },
             },
             &summary.columns,
         );
@@ -1085,11 +1149,11 @@ impl Workbench {
         };
         // Its kept views come back once it's read to its end.
         let sheet = opened.is_some();
-        match (&asked, opened) {
+        match (asked, opened) {
             // A sheet of the workbook that was shown: the log goes on, and
             // what the sheet was left with waits for its rows.
             (Some(asked), Some(opened)) => {
-                self.sheet_shown(Some(asked));
+                self.sheet_shown(&asked);
                 if let Load::Open { view, .. } = &self.load {
                     let (line, words, origin, at) = asked.step.clone().unwrap_or_else(|| {
                         (None, opened.clone(), file.what.from, crate::log::now())
@@ -1097,14 +1161,16 @@ impl Workbench {
                     self.log
                         .open_sheet(line, words, opened.clone(), view, origin, at);
                 }
-                self.sheet_coming();
                 // The bar's answer, of the step that asked.
                 if asked.step.is_some() {
                     self.say_for(asked.ask, "done", format!("{opened}."), false, cx);
                 }
+                if let Some(link) = asked.link {
+                    self.link_comes(link);
+                }
             }
             (_, opened) => {
-                self.sheet_shown(None);
+                self.sheets_forgotten();
                 self.file_shown(file.what.from);
                 if let Some(opened) = opened {
                     self.log.lead_opening(opened);
@@ -1125,6 +1191,9 @@ impl Workbench {
                 Origin::Tycho,
                 crate::log::now(),
             );
+        }
+        for (words, why) in notes {
+            self.say_tycho(words, why);
         }
         for widened in &widened {
             self.say_widened(widened);

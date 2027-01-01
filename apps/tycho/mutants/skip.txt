@@ -73,9 +73,9 @@ apps/tycho/crate/src/written/address.rs ¦ replace | with ^ in base64url ¦ grou
 # refusal.
 apps/tycho/crate/src/rows.rs ¦ delete field retrying from struct Refusal expression in Machine::back_refused ¦ retrying: false,
 
-# While `ENTRY_VERSION` is 1 `versioned` lets no other version through. At a
+# While `SETTINGS_VERSION` is 1 `versioned` lets no other version through. At a
 # second version it's a gap.
-apps/tycho/crate/src/written/entry.rs ¦ delete field v from struct Self expression in Settings::read ¦ v: ENTRY_VERSION,
+apps/tycho/crate/src/written/entry.rs ¦ delete field v from struct Self expression in Settings::read ¦ v: SETTINGS_VERSION,
 
 # A table that starts where the page ends gives the page no rows: its
 # range is empty, and the filter two lines down takes it out.

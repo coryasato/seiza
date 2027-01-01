@@ -4484,6 +4484,7 @@ mod tests {
             name: "a.parquet".into(),
             rows: 1,
             read: None,
+            sheet: None,
         };
         let view = crate::view::Controller::made_of(from, &made, of);
         let drawn: Vec<String> = (0..made.len()).map(|index| view.drawn(index)).collect();

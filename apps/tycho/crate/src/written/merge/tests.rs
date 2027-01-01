@@ -3,8 +3,9 @@
 //! `model.rs`.
 
 use super::*;
-use crate::written::entry::tests::view;
-use crate::written::entry::{Found, read};
+use crate::read::Corrections;
+use crate::written::entry::tests::{sheet_all_rows, sheet_view, view};
+use crate::written::entry::{Found, all_rows_id, read};
 
 const NAME: &str = "gcat.parquet";
 
@@ -86,6 +87,283 @@ fn two() -> (Storage, Tab, Tab) {
     storage.sync(&mut b, 120);
     assert!(storage.sync(&mut a, 120).is_empty());
     (storage, a, b)
+}
+
+// ---------- A workbook's sheets ----------
+
+/// The view `id` of `sheet`, saying `name`.
+pub(super) fn on(sheet: &str, id: &str, name: &str) -> Written {
+    Written {
+        name: Some(name.into()),
+        ..sheet_view(sheet, id, 0)
+    }
+}
+
+/// A tab of the workbook opened on `sheet`, nothing of it stored.
+fn book(id: &str, sheet: &str) -> Tab {
+    let all_rows = sheet_all_rows(sheet);
+    Tab::new(id, SourceKind::Xlsx, "book.xlsx", all_rows, 100)
+}
+
+/// `tab` goes to `sheet`, as the page does: what it has of the one it leaves
+/// stored, the next one's views made at once.
+fn goes(tab: &mut Tab, storage: &mut Storage, sheet: &str, now: u64) -> bool {
+    tab.leave_sheet();
+    storage.sync(tab, now);
+    let had = tab.show_sheet(sheet_all_rows(sheet), None);
+    tab.made_again();
+    had
+}
+
+/// Two tabs of one workbook, `a` on Orders with the view `x`, `b` on March
+/// with `m`, each settled.
+fn two_sheets() -> (Storage, Tab, Tab) {
+    let mut storage = Storage::default();
+    let mut a = book("a", "Orders");
+    a.on(100);
+    a.made(on("Orders", "x", "x1"), 110);
+    storage.sync(&mut a, 110);
+    let mut b = Tab::back("b", storage.entry.as_ref().unwrap(), 120);
+    assert!(!b.show_sheet(sheet_all_rows("March"), None));
+    b.made(on("March", "m", "m1"), 121);
+    storage.sync(&mut b, 122);
+    storage.sync(&mut a, 123);
+    (storage, a, b)
+}
+
+fn names(views: &[Written]) -> Vec<&str> {
+    views.iter().map(id_of).collect()
+}
+
+/// A switch closes nothing: the sheet left keeps its views in the tab and in
+/// storage, whichever tab writes next.
+#[test]
+fn a_tab_on_another_sheet_never_closes_a_sheets_views() {
+    let (mut storage, mut a, b) = two_sheets();
+    let (orders, march) = (all_rows_id(Some("Orders")), all_rows_id(Some("March")));
+    assert_eq!(storage.ids(), [&*orders, "x", &*march, "m"]);
+    assert_eq!((a.sheet(), b.sheet()), (Some("Orders"), Some("March")));
+    assert!(goes(&mut a, &mut storage, "March", 130));
+    assert_eq!(a.sheet(), Some("March"));
+    a.arrange(&[&march, "m"], "m");
+    a.changed(on("March", "m", "m2"), 131);
+    storage.sync(&mut a, 131);
+    assert!(storage.entry.as_ref().unwrap().closed.is_empty());
+    assert_eq!(storage.name("x"), Some("x1"));
+    assert_eq!(names(&a.of_sheet(Some("Orders"))), [&*orders, "x"]);
+    assert_eq!(names(&b.of_sheet(Some("March"))), [&*march, "m"]);
+    // It was last in front, so the workbook opens there.
+    assert_eq!(storage.entry.as_ref().unwrap().front.as_deref(), Some("m"));
+    // Back on Orders, `x` in front where the page says it was.
+    a.leave_sheet();
+    assert!(a.show_sheet(sheet_all_rows("Orders"), Some("x")));
+    assert_eq!(a.front(), "x");
+    // A front of another sheet is none of this one's.
+    a.show_sheet(sheet_all_rows("March"), Some("x"));
+    assert_eq!(a.front(), march);
+}
+
+/// Another tab's work on a sheet not shown is taken at once, never held: a
+/// view made, changed, and closed there.
+#[test]
+fn what_another_tab_does_on_another_sheet_is_taken_and_never_held() {
+    let (mut storage, mut a, mut b) = two_sheets();
+    b.made(on("March", "n", "n1"), 130);
+    storage.sync(&mut b, 130);
+    assert!(matches!(&storage.sync(&mut a, 131)[..], [Does::Add(view)] if id_of(view) == "n"));
+    assert_eq!(a.sheet(), Some("Orders"));
+    b.changed(on("March", "n", "n2"), 132);
+    b.closed("m", 133);
+    storage.sync(&mut b, 133);
+    let does = storage.sync(&mut a, 134);
+    assert!(does.contains(&Does::Close("m".into())), "{does:?}");
+    assert!(does.iter().any(|does| matches!(does, Does::Change(_))));
+    let march = a.of_sheet(Some("March"));
+    assert_eq!(march.last().unwrap().name.as_deref(), Some("n2"));
+    assert_eq!(names(&march), [&*all_rows_id(Some("March")), "n"]);
+}
+
+/// Of the sheet a tab is on its way to, nothing is held for the view in
+/// front: none of its views is made, so each is made as storage has it.
+#[test]
+fn nothing_is_held_while_a_sheet_is_read() {
+    let (mut storage, mut a, mut b) = two_sheets();
+    a.leave_sheet();
+    a.show_sheet(sheet_all_rows("March"), Some("m"));
+    assert_eq!(a.front(), "m");
+    b.changed(on("March", "m", "m2"), 130);
+    storage.sync(&mut b, 130);
+    assert!(matches!(&storage.sync(&mut a, 131)[..], [Does::Change(_)]));
+    assert_eq!(a.view("m").unwrap().name.as_deref(), Some("m2"));
+    // Made, the view in front holds as any does.
+    a.made_again();
+    b.changed(on("March", "m", "m3"), 132);
+    storage.sync(&mut b, 132);
+    assert!(matches!(
+        &storage.sync(&mut a, 133)[..],
+        [Does::Hold { .. }]
+    ));
+    // Left for another sheet with it held, it takes it.
+    a.leave_sheet();
+    assert_eq!(a.view("m").unwrap().name.as_deref(), Some("m3"));
+    assert_eq!(a.held("m"), None);
+}
+
+/// Closed in another tab while its sheet is still read, the view in front
+/// gives its place to its sheet's All rows: it is no view of this tab's.
+#[test]
+fn a_view_in_front_closed_while_its_sheet_is_read_leaves_all_rows_there() {
+    let (mut storage, mut a, mut b) = two_sheets();
+    a.leave_sheet();
+    a.show_sheet(sheet_all_rows("March"), Some("m"));
+    b.closed("m", 130);
+    storage.sync(&mut b, 130);
+    assert_eq!(storage.sync(&mut a, 131), [Does::Close("m".into())]);
+    assert_eq!(a.front(), all_rows_id(Some("March")));
+    assert_eq!(a.sheet(), Some("March"));
+    a.made_again();
+    storage.sync(&mut a, 132);
+    let front = storage.entry.as_ref().unwrap().front.clone();
+    assert_eq!(front, Some(all_rows_id(Some("March"))));
+}
+
+/// A new header's row closes that sheet's views, never its All rows, and no
+/// other sheet's.
+#[test]
+fn a_new_header_row_closes_one_sheets_views() {
+    let (mut storage, mut a, mut b) = two_sheets();
+    a.close_sheet("Orders", 140);
+    let mut anew = sheet_all_rows("Orders");
+    anew.source.read = Some(Corrections {
+        header: Some(4),
+        ..Corrections::default()
+    });
+    assert!(a.changed(anew.clone(), 140));
+    storage.sync(&mut a, 140);
+    let (orders, march) = (all_rows_id(Some("Orders")), all_rows_id(Some("March")));
+    assert_eq!(storage.ids(), [&*orders, &*march, "m"]);
+    let entry = storage.entry.as_ref().unwrap();
+    assert_eq!(entry.read_of(Some("Orders")).header, Some(4));
+    assert_eq!(entry.closed.len(), 1);
+    storage.sync(&mut b, 141);
+    assert_eq!(names(&b.of_sheet(Some("Orders"))), [&*orders]);
+}
+
+/// All rows as Tycho opened it is no tab's change, whatever it is handed
+/// with: under its sheet's id, at no time, by no tab.
+#[test]
+fn all_rows_as_it_opens_is_nobodys_change() {
+    let handed = Written {
+        id: Some("x9".into()),
+        at: Some(900),
+        by: Some("z".into()),
+        ..sheet_all_rows("March")
+    };
+    let orders = sheet_all_rows("Orders");
+    let mut a = Tab::new("a", SourceKind::Xlsx, "book.xlsx", orders.clone(), 100);
+    a.show_sheet(handed, None);
+    let had: Vec<Written> = a.views().cloned().collect();
+    assert_eq!(had, [orders, sheet_all_rows("March")]);
+}
+
+/// The sheet shown is the entry's to open at: going to one this tab has
+/// already writes that and nothing else, and staying writes nothing.
+#[test]
+fn another_sheet_shown_is_written_as_the_one_in_front() {
+    let (mut storage, _, mut b) = two_sheets();
+    let entry = storage.entry.clone().unwrap();
+    assert_eq!(entry.front, Some(all_rows_id(Some("March"))));
+    b.show_sheet(sheet_all_rows("March"), None);
+    assert_eq!(merge(storage.entry.as_ref(), &b, 130).entry, None);
+    b.show_sheet(sheet_all_rows("Orders"), None);
+    storage.sync(&mut b, 131);
+    let now = storage.entry.clone().unwrap();
+    assert_eq!(now.front, Some(all_rows_id(Some("Orders"))));
+    assert_eq!(now.views, entry.views);
+}
+
+/// How a sheet is read next is what its All rows says: a sheet opened
+/// otherwise than it was kept says so there, its filters as they were, and
+/// the other tab reads it so from then on. Read so already, nothing changes.
+#[test]
+fn a_sheets_reading_is_its_all_rows() {
+    let (mut storage, mut a, mut b) = two_sheets();
+    let orders = all_rows_id(Some("Orders"));
+    a.changed(on("Orders", &orders, "says"), 130);
+    storage.sync(&mut a, 130);
+    let read = Some(Corrections {
+        header: Some(4),
+        ..Corrections::default()
+    });
+    a.read_as(Some("Orders"), read.clone(), 131);
+    a.read_as(Some("May"), read.clone(), 131);
+    storage.sync(&mut a, 131);
+    storage.sync(&mut b, 132);
+    let all = b.view(&orders).unwrap();
+    assert_eq!(
+        (&all.source.read, all.name.as_deref()),
+        (&read, Some("says"))
+    );
+    let entry = storage.entry.clone().unwrap();
+    assert_eq!(entry.read_of(Some("Orders")).header, Some(4));
+    assert_eq!(entry.read_of(Some("March")), Corrections::default());
+    b.read_as(Some("Orders"), read, 133);
+    assert!(storage.sync(&mut b, 133).is_empty());
+    assert_eq!(storage.entry, Some(entry));
+}
+
+/// A view closed leaves its own sheet's All rows in front, and All rows of a
+/// sheet is never closed, nor left unopened.
+#[test]
+fn a_sheets_all_rows_stands_in_for_a_view_that_goes() {
+    let (mut storage, mut a, _) = two_sheets();
+    let orders = all_rows_id(Some("Orders"));
+    a.arrange(&[&orders, "x"], "x");
+    a.closed("x", 130);
+    assert_eq!(a.front(), orders);
+    a.closed(&orders, 131);
+    assert!(!a.unopened(&orders));
+    assert_eq!(names(&a.of_sheet(Some("Orders"))), [&*orders]);
+    a.made(on("Orders", "y", "y1"), 132);
+    a.arrange(&[&orders, "y"], "y");
+    assert!(a.unopened("y"));
+    assert_eq!(a.front(), orders);
+    storage.sync(&mut a, 133);
+}
+
+/// One this tab hasn't open stays after a view of its own sheet, so each
+/// sheet's All rows stays first and the entry is read back.
+#[test]
+fn a_view_not_open_keeps_its_place_among_its_own_sheets() {
+    let (mut storage, mut a, mut b) = two_sheets();
+    // Stored: Orders, x, March, m, then y of Orders, which doesn't fit `b`.
+    a.made(on("Orders", "y", "y1"), 130);
+    storage.sync(&mut a, 130);
+    storage.sync(&mut b, 131);
+    assert!(b.unopened("y"));
+    // `b` lists March before Orders.
+    let mut back = Tab::back("c", storage.entry.as_ref().unwrap(), 140);
+    assert!(back.unopened("y"));
+    back.views.sort_by_key(|mine| !mine.is_of(Some("March")));
+    back.moved = true;
+    storage.sync(&mut back, 141);
+    let (orders, march) = (all_rows_id(Some("Orders")), all_rows_id(Some("March")));
+    assert_eq!(storage.ids(), [&*march, "m", &*orders, "x", "y"]);
+}
+
+/// A sheet's list moved leaves every other sheet's where it is.
+#[test]
+fn a_sheets_list_is_arranged_among_its_own_places() {
+    let (mut storage, mut a, _) = two_sheets();
+    a.made(on("Orders", "y", "y1"), 130);
+    let (orders, march) = (all_rows_id(Some("Orders")), all_rows_id(Some("March")));
+    assert_eq!(a.ids(), [&*orders, "x", &*march, "m", "y"]);
+    a.arrange(&[&orders, "y", "x"], "y");
+    assert_eq!(a.ids(), [&*orders, "y", &*march, "m", "x"]);
+    storage.sync(&mut a, 131);
+    // Told the same again, nothing moved.
+    a.arrange(&[&orders, "y", "x"], "y");
+    assert_eq!(merge(storage.entry.as_ref(), &a, 132).entry, None);
 }
 
 fn changed(name: &str) -> Does {

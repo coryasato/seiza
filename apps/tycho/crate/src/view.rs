@@ -256,6 +256,10 @@ pub struct SourceView {
     /// were any, reads the file as the sniffer finds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read: Option<crate::read::Corrections>,
+    /// A workbook's sheet, by its own name for it; none for any other file.
+    /// Its header's row, where the visitor set it, is in `read`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1393,6 +1397,7 @@ impl Controller {
         // How the file is read is the file's, as its rows are: never
         // taken from a state, so a way back reads nothing.
         restored.source.read.clone_from(&self.source.read);
+        restored.source.sheet.clone_from(&self.source.sheet);
         restored.unsortable.clone_from(&self.unsortable);
         // What a view is made of is its own: a state of it is the same.
         restored.of.clone_from(&self.of);
@@ -1839,6 +1844,7 @@ mod tests {
             name: "launches.csv".into(),
             rows: 71_413,
             read: None,
+            sheet: None,
         }
     }
 

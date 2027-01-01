@@ -1700,6 +1700,7 @@ mod tests {
                 name: "quakes.csv".into(),
                 rows: 1_204,
                 read: None,
+                sheet: None,
             },
             &[
                 ColumnInfo::new("time", "TIMESTAMP"),

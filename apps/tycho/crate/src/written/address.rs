@@ -135,8 +135,6 @@ pub enum NoLink {
     /// Its text is past a view's cap ([`VIEW_MOST`]), however short it
     /// packs: the reader would refuse it.
     TooLarge,
-    /// A sheet's: nothing written names which one yet.
-    Sheet,
 }
 
 impl fmt::Display for NoLink {
@@ -151,7 +149,6 @@ impl fmt::Display for NoLink {
             Self::TooLarge => {
                 f.write_str("This view is too large for a link: it holds more than a view can.")
             }
-            Self::Sheet => f.write_str("A view of an XLSX file has no link yet."),
         }
     }
 }

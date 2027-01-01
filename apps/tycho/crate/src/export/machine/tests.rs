@@ -59,7 +59,51 @@ fn admitted_to(estimate: Option<u64>, room: Storage, count: Count) -> Event {
         estimate: estimate.map(Estimate::Bytes),
         room,
         count,
+        emptied: Vec::new(),
     }))
+}
+
+/// What a sheet's reading emptied is said as the file is saved, each line
+/// under the entry's words and never in the notice, and stays once the copy
+/// kept for "Save again" goes.
+#[test]
+fn what_a_reading_emptied_is_said_under_a_saved_files_entry() {
+    let mut exports = Exports::new();
+    let line = r#""due": 1 cell of the file was read as empty ("TBD")"#;
+    let mut sent = Said::Sent {
+        name: NAME.into(),
+        bytes: 5_003,
+        copy: Copy::Kept,
+        texts: Texts::None,
+        emptied: vec![line.into()],
+    };
+    assert_eq!(sent.lines(), [line]);
+    assert!(!sent.notice().unwrap().contains("TBD"));
+    let (mut machine, _) = Machine::new(Press {
+        view: VIEW,
+        name: NAME.into(),
+        format: Format::Csv,
+        storage: true,
+        pickable: false,
+    });
+    machine.stage = Stage::Admitting;
+    let admission = Admission {
+        estimate: Some(Estimate::Bytes(5_000)),
+        room: Storage::Room {
+            free: 1 << 30,
+            kept: 0,
+        },
+        count: Count::None,
+        emptied: vec![line.into()],
+    };
+    machine.handle(Event::Admitted(Ok(admission)), &mut exports.ids);
+    assert_eq!(machine.emptied, [line]);
+    // The first ten, then how many more.
+    if let Said::Sent { emptied, .. } = &mut sent {
+        *emptied = (0..12).map(|n| format!("{n}")).collect();
+    }
+    let lines = sent.lines();
+    assert_eq!((lines.len(), &*lines[10]), (11, "and 2 more columns"));
 }
 
 /// What a count found: one column with 45 infinities.
@@ -241,6 +285,7 @@ fn a_download_through_the_storage_from_its_turn_to_its_end() {
         bytes: 5_003,
         copy: Copy::Kept,
         texts: Texts::None,
+        emptied: Vec::new(),
     };
     let saved = on(&mut exports, id, Event::Saved(Ok(5_003)));
     assert_eq!(
@@ -316,6 +361,7 @@ fn a_save_to_the_file_picked_has_no_stop_and_removes_its_stored_copy() {
             bytes: 5_003,
             copy: Copy::None,
             texts: Texts::None,
+            emptied: Vec::new(),
         }]
     );
 }
@@ -707,6 +753,7 @@ fn in_memory_it_copies_reads_out_lets_go_then_downloads() {
             bytes: 5_003,
             copy: Copy::None,
             texts: Texts::None,
+            emptied: Vec::new(),
         }]
     );
     assert!(exports.kept().is_none());
@@ -972,6 +1019,7 @@ fn a_second_download_replaces_the_kept_copy() {
         bytes: 10,
         copy: Copy::Gone,
         texts: Texts::None,
+        emptied: Vec::new(),
     };
     let at = made
         .iter()
@@ -1025,6 +1073,7 @@ fn a_kept_copy_forgotten_is_removed_and_its_entry_says_so() {
                     bytes: 10,
                     copy: Copy::Gone,
                     texts: Texts::None,
+                    emptied: Vec::new(),
                 },
             },
             Effect::Unkeep,

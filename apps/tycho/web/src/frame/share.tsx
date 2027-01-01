@@ -205,6 +205,10 @@ function Item({ icon, label, line, error, said, disabled, onPress, data }: { ico
   );
 }
 
+/** "Copy as SQL"'s line over a workbook's sheet (Excel 13): the step its
+ *  SQL needs first. */
+const SQL_OF_A_SHEET = 'One SELECT over a Parquet file of this sheet, which you export first.';
+
 /** The menu's items: "Copy link", "Copy as SQL", the two "Copy context"
  *  items, then the formats. */
 function Items({ state, panel, done }: { state: FrameState; panel: (format: ExportFormat) => void; done: () => void }) {
@@ -272,7 +276,7 @@ function Items({ state, panel, done }: { state: FrameState; panel: (format: Expo
         data="sql"
         icon="code"
         label="Copy as SQL"
-        line={copiedNow ? copiedNow.text : 'One SELECT that gives this view in your own tool.'}
+        line={copiedNow ? copiedNow.text : state.file?.sheetEditor ? SQL_OF_A_SHEET : 'One SELECT that gives this view in your own tool.'}
         error={copiedNow?.error}
         onPress={copySql}
       />

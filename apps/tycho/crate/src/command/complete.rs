@@ -1588,6 +1588,7 @@ mod tests {
                 name: "quakes.parquet".into(),
                 rows: 25_000,
                 read: None,
+                sheet: None,
             },
             &file,
         );
@@ -2288,6 +2289,7 @@ mod tests {
                     name: "gcat.parquet".into(),
                     rows: 10,
                     read: None,
+                    sheet: None,
                 },
                 &file,
             ),
@@ -2772,6 +2774,7 @@ mod tests {
                 name: "orders.csv".into(),
                 rows: 10,
                 read: None,
+                sheet: None,
             },
             &sniffed,
         );

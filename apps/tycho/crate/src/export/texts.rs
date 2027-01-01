@@ -22,7 +22,7 @@ use crate::nested::tree::{INFINITY, NAN, NEGATIVE_INFINITY};
 use crate::nested::types::{self, Number, Type};
 
 /// The most columns the log's entry names, a line each.
-const MOST_LINES: usize = 10;
+pub(super) const MOST_LINES: usize = 10;
 
 /// One of the words.
 struct Word {
@@ -247,7 +247,7 @@ impl Texts {
 const UNCOUNTED: &str = "Any NaN or infinity was written as text. They weren't counted.";
 
 /// `count` more columns, said; none for none.
-fn more(count: usize) -> Option<String> {
+pub(super) fn more(count: usize) -> Option<String> {
     match count {
         0 => None,
         1 => Some("1 more column".into()),

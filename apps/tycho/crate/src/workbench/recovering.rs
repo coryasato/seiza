@@ -1530,8 +1530,15 @@ impl Workbench {
                     // A sheet under another header's row is asked beside the
                     // one shown, which stays if that row names nothing.
                     opening::ReadAs::Sheet(sheet, _) => {
-                        let (sheet, step) = (sheet.clone(), asked.step);
-                        this.open_sheet(sheet, asked.corrections, step, ask, cx);
+                        let asked = super::sheets::Asked {
+                            sheet: sheet.clone(),
+                            read: asked.corrections,
+                            anew: true,
+                            step: asked.step,
+                            ask,
+                            link: None,
+                        };
+                        this.open_sheet(asked, cx);
                     }
                     _ => {
                         let read = opening::ReadAs::Csv(asked.corrections);

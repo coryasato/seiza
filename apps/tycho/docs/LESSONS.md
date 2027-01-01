@@ -2974,6 +2974,17 @@ Results: no results note (Tycho records no measurements); the tables are in [the
 
 Results: no results note (Tycho records no measurements); the full sheet's seconds with the second pass are in `docs/DECISIONS.md`, "Scope", 2026-12-31.
 
+### The third session: kept, linked, and every path (2026-12-31)
+
+**Surprises:**
+- **The sheets set aside and the kept views were one thing held twice.** The second session had built a holder of its own for a sheet's views, and the store needed the same views to keep them. Once the store's tab held every sheet's, that holder was left with two fields, and the pivot's lost filter, a known limit, came back with no code for it.
+- **The model found at 20,000 seeds what it doesn't meet in 3,000.** Another tab closes the view a sheet is about to show in front, while its rows are still read: nothing holds it, so it goes, and this tab was left with a front that was no view of its own. Every case written by hand had that view changed, and none closed.
+- **A kept choice can refuse next month's file.** The header's row was checked at the press, where a refusal is right. Carried by a kept view or a link, the same refusal would have kept a file from opening at all.
+- **The review's four were one thing held in two places, and a wait nobody had drawn.** How a sheet is read was kept by the tab and by the sheet left, so the two could disagree: after another tab's change, after a link, after a header found again. It is the tab's alone now. And a header's row that only comes along had been let go where a workbook is chosen, never where its sheet is pressed: the same rule, at the second of its two doors.
+- **A build that failed was reported as done.** The command's last step printed the log's end, so its success was the printing's. The log itself said otherwise.
+
+Results: no results note (Tycho records no measurements).
+
 ## The mutants' cost, cut (2026-12-31)
 
 **Surprises:**

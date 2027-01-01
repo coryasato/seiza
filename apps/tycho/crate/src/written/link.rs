@@ -39,6 +39,9 @@ pub const COPY_LINE: &str = "This view's filters and sort as a URL. The file isn
 /// What the copy says once the clipboard took it.
 pub const COPIED: &str = "Link copied. It holds this view's name, filters, and sort, and the file's name. Never the file.";
 
+/// The same of a view of a workbook's sheet.
+pub const COPIED_SHEET: &str = "Link copied. It holds this view's name, filters, and sort, and the file's and the sheet's names. Never the file.";
+
 /// What it says where the browser refused the clipboard.
 pub const UNWRITTEN: &str = "The browser refused the clipboard. The link wasn't copied.";
 
@@ -65,6 +68,10 @@ const UNNAMED: &str = "A view";
 
 /// The offer's button over an open file.
 pub const OPEN_THE_VIEW: &str = "Open the view";
+
+/// The offer's button where the view is of another sheet of the open
+/// workbook (Excel 9).
+pub const OPEN_IT_THERE: &str = "Open it there";
 
 /// The offer pressed while a CSV is still read: kept.
 pub fn loading() -> String {
@@ -164,9 +171,13 @@ impl LinkView {
             SourceKind::Parquet | SourceKind::Csv | SourceKind::Jsonl | SourceKind::Xlsx => (
                 "device",
                 Some(file),
-                Some(
-                    ": choose that file or drop it here, or one with the same columns.".to_owned(),
-                ),
+                Some(format!(
+                    "{}: choose that file or drop it here, or one with the same columns.",
+                    match &written.source.sheet {
+                        Some(sheet) => format!(", its sheet {}", said(sheet)),
+                        None => String::new(),
+                    }
+                )),
                 Some(CHOOSE),
             ),
         };
@@ -245,7 +256,11 @@ pub fn what(written: &Written) -> String {
         parts.push(format!("sorted by {}", said(&sort.column)));
     }
     if parts.is_empty() {
-        return "All of the file's rows, as it has them.".into();
+        let of = match written.source.sheet {
+            Some(_) => "sheet",
+            None => "file",
+        };
+        return format!("All of the {of}'s rows, as it has them.");
     }
     let mut line = parts.join(", ");
     if let Some(first) = line.get(..1) {
@@ -276,15 +291,69 @@ pub fn offer(name: &str, file: &str) -> String {
     )
 }
 
-/// What is said where a link's view, offered over an open CSV, reads the
-/// file otherwise than it's read now: not taken, and said; none where it
-/// reads it the same way.
+/// Where a link's view of a workbook's sheet opens over an open workbook.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnSheet {
+    /// The sheet shown; or the view or the file is no workbook's, and the
+    /// view is checked by its columns alone.
+    Here,
+    /// Another sheet of it.
+    There,
+    /// A sheet it doesn't have, or one with no cells.
+    Nowhere,
+}
+
+/// Where `written` opens over the open workbook's `sheets`, `shown` the one
+/// shown; no sheets, for a file that isn't a workbook.
+pub fn on_sheet(written: &Written, sheets: &[crate::xlsx::Sheet], shown: &str) -> OnSheet {
+    match &written.source.sheet {
+        Some(sheet) if !sheets.is_empty() && sheet != shown => {
+            if sheets.iter().any(|has| has.name == *sheet && has.cells) {
+                OnSheet::There
+            } else {
+                OnSheet::Nowhere
+            }
+        }
+        _ => OnSheet::Here,
+    }
+}
+
+/// The notice offering a link's view of `sheet` over another sheet of the
+/// same workbook (Excel 9): with [`OPEN_IT_THERE`].
+pub fn offer_there(name: &str, sheet: &str) -> String {
+    format!(
+        "The link's view {} is of the sheet {}.",
+        said(name),
+        said(sheet)
+    )
+}
+
+/// What is said where the workbook `file` has no `sheet` with cells for the
+/// link's view `name`: it isn't opened.
+pub fn no_sheet(name: &str, sheet: &str, file: &str) -> String {
+    format!(
+        "The link's view {} is of the sheet {}, and {} has no cells on a sheet of that name.",
+        said(name),
+        said(sheet),
+        crate::remote::shown_name(file)
+    )
+}
+
+/// What is said where a link's view of a CSV or a sheet reads the open file
+/// otherwise than it's read now: not taken, and said; none where it reads it
+/// the same way.
 pub fn not_read(link: &Corrections, file: &Corrections) -> Option<String> {
-    let differs = link.as_text.iter().any(|name| !file.as_text.contains(name))
-        || link
-            .as_numbers
-            .iter()
-            .any(|name| !file.as_numbers.contains(name))
+    let only = |link: &[String], file: &[String]| -> Vec<String> {
+        let asked = link.iter().filter(|name| !file.contains(name));
+        asked.cloned().collect()
+    };
+    let (as_text, as_numbers, as_dates) = (
+        only(&link.as_text, &file.as_text),
+        only(&link.as_numbers, &file.as_numbers),
+        only(&link.as_dates, &file.as_dates),
+    );
+    let differs = !(as_text.is_empty() && as_numbers.is_empty() && as_dates.is_empty())
+        || (link.header.is_some() && link.header != file.header)
         || (link.delimiter.is_some() && link.delimiter != file.delimiter)
         || (link.first_row.is_some() && link.first_row != file.first_row)
         || (link.dates.is_some() && link.dates != file.dates)
@@ -298,28 +367,18 @@ pub fn not_read(link: &Corrections, file: &Corrections) -> Option<String> {
     let before = Corrections {
         as_text: Vec::new(),
         as_numbers: Vec::new(),
+        as_dates: Vec::new(),
         ..file.clone()
     };
     let wanted = Corrections {
-        as_text: link
-            .as_text
-            .iter()
-            .filter(|name| !file.as_text.contains(name))
-            .cloned()
-            .collect(),
-        as_numbers: link
-            .as_numbers
-            .iter()
-            .filter(|name| !file.as_numbers.contains(name))
-            .cloned()
-            .collect(),
+        as_text,
+        as_numbers,
+        as_dates,
         delimiter: link.delimiter.or(file.delimiter),
         first_row: link.first_row.or(file.first_row),
         dates: link.dates.or(file.dates),
         numbers: link.numbers.or(file.numbers),
-        // A sheet's: a link has none yet.
-        as_dates: file.as_dates.clone(),
-        header: file.header,
+        header: link.header.or(file.header),
     };
     Some(format!(
         "The link's view reads {}. This file stays as it's read now.",
