@@ -31,9 +31,8 @@ The owner's order (2026-12-26; the memory session placed 2026-12-27):
 
 | | What | Whose |
 |---|---|---|
-| 1 | Excel files, read and exported (its M46, open since 2026-12-30) | Tycho's |
-| 2 | The observatory's one re-measure, over the dependency upgrade, the engine split, and DuckDB together; and Kirkwood's catch-up | theirs |
-| 3 | The first screen, drawn again | Tycho's |
+| 1 | The observatory's one re-measure, over the dependency upgrade, the engine split, and DuckDB together; and Kirkwood's catch-up | theirs |
+| 2 | The first screen, drawn again | Tycho's |
 
 **Beside any of these,** sessions that are no milestone may run, each with its own code review if it changes code: Kirkwood's dependency runs, the observatory's four jobs that don't wait (its PLAN, "Catching up"), and Tycho's "Between milestones".
 

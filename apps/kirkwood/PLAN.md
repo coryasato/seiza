@@ -54,7 +54,7 @@ None. What comes first is "Catching up", below; the next milestone is specced fr
 
 ## Catching up
 
-Kirkwood stood still while Tycho was rebuilt. It catches up **right after Tycho's "Excel files, read and exported" closes,** or sooner (`engines/duckdb/docs/DECISIONS.md`, "Engine and bridge", 2026-12-26), and the dependency upgrade's runs wait on nothing: the app doesn't use DuckDB, so that upgrade can't change what it shows, only one pin of its data scripts. A showcase records no numbers.
+Kirkwood stood still while Tycho was rebuilt. It catches up **now that Tycho's "Excel files, read and exported" has closed,** 2027-01-01 (`engines/duckdb/docs/DECISIONS.md`, "Engine and bridge", 2026-12-26), and the dependency upgrade's runs wait on nothing: the app doesn't use DuckDB, so that upgrade can't change what it shows, only one pin of its data scripts. A showcase records no numbers.
 
 ### The dependency upgrade's runs
 

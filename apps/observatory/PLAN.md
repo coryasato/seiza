@@ -48,7 +48,7 @@ None: M14 closed 2026-11-14 (its spec and evidence in [`docs/milestones.md`](doc
 
 ## Catching up
 
-The observatory stood still while Tycho was rebuilt. It catches up **right after Tycho's "Excel files, read and exported" closes** (the engine's `docs/DECISIONS.md`, "Engine and bridge", 2026-12-26), in one re-measure over everything that moved its numbers:
+The observatory stood still while Tycho was rebuilt. It catches up **now that Tycho's "Excel files, read and exported" has closed,** 2027-01-01 (the engine's `docs/DECISIONS.md`, "Engine and bridge", 2026-12-26), in one re-measure over everything that moved its numbers:
 
 | What moved | Where its checks are |
 |---|---|
@@ -56,7 +56,7 @@ The observatory stood still while Tycho was rebuilt. It catches up **right after
 | The engine split into a core and plugins, and what `shared-web/` changed since | "The engine split's catch-up", below |
 | DuckDB 2.0, and Tycho's memory session if it changes the engine's core | "The DuckDB upgrade", below |
 
-**DuckDB is in it:** the engine is on DuckDB 2.0.1 since its M2 ([its milestones](../../engines/duckdb/docs/milestones.md)), and Tycho's memory session and Excel files come before the re-measure. **Nothing here is deployed on the new DuckDB** until "The DuckDB upgrade", below, is ticked.
+**DuckDB is in it:** the engine is on DuckDB 2.0.1 since its M2 ([its milestones](../../engines/duckdb/docs/milestones.md)), and Tycho's memory session and Excel files, which came before the re-measure, are done and left the engine's core as it was. **Nothing here is deployed on the new DuckDB** until "The DuckDB upgrade", below, is ticked.
 
 **These don't wait:** each finds or fixes a fault that isn't DuckDB's, so the re-measure has less to trip on. The last three are run once more after the DuckDB upgrade.
 
